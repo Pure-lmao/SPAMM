@@ -174,7 +174,7 @@ export function normalizeBetRecordFromApi(raw: unknown): BetRecord | null {
    if (selections.length === 0) {
       return null;
    }
-   if (r.id == null || r.bet_id == null || r.user_address == null) {
+   if (r.id == null || r.bet_id == null || r.user_address == null || typeof r.signal_signer !== "string" || r.signal_signer === "") {
       return null;
    }
    const operator = typeof r.operator === "string" ? r.operator : "";
@@ -205,6 +205,7 @@ export function normalizeBetRecordFromApi(raw: unknown): BetRecord | null {
       bet_id: toBigIntField(r.bet_id, "bet_id"),
       type,
       user_address: String(r.user_address),
+      signal_signer: r.signal_signer,
       operator,
       mint,
       selections,
@@ -263,6 +264,7 @@ function closedBetRecordToSingleRow(rec: BetRecord): WalletSingleRow | null {
          discriminator: 0,
          bump: 0,
          owner: rec.user_address as Address,
+         signalSigner: address(rec.signal_signer),
          feepayer: rec.user_address as Address,
          betId: toBigIntField(rec.bet_id, "bet_id"),
          marketId: selectionToMarketId(sel),

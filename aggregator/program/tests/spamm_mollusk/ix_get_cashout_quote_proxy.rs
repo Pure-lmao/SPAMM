@@ -81,7 +81,7 @@ fn get_cashout_quote_proxy_skips_dead_mm_then_no_quotes() {
    let bad = Pubkey::new_unique();
    env.upsert(bad, system_owned_empty());
    // Replace mm_config so verify_mm_config_pda fails → soft-skip → NoQuotesAvailable.
-   metas[4] = AccountMeta::new_readonly(bad, false);
+   metas[5] = AccountMeta::new_readonly(bad, false);
    let mut buf = vec![spamm_aggregator::instructions::GET_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR];
    let mut payload = [0u8; spamm_aggregator::instructions::FILL_CASHOUT_IX_DATA_LEN];
    data.write_wire(&mut payload).unwrap();

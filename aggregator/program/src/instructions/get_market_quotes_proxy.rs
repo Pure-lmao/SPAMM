@@ -1,10 +1,11 @@
 //! CPI each MM `get_quote` for every side in the market; return packed quotes for the UI.
 //!
-//! Accounts: **2 + 5 × N** (same layout as [`get_quote_proxy`]). `N` ≤ `min(20, max_proxy_mms_for_market_quotes(num_sides))`.
+//! Accounts: **3 + 5 × N** (same layout as [`get_quote_proxy`]). `N` ≤ `min(20, max_proxy_mms_for_market_quotes(num_sides))`.
 //!
-//! **Fixed (2)**
+//! **Fixed (3)**
 //! 0. `user` (readonly)
-//! 1. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `clock_sysvar` (readonly)
 //!
 //! **Per MM (5 each)**
 //! 0. `mm_program` (readonly)
@@ -30,7 +31,7 @@ use crate::{
    errors::SpammError,
    helpers::{
       set_market_quotes_proxy_return_data, verify_clock_sysvar, verify_event_state,
-      verify_mm_config_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer,
+      verify_mm_config_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer, verify_signal_signer,
       reject_duplicate_mm_programs,
    },
    instructions::get_quote_proxy::{cpi_get_quote_for_proxy, write_get_quote_ix_buf},
@@ -61,6 +62,7 @@ fn write_proxy_side_odds(out: &mut [u8], off: usize, odds_scaled: u32) {
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       user,
+      signal_signer,
       clock_sysvar,
       mm_accounts @ ..,
    ] = accounts else {
@@ -68,6 +70,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
+   verify_signal_signer(signal_signer)?;
    verify_clock_sysvar(clock_sysvar)?;
 
    if mm_accounts.len() < MM_ACCOUNTS_PER_MM || mm_accounts.len() % MM_ACCOUNTS_PER_MM != 0 {
@@ -158,6 +161,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          let side_off = offset + (side as usize) * PROXY_MARKET_SIDE_ODDS_WIRE_LEN;
          let (max_amount, odds_scaled) = cpi_get_quote_for_proxy(
             user,
+            signal_signer,
             clock_sysvar,
             mm_program_account,
             mm_config_pda,

@@ -17,7 +17,7 @@ use super::fixtures::*;
 use super::mm_keys::MmKeys;
 
 /// Fixed accounts before the first MM group on `fill_bet` / `fill_parlay` (through `clock_sysvar`).
-pub const FILL_MM_GROUP_OFFSET: usize = 12;
+pub const FILL_MM_GROUP_OFFSET: usize = 13;
 /// `fill_bet` accounts per MM after the fixed prefix.
 pub const FILL_BET_MM_ACCOUNTS: usize = 9;
 
@@ -44,6 +44,7 @@ pub fn fill_bet_metas_one_mm(
    let eid = market.event_id;
    vec![
       AccountMeta::new(bet_feepayer(), true),
+      AccountMeta::new_readonly(fill_bet_netting_placeholder(), false),
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
@@ -98,6 +99,7 @@ pub fn fill_bet_fixed_metas_for(
    let sys = mollusk_svm::program::keyed_account_for_system_program().0;
    vec![
       AccountMeta::new(bet_feepayer(), true),
+      AccountMeta::new_readonly(fill_bet_netting_placeholder(), false),
       AccountMeta::new_readonly(user_pk, true),
       AccountMeta::new(user_ata, false),
       AccountMeta::new(bet_pda, false),
@@ -147,6 +149,7 @@ pub fn fill_parlay_metas(bet_pda: Pubkey, bet_ata: Pubkey, markets: &[MarketId])
    let sys = mollusk_svm::program::keyed_account_for_system_program().0;
    let mut m = vec![
       AccountMeta::new(bet_feepayer(), true),
+      AccountMeta::new_readonly(fill_bet_netting_placeholder(), false),
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
@@ -209,6 +212,7 @@ pub fn fill_rfq_bet_metas(
    let eid = market.event_id;
    vec![
       AccountMeta::new(bet_feepayer(), true),
+      AccountMeta::new_readonly(fill_bet_netting_placeholder(), false),
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
@@ -274,6 +278,7 @@ pub fn fill_rfq_parlay_metas(bet_pda: Pubkey, bet_ata: Pubkey) -> Vec<AccountMet
    let sys = mollusk_svm::program::keyed_account_for_system_program().0;
    vec![
       AccountMeta::new(bet_feepayer(), true),
+      AccountMeta::new_readonly(fill_bet_netting_placeholder(), false),
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),

@@ -41,6 +41,21 @@ pub fn verify_signer(signer: &AccountView) -> ProgramResult {
    Ok(())
 }
 
+/// System program is the placeholder. Any other address must have signed the transaction.
+#[inline(always)]
+pub fn verify_signal_signer(signal_signer: &AccountView) -> ProgramResult {
+   if address_eq(signal_signer.address(), &SYSTEM_ID) {
+      return Ok(());
+   }
+   verify_signer(signal_signer)
+}
+
+/// True when the signal account is a real signer, not the system-program placeholder.
+#[inline(always)]
+pub fn signal_signer_is_real(signal_signer: &AccountView) -> bool {
+   !address_eq(signal_signer.address(), &SYSTEM_ID)
+}
+
 /// Unused means empty data and not owned by this program.
 #[inline(always)]
 pub fn ensure_pda_unused(pda: &AccountView, label: &str) -> ProgramResult {

@@ -1,12 +1,13 @@
 //! MM `get_cashout_quote` (disc 140): soft-fail quote of cash C for a ticket slice.
 //!
-//! Accounts (6) — match aggregator CPI:
+//! Accounts (7) — match aggregator CPI:
 //! 0. `user`
-//! 1. `clock_sysvar`
-//! 2. `mm_market_data_pda`
-//! 3. `event_state_pda`
-//! 4. `mm_config_pda`
-//! 5. `mm_quote_buffer`
+//! 1. `signal_signer` (readonly)
+//! 2. `clock_sysvar`
+//! 3. `mm_market_data_pda`
+//! 4. `event_state_pda`
+//! 5. `mm_config_pda`
+//! 6. `mm_quote_buffer`
 //!
 //! Return data: 8-byte LE `max_payment` (0 = no quote).
 //! Quote buffer `odds_scaled` is 0 — cashout fill matcher does not check odds.
@@ -30,6 +31,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
       user,
+      _signal_signer,
       _clock,
       mm_market_data_pda,
       event_state_pda,

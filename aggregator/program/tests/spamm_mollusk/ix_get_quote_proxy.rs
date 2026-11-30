@@ -55,7 +55,7 @@ fn get_quote_proxy_bad_mm_skipped_then_no_quotes() {
    let bad = Pubkey::new_unique();
    env.upsert(bad, system_owned_empty());
    // Replace mm_config so verify_mm_config_pda fails and the MM is skipped.
-   metas[3] = AccountMeta::new_readonly(bad, false);
+   metas[4] = AccountMeta::new_readonly(bad, false);
    let mut buf = vec![spamm_aggregator::instructions::GET_QUOTE_PROXY_IX_DISCRIMINATOR];
    let mut payload = [0u8; spamm_aggregator::instructions::FILL_BET_IX_DATA_LEN];
    data.write_wire(&mut payload).unwrap();
@@ -76,7 +76,7 @@ fn get_quote_proxy_duplicate_mm_rejected() {
    let market = market_spread_pregame(event_id_soccer());
    let data = quote_ix_data(market, 15_000);
    let mut metas = get_quote_proxy_metas(&market);
-   let tail = metas[2..].to_vec();
+   let tail = metas[3..].to_vec();
    metas.extend(tail);
    let mut buf = vec![spamm_aggregator::instructions::GET_QUOTE_PROXY_IX_DISCRIMINATOR];
    let mut payload = [0u8; spamm_aggregator::instructions::FILL_BET_IX_DATA_LEN];

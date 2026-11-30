@@ -215,7 +215,7 @@ export async function getGetQuoteIx(user: Address, data: Omit<GetQuoteIxData, 'i
    assertMarketId(data.marketId);
    const { marketMeta, eventMeta } = await singleQuoteAccounts(user, data.marketId, false);
    return ix(
-      [ro(user), ro(CLOCK_ID), marketMeta, eventMeta, ro(CONFIG), rw(QUOTE_BUFFER)],
+      [ro(user), ro(SYSTEM_PROGRAM_ID), ro(CLOCK_ID), marketMeta, eventMeta, ro(CONFIG), rw(QUOTE_BUFFER)],
       encodeGetQuoteIxData({ ...data, instructionDiscriminator: MM_GET_QUOTE_IX_DISCRIMINATOR }),
    );
 }
@@ -255,7 +255,7 @@ export async function getGetQuoteParlayIx(
       legs.push(ro(market), ro(eventState));
    }
    return ix(
-      [ro(user), ro(CLOCK_ID), ro(CONFIG), rw(PARLAY_BUFFER), ...legs],
+      [ro(user), ro(SYSTEM_PROGRAM_ID), ro(CLOCK_ID), ro(CONFIG), rw(PARLAY_BUFFER), ...legs],
       encodeGetQuoteParlayIxData({ ...data, instructionDiscriminator: MM_GET_QUOTE_PARLAY_IX_DISCRIMINATOR }),
    );
 }
@@ -287,7 +287,7 @@ export async function getGetCashoutQuoteIx(
    assertMarketId(data.marketId);
    const { marketMeta, eventMeta } = await singleQuoteAccounts(user, data.marketId, false);
    return ix(
-      [ro(user), ro(CLOCK_ID), marketMeta, eventMeta, ro(CONFIG), rw(QUOTE_BUFFER)],
+      [ro(user), ro(SYSTEM_PROGRAM_ID), ro(CLOCK_ID), marketMeta, eventMeta, ro(CONFIG), rw(QUOTE_BUFFER)],
       encodeGetCashoutQuoteIxData({ ...data, instructionDiscriminator: MM_GET_CASHOUT_QUOTE_IX_DISCRIMINATOR }),
    );
 }
@@ -328,7 +328,7 @@ export async function getGetCashoutQuoteParlayIx(
       legs.push(ro(market), ro(eventState));
    }
    return ix(
-      [ro(user), ro(CLOCK_ID), ro(CONFIG), rw(PARLAY_BUFFER), ...legs],
+      [ro(user), ro(SYSTEM_PROGRAM_ID), ro(CLOCK_ID), ro(CONFIG), rw(PARLAY_BUFFER), ...legs],
       encodeGetCashoutQuoteParlayIxData({
          ...data,
          instructionDiscriminator: MM_GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR,
@@ -372,7 +372,7 @@ export async function getFillBetRfqIx(user: Address, marketId: MarketId, amountT
    const [market, eventState] = await rfqSingleAccounts(marketId);
    return ix(
       [
-         ro(user),
+         ro(user), ro(SYSTEM_PROGRAM_ID),
          rs(CONFIG_PDA),
          market,
          eventState,
@@ -390,7 +390,7 @@ export async function getFillParlayRfqIx(user: Address, mint: Address, amountToS
    assertU64(amountToSend, 'amountToSend');
    return ix(
       [
-         ro(user),
+         ro(user), ro(SYSTEM_PROGRAM_ID),
          rs(CONFIG_PDA),
          rw(CONFIG),
          rw(await collateralAta(mint)),
@@ -413,7 +413,7 @@ export async function getFillCashoutRfqIx(
    const [market, eventState] = await rfqSingleAccounts(marketId);
    return ix(
       [
-         ro(user),
+         ro(user), ro(SYSTEM_PROGRAM_ID),
          rs(CONFIG_PDA),
          market,
          eventState,
@@ -436,7 +436,7 @@ export async function getFillCashoutParlayRfqIx(
    assertU64(amountToSend, 'amountToSend');
    return ix(
       [
-         ro(user),
+         ro(user), ro(SYSTEM_PROGRAM_ID),
          rs(CONFIG_PDA),
          rw(CONFIG),
          rw(await collateralAta(mint)),

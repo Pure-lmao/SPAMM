@@ -102,7 +102,7 @@ fn boosted_fill_instruction(data: &FillBetIxData, bet: Pubkey, bat: Pubkey, mark
    buf.extend_from_slice(&payload);
    let mut metas = fill_bet_metas_one_mm(bet, bat, market, fill_bet_netting_placeholder());
    metas.splice(
-      3..3,
+      4..4,
       [
          AccountMeta::new_readonly(issuer_pda(), false),
          AccountMeta::new_readonly(issuer_ata(), false),

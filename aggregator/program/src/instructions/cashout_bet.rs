@@ -1,25 +1,26 @@
 //! Auction cashout of a single bet: CPI `get_cashout_quote` across MMs, fill best payment, novate the slice.
 //!
-//! Accounts: **17** then **8 × N** (`N` ≤ 5).
+//! Accounts: **18** then **8 × N** (`N` ≤ 5).
 //!
-//! **Fixed (17)**
+//! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
-//! 2. `user` (readonly signer)
-//! 3. `user_ata` (writable)
-//! 4. `bet_pda` (writable)
-//! 5. `bet_ata` (writable)
-//! 6. `cashout_pda` (writable)
-//! 7. `cashout_ata` (writable)
-//! 8. `escrow_pda` (writable) — unused pregame (may be system program)
-//! 9. `escrow_ata` (writable) — unused pregame (may be system program)
-//! 10. `config_pda` (readonly)
-//! 11. `mint` (readonly)
-//! 12. `token_program` (readonly)
-//! 13. `associated_token_program` (readonly)
-//! 14. `rent_sysvar` (readonly)
-//! 15. `system_program` (readonly)
-//! 16. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
+//! 3. `user` (readonly signer)
+//! 4. `user_ata` (writable)
+//! 5. `bet_pda` (writable)
+//! 6. `bet_ata` (writable)
+//! 7. `cashout_pda` (writable)
+//! 8. `cashout_ata` (writable)
+//! 9. `escrow_pda` (writable) — unused pregame (may be system program)
+//! 10. `escrow_ata` (writable) — unused pregame (may be system program)
+//! 11. `config_pda` (readonly)
+//! 12. `mint` (readonly)
+//! 13. `token_program` (readonly)
+//! 14. `associated_token_program` (readonly)
+//! 15. `rent_sysvar` (readonly)
+//! 16. `system_program` (readonly)
+//! 17. `clock_sysvar` (readonly)
 //!
 //! **Per MM (8)**
 //! 0. `mm_program` (readonly)
@@ -42,7 +43,7 @@ use pinocchio_log::log;
 use crate::{
    constants::MAX_NUMBER_OF_MMS, errors::SpammError, helpers::{
       clock_unix_timestamp_u32, get_token_account_balance, verify_event_state, verify_mint, verify_mm_config_pda,
-      verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer, verify_token_account,
+      verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer, signal_signer_is_real, verify_token_account,
       reject_duplicate_mm_programs,
       cashout_helpers::{
          accept_cashout_payment, cashout_payment_dest, cashout_requires_delay, finish_cashout_single, FinishCashoutSingle,
@@ -51,7 +52,7 @@ use crate::{
          verify_ticket_feepayer,
       }, freebet_helpers::require_not_promo, verify_bet_pda,
    }, state::{
-      BetAccountData, FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR, FillCashoutIxData, FillCashoutQuoteIxData, GET_CASHOUT_QUOTE_IX_DISCRIMINATOR, GetCashoutQuoteIxData, account_bet::{BetFiller, BetResult}, event_id_wire_from_market_wire, other::config_signer_seeds,
+      BetAccountData, EventGameState, FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR, FillCashoutIxData, FillCashoutQuoteIxData, GET_CASHOUT_QUOTE_IX_DISCRIMINATOR, GetCashoutQuoteIxData, MarketId, account_bet::{BetFiller, BetResult}, event_id_wire_from_market_wire, other::config_signer_seeds,
    },
 };
 
@@ -75,6 +76,7 @@ struct CashoutQuote<'a> {
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
+      signal_signer,
       ticket_feepayer,
       user,
       user_ata,
@@ -109,6 +111,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer,
+      signal_signer,
       user,
       user_ata,
       cashout_pda,
@@ -234,8 +237,10 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          continue;
       };
 
+      let signal_is_signer = signal_signer_is_real(signal_signer);
       let metas = [
          InstructionAccount::new(user.address(), false, false),
+         InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
          InstructionAccount::new(clock_sysvar.address(), false, false),
          InstructionAccount::new(mm_market_data_pda.address(), false, false),
          InstructionAccount::new(mm_event_state_pda.address(), false, false),
@@ -251,6 +256,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          &view,
          &[
             user.as_ref(),
+            signal_signer.as_ref(),
             clock_sysvar.as_ref(),
             mm_market_data_pda.as_ref(),
             mm_event_state_pda.as_ref(),
@@ -336,53 +342,20 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       payment_dest,
       winner.max_payment,
    )?;
-   {
-      let fill_ix = FillCashoutQuoteIxData {
-         instruction_discriminator: FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR,
-         amount: parsed.amount,
-         amount_to_send,
-         market_id,
-         side,
-         event_game_state,
-         event_state_sequence,
-      };
-      let mut fill_buf = [0u8; FillCashoutQuoteIxData::WIRE_LEN];
-      fill_ix.write_wire(&mut fill_buf)?;
-      let fill_metas = [
-         InstructionAccount::new(user.address(), false, false),
-         InstructionAccount::new(config_pda.address(), false, true),
-         InstructionAccount::new(winner.mm_market_data_pda.address(), true, false),
-         InstructionAccount::new(winner.mm_event_state_pda.address(), true, false),
-         InstructionAccount::new(winner.mm_config_pda.address(), false, false),
-         InstructionAccount::new(winner.mm_quote_buffer.address(), true, false),
-         InstructionAccount::new(winner.mm_token_account.address(), true, false),
-         InstructionAccount::new(payment_dest.address(), true, false),
-         InstructionAccount::new(mint.address(), false, false),
-         InstructionAccount::new(token_program.address(), false, false),
-      ];
-      let fill_view = InstructionView {
-         program_id: winner.mm_address,
-         accounts: &fill_metas,
-         data: &fill_buf,
-      };
-      let seeds = config_signer_seeds();
-      invoke_signed(
-         &fill_view,
-         &[
-            user.as_ref(),
-            config_pda.as_ref(),
-            winner.mm_market_data_pda.as_ref(),
-            winner.mm_event_state_pda.as_ref(),
-            winner.mm_config_pda.as_ref(),
-            winner.mm_quote_buffer.as_ref(),
-            winner.mm_token_account.as_ref(),
-            payment_dest.as_ref(),
-            mint.as_ref(),
-            token_program.as_ref(),
-         ],
-         &[Signer::from(&seeds)],
-      )?;
-   }
+   invoke_fill_cashout_quote(
+      &winner,
+      user,
+      config_pda,
+      payment_dest,
+      mint,
+      token_program,
+      parsed.amount,
+      amount_to_send,
+      &market_id,
+      side,
+      &event_game_state,
+      event_state_sequence,
+   )?;
 
    finish_cashout_single(&mut FinishCashoutSingle {
       feepayer,
@@ -413,5 +386,67 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       payment_before,
       payment: winner.max_payment,
    })
+}
+
+#[inline(never)]
+fn invoke_fill_cashout_quote(
+   winner: &CashoutQuote,
+   user: &AccountView,
+   config_pda: &AccountView,
+   payment_dest: &AccountView,
+   mint: &AccountView,
+   token_program: &AccountView,
+   amount: u64,
+   amount_to_send: u64,
+   market_id: &MarketId,
+   side: u8,
+   event_game_state: &EventGameState,
+   event_state_sequence: u16,
+) -> ProgramResult {
+   let fill_ix = FillCashoutQuoteIxData {
+      instruction_discriminator: FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR,
+      amount,
+      amount_to_send,
+      market_id: *market_id,
+      side,
+      event_game_state: *event_game_state,
+      event_state_sequence,
+   };
+   let mut fill_buf = [0u8; FillCashoutQuoteIxData::WIRE_LEN];
+   fill_ix.write_wire(&mut fill_buf)?;
+   let fill_metas = [
+      InstructionAccount::new(user.address(), false, false),
+      InstructionAccount::new(config_pda.address(), false, true),
+      InstructionAccount::new(winner.mm_market_data_pda.address(), true, false),
+      InstructionAccount::new(winner.mm_event_state_pda.address(), true, false),
+      InstructionAccount::new(winner.mm_config_pda.address(), false, false),
+      InstructionAccount::new(winner.mm_quote_buffer.address(), true, false),
+      InstructionAccount::new(winner.mm_token_account.address(), true, false),
+      InstructionAccount::new(payment_dest.address(), true, false),
+      InstructionAccount::new(mint.address(), false, false),
+      InstructionAccount::new(token_program.address(), false, false),
+   ];
+   let fill_view = InstructionView {
+      program_id: winner.mm_address,
+      accounts: &fill_metas,
+      data: &fill_buf,
+   };
+   let seeds = config_signer_seeds();
+   invoke_signed(
+      &fill_view,
+      &[
+         user.as_ref(),
+         config_pda.as_ref(),
+         winner.mm_market_data_pda.as_ref(),
+         winner.mm_event_state_pda.as_ref(),
+         winner.mm_config_pda.as_ref(),
+         winner.mm_quote_buffer.as_ref(),
+         winner.mm_token_account.as_ref(),
+         payment_dest.as_ref(),
+         mint.as_ref(),
+         token_program.as_ref(),
+      ],
+      &[Signer::from(&seeds)],
+   )
 }
 

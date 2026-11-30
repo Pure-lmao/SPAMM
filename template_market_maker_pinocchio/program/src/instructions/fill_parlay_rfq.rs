@@ -10,6 +10,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], full_data: &[u8]) -> ProgramResult {
    let [
       _user,          // aggregator passes the bet user
+      _signal_signer, // frontend signal signer, or the system program
       agg_config,     // aggregator config PDA signer
       config,         // aggregator `verify_mm_config_pda`; `transfer_from_config`
       source,         // aggregator `verify_token_account` (owner = config)

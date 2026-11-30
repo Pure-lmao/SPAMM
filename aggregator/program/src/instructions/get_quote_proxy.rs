@@ -1,10 +1,11 @@
 //! Loop over the MMs and get their quotes and return them in the return data for the UI
 //!
-//! Accounts: **2 + 5 × N** (`N` ≤ MAX_NUMBER_OF_MMS_PROXY).
+//! Accounts: **3 + 5 × N** (`N` ≤ MAX_NUMBER_OF_MMS_PROXY).
 //!
-//! **Fixed (2)**
+//! **Fixed (3)**
 //! 0. `user` (readonly)
-//! 1. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `clock_sysvar` (readonly)
 //!
 //! **Per MM (5 each)**
 //! 0. `mm_program` (readonly)
@@ -30,7 +31,7 @@ use crate::{
    errors::SpammError,
    helpers::{
       set_proxy_return_data, verify_clock_sysvar, verify_event_state, verify_mm_config_pda,
-      verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer,
+      verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer, verify_signal_signer, signal_signer_is_real,
       parse_quote_return_for_mm,
       reject_duplicate_mm_programs,
    },
@@ -72,6 +73,7 @@ pub(crate) fn write_get_quote_ix_buf(
 #[inline(never)]
 pub(crate) fn cpi_get_quote_for_proxy(
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
@@ -80,8 +82,10 @@ pub(crate) fn cpi_get_quote_for_proxy(
    mm_quote_buffer: &AccountView,
    get_quote_ix_buf: &[u8],
 ) -> Option<(u64, u32)> {
+   let signal_is_signer = signal_signer_is_real(signal_signer);
    let get_quote_ix_accounts = [
       InstructionAccount::new(user.address(), false, false),
+      InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
       InstructionAccount::new(clock_sysvar.address(), false, false),
       InstructionAccount::new(mm_market_data_pda.address(), false, false),
       InstructionAccount::new(mm_event_state_pda.address(), false, false),
@@ -97,6 +101,7 @@ pub(crate) fn cpi_get_quote_for_proxy(
       &get_quote_ix,
       &[
          user.as_ref(),
+         signal_signer.as_ref(),
          clock_sysvar.as_ref(),
          mm_market_data_pda.as_ref(),
          mm_event_state_pda.as_ref(),
@@ -124,6 +129,7 @@ pub(crate) fn cpi_get_quote_for_proxy(
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       user,
+      signal_signer,
       clock_sysvar,
       mm_accounts @ ..,
    ] = accounts else {
@@ -131,6 +137,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
+   verify_signal_signer(signal_signer)?;
    verify_clock_sysvar(clock_sysvar)?;
 
    if mm_accounts.len() < MM_ACCOUNTS_PER_MM || mm_accounts.len() % MM_ACCOUNTS_PER_MM != 0 {
@@ -210,6 +217,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
       let Some((max_amount, odds_scaled)) = cpi_get_quote_for_proxy(
          user,
+         signal_signer,
          clock_sysvar,
          mm_program_account,
          mm_config_pda,

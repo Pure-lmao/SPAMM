@@ -39,7 +39,7 @@ import { AGGREGATOR_PROGRAM_ID,
 } from "spamm-aggregator-sdk";
 
 /** `mint` account index shared by all four cashout fill instruction layouts. */
-const CASHOUT_IX_MINT_INDEX = 11;
+const CASHOUT_IX_MINT_INDEX = 12;
 import { createRpcClients } from "../aggregator/client/txSend";
 import { withRpcRetry } from "../market_maker/client/txSend";
 import { foldParlayResult, safeJSONStringify } from "./utils";
@@ -107,6 +107,8 @@ export type BetRecord = {
    bet_id: bigint;
    type: BetRecordType;
    user_address: string;
+   /** Frontend signal signer, or the system program when none signed. */
+   signal_signer: string;
    selections: Selection[];
    amount_requested: number;
    amount_filled: number;
@@ -295,9 +297,9 @@ function isBoostFillKind(kind: AggregatorInstructionData["kind"]): boolean {
 
 function fillBetPdaIndex(kind: AggregatorInstructionData["kind"]): number {
    if (isBoostFillKind(kind)) {
-      return 6;
+      return 7;
    }
-   return isFreebetFillKind(kind) ? 5 : 3;
+   return isFreebetFillKind(kind) ? 6 : 4;
 }
 
 function promoFromFill(decoded: AggregatorInstructionData): { promoType: number; promoId: number } {
@@ -404,6 +406,7 @@ function createBetAccountsTable(database: ReturnType<typeof getDb>): void {
       bet_id TEXT NOT NULL,
       type TEXT NOT NULL,
       user_address TEXT NOT NULL,
+      signal_signer TEXT NOT NULL,
       selections TEXT NOT NULL,
       amount_requested INTEGER NOT NULL,
       amount_filled INTEGER NOT NULL,
@@ -499,6 +502,7 @@ type UpdateMeta = {
 function addBetAccount(
    betAddress: string,
    userAddress: Address,
+   signalSigner: Address,
    type: BetRecordType,
    betId: bigint,
    selections: Selection[],
@@ -523,6 +527,7 @@ function addBetAccount(
          bet_id = excluded.bet_id,
          type = excluded.type,
          user_address = excluded.user_address,
+         signal_signer = excluded.signal_signer,
          selections = excluded.selections,
          amount_requested = excluded.amount_requested,
          amount_filled = excluded.amount_filled,
@@ -537,14 +542,15 @@ function addBetAccount(
             AND excluded.last_update_slot >= bet_accounts.last_update_slot`
       : ` ON CONFLICT(id) DO NOTHING`;
    database.run(`INSERT INTO bet_accounts
-      (id, bet_id, type, user_address, selections, amount_requested, amount_filled, min_odds_requested, payout,
+      (id, bet_id, type, user_address, signal_signer, selections, amount_requested, amount_filled, min_odds_requested, payout,
       timestamp, result, created_at, created_sig, last_update_slot, status, freebet_id, promo_type, fillers)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${conflictClause}`,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${conflictClause}`,
       [
          betAddress, 
          betId.toString(), 
          type,
          userAddress,
+         signalSigner,
          safeJSONStringify(selections),
          Number(amountRequested), 
          Number(amountFilled), 
@@ -1052,8 +1058,8 @@ async function indexAggregatorInstruction(
       createdSig: transactionMeta.signature,
       lastUpdateSlot: Number(transactionMeta.slot),
    };
-   const userAddress = ix.accounts[1]!;
-   const userOwner = ix.accounts[2]!;
+   const userAddress = ix.accounts[2]!;
+   const userOwner = ix.accounts[3]!;
 
    if (decodedTransaction.kind === "fillBet" || decodedTransaction.kind === "fillRfqBet" || decodedTransaction.kind === "freebetFillBet" || decodedTransaction.kind === "freebetFillRfqBet" || decodedTransaction.kind === "boostedFillBet" || decodedTransaction.kind === "boostedFillRfqBet") {
       const data = decodedTransaction.data;
@@ -1075,6 +1081,7 @@ async function indexAggregatorInstruction(
             discriminator: 1,
             bump: 0,
             owner: userAddress,
+            signalSigner: ix.accounts[1]!,
             feepayer: ix.accounts[0]!,
             marketId: data.marketId,
             amount: data.amount,
@@ -1095,6 +1102,7 @@ async function indexAggregatorInstruction(
       addBetAccount(
          betPda,
          userAddress,
+         betAccount.signalSigner,
          "single",
          betAccount.betId,
          [selectionFromMarketId(betAccount.marketId, betAccount.side, betAccount.eventStateSequence, betAccount.eventGameState, filledOdds > 0n ? filledOdds : null)],
@@ -1130,6 +1138,7 @@ async function indexAggregatorInstruction(
             discriminator: 2,
             bump: 0,
             owner: userAddress,
+            signalSigner: ix.accounts[1]!,
             feepayer: ix.accounts[0]!,
             amount: decodedTransaction.data.amount,
             payout: decodedTransaction.data.amount * oddsScaled / ODDS_SCALE,
@@ -1154,6 +1163,7 @@ async function indexAggregatorInstruction(
       addBetAccount(
          betPda,
          userAddress,
+         parlayAccount.signalSigner,
          "parlay",
          parlayAccount.betId,
          activeLegs.map(selectionFromParlayLeg),
@@ -1175,13 +1185,13 @@ async function indexAggregatorInstruction(
       let cashoutAccount: CashoutAccountData;
       let fetchedFromChain = true;
       try {
-         cashoutAccount = await getCashoutData(client.rpc, ix.accounts[6]!);
+         cashoutAccount = await getCashoutData(client.rpc, ix.accounts[7]!);
       } catch {
          fetchedFromChain = false;
          cashoutAccount = {
             discriminator: 8,
             bump: 0,
-            mm: ix.accounts[18]!,
+            mm: ix.accounts[19]!,
             feepayer: ix.accounts[0]!,
             origOwner: userOwner,
             origBetId: data.origBetId,
@@ -1213,7 +1223,7 @@ async function indexAggregatorInstruction(
          };
       }
       addCashoutAccount(
-         ix.accounts[6]!,
+         ix.accounts[7]!,
          cashoutAccount.origBetId,
          cashoutAccount.cashoutId,
          "single",
@@ -1226,12 +1236,12 @@ async function indexAggregatorInstruction(
          meta,
          fetchedFromChain,
       );
-      const escrow = await recordCashoutEscrowIfLive(ix.accounts[8]!, meta);
+      const escrow = await recordCashoutEscrowIfLive(ix.accounts[9]!, meta);
       const payment = escrow != null
          ? Number(escrow.payment)
          : tokenIncreaseForOwner(transactionMeta.rpcMeta, userOwner, mint);
       applyOrigBetCashoutFill(
-         ix.accounts[4]!,
+         ix.accounts[5]!,
          cashoutAccount.amount,
          cashoutAccount.payout,
          escrow != null,
@@ -1247,7 +1257,7 @@ async function indexAggregatorInstruction(
       let cashoutParlaySelections: Selection[];
       let fetchedFromChain = true;
       try {
-         cashoutParlayAccount = await getCashoutParlayData(client.rpc, ix.accounts[6]!);
+         cashoutParlayAccount = await getCashoutParlayData(client.rpc, ix.accounts[7]!);
          cashoutParlaySelections = cashoutParlayAccount.legs.slice(0, cashoutParlayAccount.numLegs).map((leg) =>
             selectionFromMarketId(leg.marketId, leg.side, leg.cashoutEventStateSequence, leg.cashoutEventGameState, leg.oddsScaled));
       } catch {
@@ -1285,7 +1295,7 @@ async function indexAggregatorInstruction(
             ));
       }
       addCashoutAccount(
-         ix.accounts[6]!,
+         ix.accounts[7]!,
          cashoutParlayAccount.origBetId,
          cashoutParlayAccount.cashoutId,
          "parlay",
@@ -1298,12 +1308,12 @@ async function indexAggregatorInstruction(
          meta,
          fetchedFromChain,
       );
-      const escrow = await recordCashoutEscrowIfLive(ix.accounts[8]!, meta);
+      const escrow = await recordCashoutEscrowIfLive(ix.accounts[9]!, meta);
       const payment = escrow != null
          ? Number(escrow.payment)
          : tokenIncreaseForOwner(transactionMeta.rpcMeta, userOwner, mint);
       applyOrigBetCashoutFill(
-         ix.accounts[4]!,
+         ix.accounts[5]!,
          cashoutParlayAccount.amount,
          cashoutParlayAccount.payout,
          escrow != null,

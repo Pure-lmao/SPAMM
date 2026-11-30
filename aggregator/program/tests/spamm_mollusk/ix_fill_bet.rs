@@ -127,7 +127,7 @@ fn fill_bet_wrong_user_signer() {
       event_game_state: EventGameState::zeroed(),
    };
    let mut metas = fill_bet_metas_one_mm(bet, bat, &mid, fill_bet_netting_placeholder());
-   metas[1] = AccountMeta::new_readonly(crate::common::wrong_signer(), true);
+   metas[2] = AccountMeta::new_readonly(crate::common::wrong_signer(), true);
    let mut buf = vec![FILL_BET_IX_DISCRIMINATOR];
    let mut pay = [0u8; spamm_aggregator::instructions::FILL_BET_IX_DATA_LEN];
    data.write_wire(&mut pay).unwrap();
@@ -346,7 +346,7 @@ fn fill_bet_wrong_user_collateral_owner() {
    };
    let mut metas = fill_bet_metas_one_mm(bet, bat, &mid, fill_bet_netting_placeholder());
    let bad_ata = crate::common::mm_collateral_ata();
-   metas[2] = AccountMeta::new(bad_ata, false);
+   metas[3] = AccountMeta::new(bad_ata, false);
    let mut buf = vec![FILL_BET_IX_DISCRIMINATOR];
    let mut pay = [0u8; spamm_aggregator::instructions::FILL_BET_IX_DATA_LEN];
    data.write_wire(&mut pay).unwrap();
@@ -397,7 +397,7 @@ fn fill_bet_wrong_user_collateral_mint() {
       event_game_state: EventGameState::zeroed(),
    };
    let mut metas = fill_bet_metas_one_mm(bet, bat, &mid, fill_bet_netting_placeholder());
-   metas[2] = AccountMeta::new(wrong_ata, false);
+   metas[3] = AccountMeta::new(wrong_ata, false);
    let mut buf = vec![FILL_BET_IX_DISCRIMINATOR];
    let mut pay = [0u8; spamm_aggregator::instructions::FILL_BET_IX_DATA_LEN];
    data.write_wire(&mut pay).unwrap();
@@ -772,6 +772,7 @@ fn fill_bet_no_mm_accounts_rejected() {
    let ata = mollusk_svm_programs_token::associated_token::ID;
    let metas = vec![
       AccountMeta::new(crate::common::bet_feepayer(), true),
+      AccountMeta::new_readonly(fill_bet_netting_placeholder(), false),
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(crate::common::user_collateral_ata(), false),
       AccountMeta::new(bet, false),

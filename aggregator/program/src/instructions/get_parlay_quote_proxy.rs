@@ -1,10 +1,11 @@
 //! Loop over MMs, CPI `get_quote_parlay` for each, return [`ProxyParlayQuoteData`] slice in return data.
 //!
-//! Accounts: **2 + (3 + 2 × L) × N** (`L` = `num_legs`, `N` = number of market makers).
+//! Accounts: **3 + (3 + 2 × L) × N** (`L` = `num_legs`, `N` = number of market makers).
 //!
-//! **Fixed (2)**
+//! **Fixed (3)**
 //! 0. `user` (readonly)
-//! 1. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `clock_sysvar` (readonly)
 //!
 //! **Per MM (3 + 2 × L)**
 //! 0. `mm_program` (readonly)
@@ -28,7 +29,7 @@ use crate::{
    constants::{MAX_NUMBER_OF_MMS_PROXY, MAX_PARLAY_LEGS},
    errors::SpammError,
    helpers::{
-      set_proxy_parlay_return_data, verify_clock_sysvar, verify_mm_config_pda,
+      set_proxy_parlay_return_data, verify_clock_sysvar, verify_mm_config_pda, verify_signal_signer,
       verify_mm_program_executable, verify_parlay_quote_buffer,
       fill_helpers::{invoke_mm_get_quote_parlay, parse_parlay_quote_return_for_mm},
       reject_duplicate_mm_programs,
@@ -56,6 +57,7 @@ fn invoke_get_quote_parlay_proxy(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
@@ -68,6 +70,7 @@ fn invoke_get_quote_parlay_proxy(
       min_odds_scaled,
       leg_bytes,
       user,
+      signal_signer,
       clock_sysvar,
       mm_program_account,
       mm_config_pda,
@@ -84,6 +87,7 @@ fn cpi_get_quote_parlay_for_proxy(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
@@ -112,6 +116,7 @@ fn cpi_get_quote_parlay_for_proxy(
       min_odds_scaled,
       leg_bytes,
       user,
+      signal_signer,
       clock_sysvar,
       mm_program_account,
       mm_config_pda,
@@ -152,6 +157,7 @@ fn collect_and_set_parlay_proxy_quotes(
    num_legs: usize,
    leg_bytes: &[u8],
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_accounts: &[AccountView],
 ) -> ProgramResult {
@@ -186,6 +192,7 @@ fn collect_and_set_parlay_proxy_quotes(
          min_odds_scaled,
          leg_bytes,
          user,
+         signal_signer,
          clock_sysvar,
          mm_program_account,
          mm_config_pda,
@@ -223,6 +230,7 @@ fn collect_and_set_parlay_proxy_quotes(
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       user,
+      signal_signer,
       clock_sysvar,
       mm_accounts @ ..,
    ] = accounts else {
@@ -230,6 +238,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
+   verify_signal_signer(signal_signer)?;
    verify_clock_sysvar(clock_sysvar)?;
 
    let FillParlayView {
@@ -252,6 +261,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       num_legs,
       leg_bytes,
       user,
+      signal_signer,
       clock_sysvar,
       mm_accounts,
    )

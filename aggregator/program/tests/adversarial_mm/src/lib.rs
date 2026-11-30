@@ -57,8 +57,8 @@ fn dispatch(
       GET_QUOTE_PARLAY_IX_DISCRIMINATOR => get_quote_parlay(accounts, data),
       FILL_BET_QUOTE_IX_DISCRIMINATOR => fill_short(accounts, data, 4, 6, 7),
       FILL_QUOTE_PARLAY_IX_DISCRIMINATOR => fill_short(accounts, data, 2, 4, 5),
-      FILL_BET_RFQ_IX_DISCRIMINATOR => fill_short(accounts, data, 4, 5, 6),
-      FILL_PARLAY_RFQ_IX_DISCRIMINATOR => fill_short(accounts, data, 2, 3, 4),
+      FILL_BET_RFQ_IX_DISCRIMINATOR => fill_short(accounts, data, 5, 6, 7),
+      FILL_PARLAY_RFQ_IX_DISCRIMINATOR => fill_short(accounts, data, 3, 4, 5),
       _ => Ok(()),
    }
 }
@@ -93,7 +93,7 @@ fn get_quote(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       event_state_sequence: parsed.event_state_sequence,
    };
    {
-      let mut w = accounts[5].try_borrow_mut()?;
+      let mut w = accounts[6].try_borrow_mut()?;
       if w.len() != MM_QUOTE_BUFFER_LEN {
          return Err(ProgramError::InvalidAccountData);
       }
@@ -141,7 +141,7 @@ fn get_quote_parlay(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult 
    }
    let user = *accounts[0].address();
    {
-      let mut w = accounts[3].try_borrow_mut()?;
+      let mut w = accounts[4].try_borrow_mut()?;
       MMParlayQuoteBuffer::write_fresh_quote(&mut w, user, h.num_legs, amount, combined, &legs[..n])?;
    }
    let mut packed_odds = [0u32; spamm_aggregator::constants::MAX_PARLAY_LEGS];

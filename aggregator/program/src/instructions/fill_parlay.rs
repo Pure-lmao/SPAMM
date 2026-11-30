@@ -1,20 +1,21 @@
 ﻿//! Single MM: CPI `get_quote_parlay`, require odds ≥ `min_odds_scaled`, CPI `fill_parlay_quote`, then create parlay bet PDA + ATA.
 //!
-//! Accounts: **12** fixed, then **6 + 2 × L** for one MM (`L` = `num_legs`).
+//! Accounts: **13** fixed, then **6 + 2 × L** for one MM (`L` = `num_legs`).
 //!
-//! **Fixed (12)**
+//! **Fixed (13)**
 //! 0. `feepayer` (writable signer)
-//! 1. `user` (readonly signer)
-//! 2. `user_ata` (writable)
-//! 3. `bet_pda` (writable)
-//! 4. `bet_ata` (writable)
-//! 5. `config_pda` (readonly)
-//! 6. `mint` (readonly)
-//! 7. `token_program` (readonly)
-//! 8. `associated_token_program` (readonly)
-//! 9. `rent_sysvar` (readonly)
-//! 10. `system_program` (readonly)
-//! 11. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `user` (readonly signer)
+//! 3. `user_ata` (writable)
+//! 4. `bet_pda` (writable)
+//! 5. `bet_ata` (writable)
+//! 6. `config_pda` (readonly)
+//! 7. `mint` (readonly)
+//! 8. `token_program` (readonly)
+//! 9. `associated_token_program` (readonly)
+//! 10. `rent_sysvar` (readonly)
+//! 11. `system_program` (readonly)
+//! 12. `clock_sysvar` (readonly)
 //!
 //! **MM (6 + 2 × L)**
 //! 0. `mm_program` (readonly)
@@ -39,7 +40,7 @@ use pinocchio_log::log;
 use crate::{
    constants::MAX_PARLAY_LEGS, errors::SpammError, helpers::{
       min_amount_for_decimals,
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused, get_encumbrance, get_token_account_balance, verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_rent_sysvar, verify_signer, verify_system_program, verify_token_account, verify_token_program,
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused, get_encumbrance, get_token_account_balance, verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program, verify_token_account, verify_token_program,
       fill_helpers::{
          compute_liability_shortfall, create_parlay_bet_account, require_exact_token_increase,
          invoke_mm_get_quote_parlay, parse_parlay_quote_return_for_mm,
@@ -61,6 +62,7 @@ fn invoke_get_quote_parlay(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
@@ -73,6 +75,7 @@ fn invoke_get_quote_parlay(
       min_odds_scaled,
       leg_bytes,
       user,
+      signal_signer,
       clock_sysvar,
       mm_program_account,
       mm_config_pda,
@@ -94,6 +97,7 @@ fn cpi_get_quote_parlay(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mint: &AccountView,
    token_program: &AccountView,
@@ -146,6 +150,7 @@ fn cpi_get_quote_parlay(
       min_odds_scaled,
       leg_bytes,
       user,
+      signal_signer,
       clock_sysvar,
       mm_program_account,
       mm_config_pda,
@@ -290,6 +295,7 @@ fn cpi_fill_parlay_quote_apply(
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
+      signal_signer,
       user,
       user_ata,
       bet_pda,
@@ -309,6 +315,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    };
    decode_and_run_fill_parlay(
       feepayer,
+      signal_signer,
       user,
       bet_pda,
       bet_ata,
@@ -337,6 +344,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 #[inline(never)]
 pub(crate) fn decode_and_run_fill_parlay(
    feepayer: &AccountView,
+   signal_signer: &AccountView,
    user: &AccountView,
    bet_pda: &mut AccountView,
    bet_ata: &AccountView,
@@ -354,6 +362,7 @@ pub(crate) fn decode_and_run_fill_parlay(
    let parsed = FillParlayView::decode(data)?;
    run_fill_parlay(
       feepayer,
+      signal_signer,
       user,
       bet_pda,
       bet_ata,
@@ -373,6 +382,7 @@ pub(crate) fn decode_and_run_fill_parlay(
 #[inline(never)]
 pub(crate) fn run_fill_parlay(
    feepayer: &AccountView,
+   signal_signer: &AccountView,
    user: &AccountView,
    bet_pda: &mut AccountView,
    bet_ata: &AccountView,
@@ -403,6 +413,7 @@ pub(crate) fn run_fill_parlay(
 
    verify_signer(feepayer)?;
    verify_signer(user)?;
+   verify_signal_signer(signal_signer)?;
    verify_token_program(token_program)?;
    verify_associated_token_program(associated_token_program)?;
    verify_rent_sysvar(rent_sysvar)?;
@@ -457,6 +468,7 @@ pub(crate) fn run_fill_parlay(
       min_odds_scaled,
       leg_bytes,
       user,
+      signal_signer,
       clock_sysvar,
       mint,
       token_program,
@@ -503,6 +515,7 @@ pub(crate) fn run_fill_parlay(
 
    create_parlay_bet_account(
       feepayer,
+      signal_signer,
       user,
       stake.token_account,
       stake.authority,

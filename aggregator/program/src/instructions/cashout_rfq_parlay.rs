@@ -1,25 +1,26 @@
 //! RFQ cashout of a parlay ticket.
 //!
-//! Accounts: **17** then **exactly 5** MM accounts (no per-leg PDAs).
+//! Accounts: **18** then **exactly 5** MM accounts (no per-leg PDAs).
 //!
-//! **Fixed (17)**
+//! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
-//! 2. `user` (readonly signer)
-//! 3. `user_ata` (writable)
-//! 4. `bet_pda` (writable)
-//! 5. `bet_ata` (writable)
-//! 6. `cashout_pda` (writable)
-//! 7. `cashout_ata` (writable)
-//! 8. `escrow_pda` (writable) — unused pregame (may be system program)
-//! 9. `escrow_ata` (writable) — unused pregame (may be system program)
-//! 10. `config_pda` (readonly)
-//! 11. `mint` (readonly)
-//! 12. `token_program` (readonly)
-//! 13. `associated_token_program` (readonly)
-//! 14. `rent_sysvar` (readonly)
-//! 15. `system_program` (readonly)
-//! 16. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
+//! 3. `user` (readonly signer)
+//! 4. `user_ata` (writable)
+//! 5. `bet_pda` (writable)
+//! 6. `bet_ata` (writable)
+//! 7. `cashout_pda` (writable)
+//! 8. `cashout_ata` (writable)
+//! 9. `escrow_pda` (writable) — unused pregame (may be system program)
+//! 10. `escrow_ata` (writable) — unused pregame (may be system program)
+//! 11. `config_pda` (readonly)
+//! 12. `mint` (readonly)
+//! 13. `token_program` (readonly)
+//! 14. `associated_token_program` (readonly)
+//! 15. `rent_sysvar` (readonly)
+//! 16. `system_program` (readonly)
+//! 17. `clock_sysvar` (readonly)
 //!
 //! **MM (5)**
 //! 0. `mm_program` (readonly)
@@ -36,7 +37,7 @@ use pinocchio_log::log;
 
 use crate::{
    errors::SpammError, helpers::{
-      clock_unix_timestamp_u32, get_token_account_balance, verify_mm_config_pda, verify_mm_program_executable, verify_token_account,
+      clock_unix_timestamp_u32, get_token_account_balance, signal_signer_is_real, verify_mm_config_pda, verify_mm_program_executable, verify_token_account,
       cashout_helpers::{
          accept_cashout_payment, cashout_payment_dest, finish_cashout_parlay, maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow, pay_cashout_from_free_liability,
          validate_parlay_cashout_orig_ticket, verify_cashout_fill_preamble, CashoutFillPreamble, verify_cashout_mm_encumbrance,
@@ -60,22 +61,23 @@ struct RfqParlayCashoutIxMeta {
 
 #[inline(never)]
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-   if accounts.len() < 17 {
+   if accounts.len() < 18 {
       log!("fill_rfq_parlay_cashout: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    }
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer: &accounts[0],
-      user: &accounts[2],
-      user_ata: &accounts[3],
-      cashout_pda: &accounts[6],
-      config_pda: &accounts[10],
-      mint: &accounts[11],
-      token_program: &accounts[12],
-      associated_token_program: &accounts[13],
-      rent_sysvar: &accounts[14],
-      system_program: &accounts[15],
-      clock_sysvar: &accounts[16],
+      signal_signer: &accounts[1],
+      user: &accounts[3],
+      user_ata: &accounts[4],
+      cashout_pda: &accounts[7],
+      config_pda: &accounts[11],
+      mint: &accounts[12],
+      token_program: &accounts[13],
+      associated_token_program: &accounts[14],
+      rent_sysvar: &accounts[15],
+      system_program: &accounts[16],
+      clock_sysvar: &accounts[17],
       label: "fill_rfq_parlay_cashout",
    })?;
    run_fill_rfq_parlay_cashout(accounts, data)
@@ -85,7 +87,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 #[inline(never)]
 fn run_fill_rfq_parlay_cashout(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let now = {
-      let clock_sysvar = accounts.get(16).ok_or(ProgramError::NotEnoughAccountKeys)?;
+      let clock_sysvar = accounts.get(17).ok_or(ProgramError::NotEnoughAccountKeys)?;
       clock_unix_timestamp_u32(clock_sysvar)?
    };
    let mut ticket = ParlayCashoutOrigTicket::blank();
@@ -110,13 +112,13 @@ fn decode_validate_rfq_parlay_cashout(
    now: u32,
    ticket: &mut ParlayCashoutOrigTicket,
 ) -> Result<(u8, RfqParlayCashoutIxMeta), ProgramError> {
-   let (fixed, mm_rest) = accounts.split_at_mut(17);
-   let ticket_feepayer = &fixed[1];
-   let user = &fixed[2];
-   let bet_pda = &fixed[4];
-   let bet_ata = &fixed[5];
-   let mint = &fixed[11];
-   let token_program = &fixed[12];
+   let (fixed, mm_rest) = accounts.split_at_mut(18);
+   let ticket_feepayer = &fixed[2];
+   let user = &fixed[3];
+   let bet_pda = &fixed[5];
+   let bet_ata = &fixed[6];
+   let mint = &fixed[12];
+   let token_program = &fixed[13];
 
    let (parsed, sig) = FillRfqParlayCashoutIxData::decode_with_signature(data)?;
    let ix_data_meta = RfqParlayCashoutIxMeta {
@@ -184,11 +186,12 @@ fn finish_rfq_parlay_cashout_after_ticket(
    meta: RfqParlayCashoutIxMeta,
    snapshots: &[CashoutSnapshot],
 ) -> ProgramResult {
-   let (fixed, mm_rest) = accounts.split_at_mut(17);
+   let (fixed, mm_rest) = accounts.split_at_mut(18);
    // Exact fixed layout (18). Prefixed slots already checked in preamble / unused on this path.
    #[allow(unused_variables)]
    let [
       feepayer,
+      signal_signer,
       ticket_feepayer,
       user,
       user_ata,
@@ -248,6 +251,7 @@ fn finish_rfq_parlay_cashout_after_ticket(
    )?;
    invoke_fill_rfq_parlay_cashout_mm(
       user,
+      signal_signer,
       mm_program,
       mm_config,
       mm_token_account,
@@ -294,6 +298,7 @@ fn finish_rfq_parlay_cashout_after_ticket(
 #[inline(never)]
 fn invoke_fill_rfq_parlay_cashout_mm(
    user: &AccountView,
+   signal_signer: &AccountView,
    mm_program: &AccountView,
    mm_config: &AccountView,
    mm_token_account: &AccountView,
@@ -309,8 +314,10 @@ fn invoke_fill_rfq_parlay_cashout_mm(
    };
    let mut cpi_buf = [0u8; FillRfqIxData::WIRE_LEN];
    cpi.write_wire(&mut cpi_buf)?;
+   let signal_is_signer = signal_signer_is_real(signal_signer);
    let metas = [
       InstructionAccount::new(user.address(), false, false),
+      InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
       InstructionAccount::new(config_pda.address(), false, true),
       InstructionAccount::new(mm_config.address(), false, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
@@ -327,6 +334,7 @@ fn invoke_fill_rfq_parlay_cashout_mm(
       },
       &[
          user.as_ref(),
+         signal_signer.as_ref(),
          config_pda.as_ref(),
          mm_config.as_ref(),
          mm_token_account.as_ref(),

@@ -63,6 +63,7 @@ export const BET_ACCOUNT_HEADER_LEN =
    1 +
    ADDRESS_LEN +
    ADDRESS_LEN +
+   ADDRESS_LEN +
    U64_LEN +
    MARKET_ID_WIRE_SIZE +
    1 +
@@ -85,6 +86,7 @@ export const PARLAY_BET_ACCOUNT_DISCRIMINATOR = 2;
 export const PARLAY_BET_HEADER_LEN =
    1 +
    1 +
+   ADDRESS_LEN +
    ADDRESS_LEN +
    ADDRESS_LEN +
    U64_LEN +
@@ -197,6 +199,7 @@ export type BetAccountData = {
    discriminator: number;
    bump: number;
    owner: Address;
+   signalSigner: Address;
    feepayer: Address;
    betId: bigint;
    marketId: MarketId;
@@ -218,6 +221,7 @@ export type ParlayBetAccountData = {
    discriminator: number;
    bump: number;
    owner: Address;
+   signalSigner: Address;
    feepayer: Address;
    betId: bigint;
    amount: bigint;

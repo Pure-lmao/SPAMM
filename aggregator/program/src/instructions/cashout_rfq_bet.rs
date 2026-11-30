@@ -1,25 +1,26 @@
 //! RFQ cashout of a single bet.
 //!
-//! Accounts: **17** then **7** MM accounts.
+//! Accounts: **18** then **7** MM accounts.
 //!
-//! **Fixed (17)**
+//! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
-//! 2. `user` (readonly signer)
-//! 3. `user_ata` (writable)
-//! 4. `bet_pda` (writable)
-//! 5. `bet_ata` (writable)
-//! 6. `cashout_pda` (writable)
-//! 7. `cashout_ata` (writable)
-//! 8. `escrow_pda` (writable) — unused pregame (may be system program)
-//! 9. `escrow_ata` (writable) — unused pregame (may be system program)
-//! 10. `config_pda` (readonly)
-//! 11. `mint` (readonly)
-//! 12. `token_program` (readonly)
-//! 13. `associated_token_program` (readonly)
-//! 14. `rent_sysvar` (readonly)
-//! 15. `system_program` (readonly)
-//! 16. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
+//! 3. `user` (readonly signer)
+//! 4. `user_ata` (writable)
+//! 5. `bet_pda` (writable)
+//! 6. `bet_ata` (writable)
+//! 7. `cashout_pda` (writable)
+//! 8. `cashout_ata` (writable)
+//! 9. `escrow_pda` (writable) — unused pregame (may be system program)
+//! 10. `escrow_ata` (writable) — unused pregame (may be system program)
+//! 11. `config_pda` (readonly)
+//! 12. `mint` (readonly)
+//! 13. `token_program` (readonly)
+//! 14. `associated_token_program` (readonly)
+//! 15. `rent_sysvar` (readonly)
+//! 16. `system_program` (readonly)
+//! 17. `clock_sysvar` (readonly)
 //!
 //! **MM (7)**
 //! 0. `mm_program` (readonly)
@@ -41,7 +42,7 @@ use pinocchio_log::log;
 use crate::{
    constants::MAX_NUMBER_OF_MMS,
    errors::SpammError, helpers::{
-      clock_unix_timestamp_u32, get_token_account_balance, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_token_account,
+      clock_unix_timestamp_u32, get_token_account_balance, signal_signer_is_real, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_token_account,
       cashout_helpers::{
          accept_cashout_payment, cashout_payment_dest, cashout_requires_delay, finish_cashout_single, FinishCashoutSingle, maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow, pay_cashout_from_free_liability, require_cashout_sequence_at_least, split_fillers,
          validate_cashout_size, verify_cashout_fill_preamble, CashoutFillPreamble, verify_cashout_mm_encumbrance,
@@ -59,6 +60,7 @@ pub const FILL_RFQ_CASHOUT_IX_DISCRIMINATOR: u8 = 92;
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
+      signal_signer,
       ticket_feepayer,
       user,
       user_ata,
@@ -89,6 +91,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer,
+      signal_signer,
       user,
       user_ata,
       cashout_pda,
@@ -225,8 +228,10 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       };
       let mut cpi_buf = [0u8; FillRfqIxData::WIRE_LEN];
       cpi.write_wire(&mut cpi_buf)?;
+      let signal_is_signer = signal_signer_is_real(signal_signer);
       let metas = [
          InstructionAccount::new(user.address(), false, false),
+         InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
          InstructionAccount::new(config_pda.address(), false, true),
          InstructionAccount::new(mm_market.address(), true, false),
          InstructionAccount::new(mm_event.address(), true, false),
@@ -245,6 +250,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          },
          &[
             user.as_ref(),
+            signal_signer.as_ref(),
             config_pda.as_ref(),
             mm_market.as_ref(),
             mm_event.as_ref(),

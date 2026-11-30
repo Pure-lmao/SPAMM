@@ -1,19 +1,20 @@
 //! Signed-quote RFQ fill for a single bet (one MM, no quote buffer).
 //!
-//! Accounts: **12** fixed + **8** MM (same fixed prefix as [`super::fill_bet`]).
-//! **Fixed (12)**
+//! Accounts: **13** fixed + **8** MM (same fixed prefix as [`super::fill_bet`]).
+//! **Fixed (13)**
 //! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
-//! 1. `user` (readonly signer)
-//! 2. `user_ata` (writable)
-//! 3. `bet_pda` (writable)
-//! 4. `bet_ata` (writable)
-//! 5. `config_pda` (readonly)
-//! 6. `mint` (readonly)
-//! 7. `token_program` (readonly)
-//! 8. `associated_token_program` (readonly)
-//! 9. `rent_sysvar` (readonly)
-//! 10. `system_program` (readonly)
-//! 11. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `user` (readonly signer)
+//! 3. `user_ata` (writable)
+//! 4. `bet_pda` (writable)
+//! 5. `bet_ata` (writable)
+//! 6. `config_pda` (readonly)
+//! 7. `mint` (readonly)
+//! 8. `token_program` (readonly)
+//! 9. `associated_token_program` (readonly)
+//! 10. `rent_sysvar` (readonly)
+//! 11. `system_program` (readonly)
+//! 12. `clock_sysvar` (readonly)
 //!
 //! **MM (8)**
 //! 0. `mm_program` (readonly)
@@ -35,7 +36,7 @@ use pinocchio_log::log;
 use crate::{
    errors::SpammError, helpers::{
       min_amount_for_decimals,
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused, get_encumbrance, get_token_account_balance, verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_netting_pda_or_placeholder, verify_rent_sysvar, verify_signer, verify_system_program, verify_token_account, verify_token_program,
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused, get_encumbrance, get_token_account_balance, signal_signer_is_real, verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_netting_pda_or_placeholder, verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program, verify_token_account, verify_token_program,
       fill_helpers::{compute_liability_shortfall, create_single_bet_account, require_exact_token_increase},
       freebet_helpers::{odds_in_freebet_range, require_freebet_mm_allowed, require_freebet_operator_allowed, verify_freebet_for_fill},
    }, instructions::fill_bet::FillBetStake, readers::read_address_ref_unchecked, rfq_verify::verify_rfq_ed25519_signature, state::{
@@ -77,6 +78,7 @@ fn verify_rfq_bet_ed25519(
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
+      signal_signer,
       user,
       user_ata,
       bet_pda,
@@ -96,6 +98,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let (parsed, signature) = FillRfqBetIxData::decode_with_signature(data)?;
    run_fill_rfq_bet(
       feepayer,
+      signal_signer,
       user,
       bet_pda,
       bet_ata,
@@ -123,6 +126,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 #[inline(never)]
 pub(crate) fn run_fill_rfq_bet(
    feepayer: &AccountView,
+   signal_signer: &AccountView,
    user: &AccountView,
    bet_pda: &mut AccountView,
    bet_ata: &AccountView,
@@ -154,6 +158,7 @@ pub(crate) fn run_fill_rfq_bet(
 
    verify_signer(&feepayer)?;
    verify_signer(&user)?;
+   verify_signal_signer(signal_signer)?;
    verify_token_program(token_program)?;
    verify_associated_token_program(associated_token_program)?;
    verify_rent_sysvar(rent_sysvar)?;
@@ -309,8 +314,10 @@ pub(crate) fn run_fill_rfq_bet(
    let mut fill_ix_buf = [0u8; FillRfqIxData::WIRE_LEN];
    fill_ix_data.write_wire(&mut fill_ix_buf)?;
 
+   let signal_is_signer = signal_signer_is_real(signal_signer);
    let fill_rfq_ix_account_metas = [
       InstructionAccount::new(user.address(), false, false),
+      InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
       InstructionAccount::new(config_pda.address(), false, true),
       InstructionAccount::new(mm_market_data_pda.address(), true, false),
       InstructionAccount::new(mm_event_state_pda.address(), true, false),
@@ -322,6 +329,7 @@ pub(crate) fn run_fill_rfq_bet(
    ];
    let fill_rfq_invoke_accounts = [
       user.as_ref(),
+      signal_signer.as_ref(),
       config_pda.as_ref(),
       mm_market_data_pda.as_ref(),
       mm_event_state_pda.as_ref(),
@@ -373,6 +381,7 @@ pub(crate) fn run_fill_rfq_bet(
       discriminator: BET_ACCOUNT_DISCRIMINATOR,
       bump: 0,
       owner: *user.address(),
+      signal_signer: *signal_signer.address(),
       feepayer: *feepayer.address(),
       bet_id,
       market_id,

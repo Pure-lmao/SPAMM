@@ -1,6 +1,6 @@
 //! MM `fill_cashout_rfq` (disc 144): transfer `amount_to_send` from MM ATA to payment dest.
 //!
-//! Accounts (9): user, config_pda, mm_market_data, mm_event_state, mm_config, mm_token, payment_dest, mint, token
+//! Accounts (10): user, signal_signer, config_pda, mm_market_data, mm_event_state, mm_config, mm_token, payment_dest, mint, token
 
 use pinocchio::{
    AccountView, Address, ProgramResult, error::ProgramError,
@@ -12,6 +12,7 @@ use spamm_aggregator::helpers::verify_invoked_via_aggregator;
 pub fn process(_program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       _user,
+      _signal_signer,
       config_pda,
       _mm_market_data,
       _mm_event_state,

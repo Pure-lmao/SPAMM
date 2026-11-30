@@ -15,7 +15,7 @@ use pinocchio_token::instructions::Transfer;
 
 use super::derive_pdas::{find_bet_pda, find_parlay_pda};
 use super::freebet_helpers::transfer_stake;
-use super::{verify_event_state, verify_mm_market_data_pda};
+use super::{signal_signer_is_real, verify_event_state, verify_mm_market_data_pda};
 use crate::{
    ID,
    constants::{MAX_PARLAY_LEGS, MAX_PARLAY_QUOTE_CPI_ACCOUNTS, MAX_RFQ_PARLAY_LEGS},
@@ -157,12 +157,13 @@ pub fn invoke_parlay_quote_cpi(
    num_legs: usize,
    ix: &InstructionView,
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_config: &AccountView,
    mm_buf: &AccountView,
    leg_accounts: &[AccountView],
 ) -> bool {
-   let n = 4 + 2 * num_legs;
+   let n = 5 + 2 * num_legs;
    if unlikely(
       leg_accounts.len() < 2 * num_legs
          || num_legs < 2
@@ -174,11 +175,12 @@ pub fn invoke_parlay_quote_cpi(
    let mut accounts =
       [const { MaybeUninit::<&AccountView>::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    accounts[0].write(user);
-   accounts[1].write(clock_sysvar);
-   accounts[2].write(mm_config);
-   accounts[3].write(mm_buf);
+   accounts[1].write(signal_signer);
+   accounts[2].write(clock_sysvar);
+   accounts[3].write(mm_config);
+   accounts[4].write(mm_buf);
    for i in 0..(2 * num_legs) {
-      accounts[4 + i].write(&leg_accounts[i]);
+      accounts[5 + i].write(&leg_accounts[i]);
    }
    let accounts = unsafe {
       core::slice::from_raw_parts(accounts.as_ptr().cast::<&AccountView>(), n)
@@ -195,6 +197,7 @@ pub fn invoke_mm_get_quote_parlay(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
@@ -229,16 +232,18 @@ pub fn invoke_mm_get_quote_parlay(
 
    let mut maybe_metas: [MaybeUninit<InstructionAccount>; MAX_PARLAY_QUOTE_CPI_ACCOUNTS] =
       [const { MaybeUninit::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
+   let signal_is_signer = signal_signer_is_real(signal_signer);
    maybe_metas[0].write(InstructionAccount::new(user.address(), false, false));
-   maybe_metas[1].write(InstructionAccount::new(clock_sysvar.address(), false, false));
-   maybe_metas[2].write(InstructionAccount::new(mm_config_pda.address(), false, false));
-   maybe_metas[3].write(InstructionAccount::new(mm_parlay_quote_buffer.address(), true, false));
+   maybe_metas[1].write(InstructionAccount::new(signal_signer.address(), false, signal_is_signer));
+   maybe_metas[2].write(InstructionAccount::new(clock_sysvar.address(), false, false));
+   maybe_metas[3].write(InstructionAccount::new(mm_config_pda.address(), false, false));
+   maybe_metas[4].write(InstructionAccount::new(mm_parlay_quote_buffer.address(), true, false));
 
    for (leg_i, leg_pair) in leg_accounts.chunks_exact(2).enumerate().take(num_legs) {
       let market_data_pda = &leg_pair[0];
       let event_state_pda = &leg_pair[1];
-      let md_index = 4 + leg_i * 2;
-      let es_index = 5 + leg_i * 2;
+      let md_index = 5 + leg_i * 2;
+      let es_index = 6 + leg_i * 2;
       let Ok(leg) = decode_packed_leg::<ParlayLegSel>(leg_bytes, leg_i) else {
          return false;
       };
@@ -259,7 +264,7 @@ pub fn invoke_mm_get_quote_parlay(
       maybe_metas[es_index].write(InstructionAccount::new(event_state_pda.address(), false, false));
    }
 
-   let number_of_accounts: usize = 4 + 2 * num_legs;
+   let number_of_accounts: usize = 5 + 2 * num_legs;
    let metas_slice: &[InstructionAccount] = unsafe {
       core::slice::from_raw_parts(maybe_metas.as_ptr().cast::<InstructionAccount>(), number_of_accounts)
    };
@@ -273,6 +278,7 @@ pub fn invoke_mm_get_quote_parlay(
       num_legs,
       &ix,
       user,
+      signal_signer,
       clock_sysvar,
       mm_config_pda,
       mm_parlay_quote_buffer,
@@ -316,6 +322,7 @@ pub fn refund_liability_deposit_mismatch(
 #[inline(never)]
 pub fn create_parlay_bet_account<F>(
    feepayer: &AccountView,
+   signal_signer: &AccountView,
    user: &AccountView,
    stake_from: &AccountView,
    stake_authority: &AccountView,
@@ -364,6 +371,7 @@ where
       discriminator: PARLAY_BET_ACCOUNT_DISCRIMINATOR,
       bump: bet_bump,
       owner: *user.address(),
+      signal_signer: *signal_signer.address(),
       feepayer: *feepayer.address(),
       bet_id,
       amount,

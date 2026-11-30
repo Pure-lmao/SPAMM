@@ -90,9 +90,9 @@ fn prefix_u32(disc: u8, id: u32, rest: &[u8]) -> Vec<u8> {
 }
 
 fn splice_freebet_accounts(mut metas: Vec<AccountMeta>, freebet_id: u32) -> Vec<AccountMeta> {
-   metas.remove(2);
+   metas.remove(3);
    metas.splice(
-      2..2,
+      3..3,
       [
          AccountMeta::new_readonly(issuer_pda(), false),
          AccountMeta::new(issuer_ata(), false),

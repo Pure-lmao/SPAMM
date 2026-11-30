@@ -54,7 +54,7 @@ import {
    type UpdateMeta,
 } from "./indexerDb";
 
-const CASHOUT_IX_MINT_INDEX = 11;
+const CASHOUT_IX_MINT_INDEX = 12;
 
 export type IndexedInstruction = {
    ixIndex: number;
@@ -97,9 +97,9 @@ function isBoostFillKind(kind: AggregatorInstructionData["kind"]): boolean {
 
 function fillBetPdaIndex(kind: AggregatorInstructionData["kind"]): number {
    if (isBoostFillKind(kind)) {
-      return 6;
+      return 7;
    }
-   return isFreebetFillKind(kind) ? 5 : 3;
+   return isFreebetFillKind(kind) ? 6 : 4;
 }
 
 function promoFromFill(decoded: AggregatorInstructionData): { promoType: number; promoId: number } {
@@ -209,8 +209,8 @@ async function prepareV1(
       createdSig: ctx.signature,
       lastUpdateSlot: ctx.slot,
    };
-   const userAddress = accountAt(ix.accounts, 1);
-   const userOwner = accountAt(ix.accounts, 2);
+   const userAddress = accountAt(ix.accounts, 2);
+   const userOwner = accountAt(ix.accounts, 3);
    const noop = () => {};
 
    if (
@@ -245,6 +245,7 @@ async function prepareV1(
             discriminator: 1,
             bump: 0,
             owner: userAddress,
+            signalSigner: accountAt(ix.accounts, 1) ?? SYSTEM_PROGRAM_ID,
             feepayer: accountAt(ix.accounts, 0) ?? SYSTEM_PROGRAM_ID,
             marketId: data.marketId,
             amount: data.amount,
@@ -273,6 +274,7 @@ async function prepareV1(
          addBetAccount(
             betPda,
             userAddress,
+            betAccount.signalSigner,
             "single",
             betAccount.betId,
             selections,
@@ -320,6 +322,7 @@ async function prepareV1(
             discriminator: 2,
             bump: 0,
             owner: userAddress,
+            signalSigner: accountAt(ix.accounts, 1) ?? SYSTEM_PROGRAM_ID,
             feepayer: accountAt(ix.accounts, 0) ?? SYSTEM_PROGRAM_ID,
             amount: decoded.data.amount,
             payout: decoded.data.amount * oddsScaled / ODDS_SCALE,
@@ -346,6 +349,7 @@ async function prepareV1(
          addBetAccount(
             betPda,
             userAddress,
+            parlayAccount.signalSigner,
             "parlay",
             parlayAccount.betId,
             activeLegs.map(selectionFromParlayLeg),
@@ -470,9 +474,9 @@ async function prepareSingleCashout(
    meta: UpdateMeta,
    userOwner: Address | null,
 ): Promise<(() => void) | null> {
-   const cashoutAddress = accountAt(ix.accounts, 6);
+   const cashoutAddress = accountAt(ix.accounts, 7);
    const mint = accountAt(ix.accounts, CASHOUT_IX_MINT_INDEX);
-   const origBet = accountAt(ix.accounts, 4);
+   const origBet = accountAt(ix.accounts, 5);
    if (cashoutAddress == null || mint == null || userOwner == null || origBet == null) {
       console.error("cashout fill missing accounts", decoded.kind, ctx.signature);
       return () => {};
@@ -489,7 +493,7 @@ async function prepareSingleCashout(
       cashoutAccount = {
          discriminator: 8,
          bump: 0,
-         mm: accountAt(ix.accounts, 18) ?? SYSTEM_PROGRAM_ID,
+         mm: accountAt(ix.accounts, 19) ?? SYSTEM_PROGRAM_ID,
          feepayer: accountAt(ix.accounts, 0) ?? SYSTEM_PROGRAM_ID,
          origOwner: userOwner,
          origBetId: data.origBetId,
@@ -516,7 +520,7 @@ async function prepareSingleCashout(
          fillers: [],
       };
    }
-   const escrowAddress = accountAt(ix.accounts, 8);
+   const escrowAddress = accountAt(ix.accounts, 9);
    const delayed = escrowAddress != null && escrowAddress !== SYSTEM_PROGRAM_ID;
    const escrow = await loadEscrow(rpc, escrowAddress, userOwner, cashoutAccount.origBetId, cashoutAccount.cashoutId, false, ctx);
    const payment = escrow?.fromChain
@@ -562,9 +566,9 @@ async function prepareParlayCashout(
    meta: UpdateMeta,
    userOwner: Address | null,
 ): Promise<(() => void) | null> {
-   const cashoutAddress = accountAt(ix.accounts, 6);
+   const cashoutAddress = accountAt(ix.accounts, 7);
    const mint = accountAt(ix.accounts, CASHOUT_IX_MINT_INDEX);
-   const origBet = accountAt(ix.accounts, 4);
+   const origBet = accountAt(ix.accounts, 5);
    if (cashoutAddress == null || mint == null || userOwner == null || origBet == null) {
       console.error("parlay cashout fill missing accounts", decoded.kind, ctx.signature);
       return () => {};
@@ -615,7 +619,7 @@ async function prepareParlayCashout(
          selectionFromMarketId(leg.marketId, leg.side, leg.cashoutEventStateSequence, leg.cashoutEventGameState, leg.oddsScaled));
    }
    const market = marketOperatorAndMint(selections);
-   const escrowAddress = accountAt(ix.accounts, 8);
+   const escrowAddress = accountAt(ix.accounts, 9);
    const delayed = escrowAddress != null && escrowAddress !== SYSTEM_PROGRAM_ID;
    const escrow = await loadEscrow(rpc, escrowAddress, userOwner, cashoutParlayAccount.origBetId, cashoutParlayAccount.cashoutId, true, ctx);
    const payment = escrow?.fromChain
@@ -717,6 +721,7 @@ async function retryBet(rpc: Rpc<SolanaRpcApi>, id: string, type: "single" | "pa
             "parlay",
             account.betId,
             account.owner,
+            account.signalSigner,
             legs.map(selectionFromParlayLeg),
             account.amount,
             odds,
@@ -734,6 +739,7 @@ async function retryBet(rpc: Rpc<SolanaRpcApi>, id: string, type: "single" | "pa
          "single",
          account.betId,
          account.owner,
+         account.signalSigner,
          [selectionFromMarketId(
             account.marketId,
             account.side,

@@ -1,24 +1,25 @@
 //! Boosted auction parlay fill (disc 31). The user pays the stake. Issuer tokens move only at settle.
 //!
-//! Accounts: **15** then **6 + 2 × L** (`L` = `num_legs`).
+//! Accounts: **16** then **6 + 2 × L** (`L` = `num_legs`).
 //! Same fixed prefix as [`super::boosted_fill_bet`].
 //!
-//! **Fixed (15)**
+//! **Fixed (16)**
 //! 0. `feepayer` (writable signer)
-//! 1. `user` (readonly signer)
-//! 2. `user_ata` (writable) — stake source
-//! 3. `issuer_pda` (readonly)
-//! 4. `issuer_ata` (readonly) — checked, not debited
-//! 5. `boost_pda` (writable) — marked used after a successful fill
-//! 6. `bet_pda` (writable)
-//! 7. `bet_ata` (writable)
-//! 8. `config_pda` (readonly)
-//! 9. `mint` (readonly)
-//! 10. `token_program` (readonly)
-//! 11. `associated_token_program` (readonly)
-//! 12. `rent_sysvar` (readonly)
-//! 13. `system_program` (readonly)
-//! 14. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `user` (readonly signer)
+//! 3. `user_ata` (writable) — stake source
+//! 4. `issuer_pda` (readonly)
+//! 5. `issuer_ata` (readonly) — checked, not debited
+//! 6. `boost_pda` (writable) — marked used after a successful fill
+//! 7. `bet_pda` (writable)
+//! 8. `bet_ata` (writable)
+//! 9. `config_pda` (readonly)
+//! 10. `mint` (readonly)
+//! 11. `token_program` (readonly)
+//! 12. `associated_token_program` (readonly)
+//! 13. `rent_sysvar` (readonly)
+//! 14. `system_program` (readonly)
+//! 15. `clock_sysvar` (readonly)
 //!
 //! **MM (6 + 2 × L)**
 //! 0. `mm_program` (readonly)
@@ -59,6 +60,7 @@ pub const BOOSTED_FILL_PARLAY_IX_DISCRIMINATOR: u8 = 31;
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
+      signal_signer,
       user,
       user_ata,
       issuer_pda,
@@ -104,6 +106,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    )?;
    decode_and_run_fill_parlay(
       feepayer,
+      signal_signer,
       user,
       bet_pda,
       bet_ata,

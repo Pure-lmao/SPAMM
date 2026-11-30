@@ -1,25 +1,26 @@
 //! Single-MM cashout of a parlay ticket.
 //!
-//! Accounts: **17** then **6 + 2 × L** (`L` = `num_legs`, 2..=20).
+//! Accounts: **18** then **6 + 2 × L** (`L` = `num_legs`, 2..=20).
 //!
-//! **Fixed (17)**
+//! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
-//! 2. `user` (readonly signer)
-//! 3. `user_ata` (writable)
-//! 4. `bet_pda` (writable)
-//! 5. `bet_ata` (writable)
-//! 6. `cashout_pda` (writable)
-//! 7. `cashout_ata` (writable)
-//! 8. `escrow_pda` (writable) — unused pregame (may be system program)
-//! 9. `escrow_ata` (writable) — unused pregame (may be system program)
-//! 10. `config_pda` (readonly)
-//! 11. `mint` (readonly)
-//! 12. `token_program` (readonly)
-//! 13. `associated_token_program` (readonly)
-//! 14. `rent_sysvar` (readonly)
-//! 15. `system_program` (readonly)
-//! 16. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
+//! 3. `user` (readonly signer)
+//! 4. `user_ata` (writable)
+//! 5. `bet_pda` (writable)
+//! 6. `bet_ata` (writable)
+//! 7. `cashout_pda` (writable)
+//! 8. `cashout_ata` (writable)
+//! 9. `escrow_pda` (writable) — unused pregame (may be system program)
+//! 10. `escrow_ata` (writable) — unused pregame (may be system program)
+//! 11. `config_pda` (readonly)
+//! 12. `mint` (readonly)
+//! 13. `token_program` (readonly)
+//! 14. `associated_token_program` (readonly)
+//! 15. `rent_sysvar` (readonly)
+//! 16. `system_program` (readonly)
+//! 17. `clock_sysvar` (readonly)
 //!
 //! **MM (6 + 2 × L)**
 //! 0. `mm_program` (readonly)
@@ -43,7 +44,7 @@ use crate::{
    constants::{MAX_PARLAY_LEGS, MAX_PARLAY_QUOTE_CPI_ACCOUNTS},
    errors::SpammError,
    helpers::{
-      clock_unix_timestamp_u32, get_token_account_balance, verify_mm_config_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_token_account,
+      clock_unix_timestamp_u32, get_token_account_balance, signal_signer_is_real, verify_mm_config_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_token_account,
       fill_helpers::invoke_parlay_quote_cpi,
       cashout_helpers::{
          accept_cashout_payment, cashout_payment_dest, finish_cashout_parlay,
@@ -73,23 +74,24 @@ struct ParlayCashoutIxMeta {
 
 #[inline(never)]
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-   // Fixed prefix is 17; MM accounts follow (checked later).
-   if accounts.len() < 17 {
+   // Fixed prefix is 18; MM accounts follow (checked later).
+   if accounts.len() < 18 {
       log!("fill_parlay_cashout: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    }
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer: &accounts[0],
-      user: &accounts[2],
-      user_ata: &accounts[3],
-      cashout_pda: &accounts[6],
-      config_pda: &accounts[10],
-      mint: &accounts[11],
-      token_program: &accounts[12],
-      associated_token_program: &accounts[13],
-      rent_sysvar: &accounts[14],
-      system_program: &accounts[15],
-      clock_sysvar: &accounts[16],
+      signal_signer: &accounts[1],
+      user: &accounts[3],
+      user_ata: &accounts[4],
+      cashout_pda: &accounts[7],
+      config_pda: &accounts[11],
+      mint: &accounts[12],
+      token_program: &accounts[13],
+      associated_token_program: &accounts[14],
+      rent_sysvar: &accounts[15],
+      system_program: &accounts[16],
+      clock_sysvar: &accounts[17],
       label: "fill_parlay_cashout",
    })?;
    run_fill_parlay_cashout(accounts, data)
@@ -118,13 +120,13 @@ fn validate_mm_and_ticket_for_parlay_cashout(
    data: &[u8],
    ticket: &mut ParlayCashoutOrigTicket,
 ) -> Result<(u8, ParlayCashoutIxMeta), ProgramError> {
-   let (fixed, mm_accounts) = accounts.split_at_mut(17);
-   let ticket_feepayer = &fixed[1];
-   let user = &fixed[2];
-   let bet_pda = &fixed[4];
-   let bet_ata = &fixed[5];
-   let mint = &fixed[11];
-   let token_program = &fixed[12];
+   let (fixed, mm_accounts) = accounts.split_at_mut(18);
+   let ticket_feepayer = &fixed[2];
+   let user = &fixed[3];
+   let bet_pda = &fixed[5];
+   let bet_ata = &fixed[6];
+   let mint = &fixed[12];
+   let token_program = &fixed[13];
 
    let parsed = FillParlayCashoutIxData::decode(data)?;
    let ix_data_meta = ParlayCashoutIxMeta {
@@ -191,10 +193,11 @@ fn finish_fill_parlay_cashout_after_ticket(
    ix_data_meta: ParlayCashoutIxMeta,
    snapshots: &[CashoutSnapshot],
 ) -> ProgramResult {
-   let (fixed, mm_accounts) = accounts.split_at_mut(17);
-   // Exact fixed layout (17). `config_pda` / `associated_token_program` already checked in preamble.
+   let (fixed, mm_accounts) = accounts.split_at_mut(18);
+   // Exact fixed layout (18). `config_pda` / `associated_token_program` already checked in preamble.
    let [
       feepayer,
+      signal_signer,
       ticket_feepayer,
       user,
       user_ata,
@@ -227,6 +230,7 @@ fn finish_fill_parlay_cashout_after_ticket(
 
    let max_payment = quote_parlay_cashout_mm(
       user,
+      signal_signer,
       clock_sysvar,
       mm_program,
       mm_config,
@@ -322,6 +326,7 @@ fn finish_fill_parlay_cashout_after_ticket(
 #[inline(never)]
 fn quote_parlay_cashout_mm(
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_program: &AccountView,
    mm_config: &AccountView,
@@ -353,6 +358,7 @@ fn quote_parlay_cashout_mm(
       num_legs,
       &qbuf[..wire_len],
       user,
+      signal_signer,
       clock_sysvar,
       mm_program,
       mm_config,
@@ -449,24 +455,27 @@ fn cpi_get_cashout_quote_parlay(
    num_legs: usize,
    data: &[u8],
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_program: &AccountView,
    mm_config: &AccountView,
    mm_buf: &AccountView,
    leg_accounts: &[AccountView],
 ) -> bool {
-   let nmeta = 4 + 2 * num_legs;
+   let nmeta = 5 + 2 * num_legs;
    if nmeta > MAX_PARLAY_QUOTE_CPI_ACCOUNTS || leg_accounts.len() < 2 * num_legs {
       return false;
    }
+   let signal_is_signer = signal_signer_is_real(signal_signer);
    let mut metas = [const { MaybeUninit::<InstructionAccount>::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    metas[0].write(InstructionAccount::new(user.address(), false, false));
-   metas[1].write(InstructionAccount::new(clock_sysvar.address(), false, false));
-   metas[2].write(InstructionAccount::new(mm_config.address(), false, false));
-   metas[3].write(InstructionAccount::new(mm_buf.address(), true, false));
+   metas[1].write(InstructionAccount::new(signal_signer.address(), false, signal_is_signer));
+   metas[2].write(InstructionAccount::new(clock_sysvar.address(), false, false));
+   metas[3].write(InstructionAccount::new(mm_config.address(), false, false));
+   metas[4].write(InstructionAccount::new(mm_buf.address(), true, false));
    for i in 0..num_legs {
-      metas[4 + 2 * i].write(InstructionAccount::new(leg_accounts[2 * i].address(), false, false));
-      metas[5 + 2 * i].write(InstructionAccount::new(
+      metas[5 + 2 * i].write(InstructionAccount::new(leg_accounts[2 * i].address(), false, false));
+      metas[6 + 2 * i].write(InstructionAccount::new(
          leg_accounts[2 * i + 1].address(),
          false,
          false,
@@ -480,5 +489,5 @@ fn cpi_get_cashout_quote_parlay(
       accounts: metas_init,
       data,
    };
-   invoke_parlay_quote_cpi(num_legs, &ix, user, clock_sysvar, mm_config, mm_buf, leg_accounts)
+   invoke_parlay_quote_cpi(num_legs, &ix, user, signal_signer, clock_sysvar, mm_config, mm_buf, leg_accounts)
 }

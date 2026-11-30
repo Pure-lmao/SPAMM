@@ -98,11 +98,12 @@ The function **MUST** take the following accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing; not required to sign when invoked via CPI |
-| 1 | Clock sysvar | readonly | |
-| 2 | MM Market Data PDA | readonly | Quote CPIs MUST NOT write this account |
-| 3 | MM Event State PDA | readonly | Quote CPIs MUST NOT write this account |
-| 4 | MM Config PDA | readonly | |
-| 5 | MM Quote Buffer | writable | Written by `get_quote`; CPI destination for fill replay protection |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Clock sysvar | readonly | |
+| 3 | MM Market Data PDA | readonly | Quote CPIs MUST NOT write this account |
+| 4 | MM Event State PDA | readonly | Quote CPIs MUST NOT write this account |
+| 5 | MM Config PDA | readonly | |
+| 6 | MM Quote Buffer | writable | Written by `get_quote`; CPI destination for fill replay protection |
 
 Quote CPIs (`get_quote`, `get_quote_parlay`, `get_cashout_quote`, `get_cashout_quote_parlay`) **MUST NOT** write Market Data or Event State. Those PDAs are written by Doppler (market data), `update_event_state` (event header), and fill CPIs that include them (`fill_bet_quote`, `fill_bet_rfq`, `fill_cashout_quote`, `fill_cashout_rfq`). The quote buffer **is** writable on quote.
 
@@ -212,9 +213,10 @@ The function **MUST** take the following accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing; not required to sign when invoked via CPI |
-| 1 | Clock sysvar | readonly | |
-| 2 | MM Config PDA | readonly | |
-| 3 | MM Parlay Quote Buffer | writable | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Clock sysvar | readonly | |
+| 3 | MM Config PDA | readonly | |
+| 4 | MM Parlay Quote Buffer | writable | |
 
 Then for each leg:
 
@@ -316,19 +318,20 @@ struct FillRfqIxData {
 }
 ```
 
-Accounts **(9)**:
+Accounts **(10)**:
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | Aggregator config PDA | readonly, signer | |
-| 2 | MM Market Data PDA | writable | reserved for MM market updates |
-| 3 | MM Event State PDA | writable | reserved for MM event updates |
-| 4 | MM Config PDA | writable | |
-| 5 | MM Token Account | writable | |
-| 6 | MM Liability Token Account | writable | |
-| 7 | Mint | readonly | |
-| 8 | Token Program | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Aggregator config PDA | readonly, signer | |
+| 3 | MM Market Data PDA | writable | reserved for MM market updates |
+| 4 | MM Event State PDA | writable | reserved for MM event updates |
+| 5 | MM Config PDA | writable | |
+| 6 | MM Token Account | writable | |
+| 7 | MM Liability Token Account | writable | |
+| 8 | Mint | readonly | |
+| 9 | Token Program | readonly | |
 
 The function **MUST** transfer `amount_to_send` from the MM token account to the liability account (config PDA as signer), same liability rules as `fill_bet_quote`.
 
@@ -347,17 +350,18 @@ struct FillRfqIxData {
 }
 ```
 
-Accounts **(7)** — omits **both** `mm_market_data_pda` and `mm_event_state_pda` present on `fill_bet_rfq` **(9)**:
+Accounts **(8)** — omits **both** `mm_market_data_pda` and `mm_event_state_pda` present on `fill_bet_rfq` **(10)**:
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | Aggregator config PDA | readonly, signer | |
-| 2 | MM Config PDA | writable | |
-| 3 | MM Token Account | writable | |
-| 4 | MM Liability Token Account | writable | |
-| 5 | Mint | readonly | |
-| 6 | Token Program | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Aggregator config PDA | readonly, signer | |
+| 3 | MM Config PDA | writable | |
+| 4 | MM Token Account | writable | |
+| 5 | MM Liability Token Account | writable | |
+| 6 | Mint | readonly | |
+| 7 | Token Program | readonly | |
 
 ## get_cashout_quote function
 
@@ -385,11 +389,12 @@ The function **MUST** take the following accounts (same six-account layout as `g
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing; not required to sign when invoked via CPI |
-| 1 | Clock sysvar | readonly | |
-| 2 | MM Market Data PDA | readonly | Quote CPIs MUST NOT write this account |
-| 3 | MM Event State PDA | readonly | Quote CPIs MUST NOT write this account |
-| 4 | MM Config PDA | readonly | |
-| 5 | MM Quote Buffer | writable | Written by `get_cashout_quote`; CPI destination for fill replay protection |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Clock sysvar | readonly | |
+| 3 | MM Market Data PDA | readonly | Quote CPIs MUST NOT write this account |
+| 4 | MM Event State PDA | readonly | Quote CPIs MUST NOT write this account |
+| 5 | MM Config PDA | readonly | |
+| 6 | MM Quote Buffer | writable | Written by `get_cashout_quote`; CPI destination for fill replay protection |
 
 Quote CPIs **MUST NOT** write Market Data or Event State (same rule as `get_quote`).
 
@@ -477,19 +482,20 @@ struct FillRfqIxData {
 }
 ```
 
-Accounts **(9)**:
+Accounts **(10)**:
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | Aggregator config PDA | readonly, signer | |
-| 2 | MM Market Data PDA | writable | reserved for MM market updates |
-| 3 | MM Event State PDA | writable | Unverified; MM may write the account tail on fill |
-| 4 | MM Config PDA | writable | |
-| 5 | MM Token Account | writable | MM collateral source for remainder |
-| 6 | Payment dest | writable | User ATA (pregame) or escrow ATA (live delay) |
-| 7 | Mint | readonly | |
-| 8 | Token Program | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Aggregator config PDA | readonly, signer | |
+| 3 | MM Market Data PDA | writable | reserved for MM market updates |
+| 4 | MM Event State PDA | writable | Unverified; MM may write the account tail on fill |
+| 5 | MM Config PDA | writable | |
+| 6 | MM Token Account | writable | MM collateral source for remainder |
+| 7 | Payment dest | writable | User ATA (pregame) or escrow ATA (live delay) |
+| 8 | Mint | readonly | |
+| 9 | Token Program | readonly | |
 
 The function **MUST** transfer `amount_to_send` from the MM token account to the payment dest when `amount_to_send > 0` (config PDA as signer).
 
@@ -512,14 +518,15 @@ struct GetCashoutQuoteParlayIxData {
 }
 ```
 
-Accounts **(4 + 2×L)** where `L` is `num_legs` (2..=20):
+Accounts **(5 + 2×L)** where `L` is `num_legs` (2..=20):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing |
-| 1 | Clock sysvar | readonly | |
-| 2 | MM Config PDA | readonly | |
-| 3 | MM Parlay Quote Buffer | writable | Written by this quote |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Clock sysvar | readonly | |
+| 3 | MM Config PDA | readonly | |
+| 4 | MM Parlay Quote Buffer | writable | Written by this quote |
 | 4+2*i | MM Market Data PDA | readonly | Per leg *i* |
 | 5+2*i | MM Event State PDA | readonly | Per leg *i* |
 
@@ -569,17 +576,18 @@ struct FillRfqIxData {
 }
 ```
 
-Accounts **(7)**:
+Accounts **(8)**:
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | Aggregator config PDA | readonly, signer | |
-| 2 | MM Config PDA | writable | |
-| 3 | MM Token Account | writable | |
-| 4 | Payment dest | writable | |
-| 5 | Mint | readonly | |
-| 6 | Token Program | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Aggregator config PDA | readonly, signer | |
+| 3 | MM Config PDA | writable | |
+| 4 | MM Token Account | writable | |
+| 5 | Payment dest | writable | |
+| 6 | Mint | readonly | |
+| 7 | Token Program | readonly | |
 
 ## Config PDA
 
@@ -1461,17 +1469,18 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for bet PDA / ATA and extra netting-line rent if a fill inserts a new line |
-| 1 | user | readonly, signer | Must match user ATA owner |
-| 2 | user ata | writable | |
-| 3 | bet pda | writable | Must be uninitialized |
-| 4 | bet ata | writable | Must be uninitialized; authority is the Bet PDA Account |
-| 5 | config pda | readonly | Aggregator config |
-| 6 | mint | readonly | |
-| 7 | token program | readonly | |
-| 8 | associated token program | readonly | |
-| 9 | rent sysvar | readonly | |
-| 10 | system program | readonly | |
-| 11 | Clock sysvar | readonly | Passed through to MM `get_quote` CPI |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | user | readonly, signer | Must match user ATA owner |
+| 3 | user ata | writable | |
+| 4 | bet pda | writable | Must be uninitialized |
+| 5 | bet ata | writable | Must be uninitialized; authority is the Bet PDA Account |
+| 6 | config pda | readonly | Aggregator config |
+| 7 | mint | readonly | |
+| 8 | token program | readonly | |
+| 9 | associated token program | readonly | |
+| 10 | rent sysvar | readonly | |
+| 11 | system program | readonly | |
+| 12 | Clock sysvar | readonly | Passed through to MM `get_quote` CPI |
 
 Then for each MM:
 
@@ -1513,17 +1522,18 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for parlay bet PDA / ATA |
-| 1 | user | readonly, signer | Must match user ATA owner |
-| 2 | user ata | writable | Stake source |
-| 3 | bet pda | writable | Must be uninitialized |
-| 4 | bet ata | writable | Must be uninitialized; authority is bet pda |
-| 5 | config pda | readonly | Aggregator config |
-| 6 | mint | readonly | |
-| 7 | token program | readonly | |
-| 8 | associated token program | readonly | |
-| 9 | rent sysvar | readonly | |
-| 10 | system program | readonly | |
-| 11 | Clock sysvar | readonly | Passed through to MM `get_quote_parlay` CPI |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | user | readonly, signer | Must match user ATA owner |
+| 3 | user ata | writable | Stake source |
+| 4 | bet pda | writable | Must be uninitialized |
+| 5 | bet ata | writable | Must be uninitialized; authority is bet pda |
+| 6 | config pda | readonly | Aggregator config |
+| 7 | mint | readonly | |
+| 8 | token program | readonly | |
+| 9 | associated token program | readonly | |
+| 10 | rent sysvar | readonly | |
+| 11 | system program | readonly | |
+| 12 | Clock sysvar | readonly | Passed through to MM `get_quote_parlay` CPI |
 
 Then the MM:
 
@@ -1578,17 +1588,18 @@ Accounts (**13** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for bet PDA / ATA and extra netting-line rent if a fill inserts a new line |
-| 1 | user | readonly, signer | Must match user ATA owner |
-| 2 | user ata | writable | |
-| 3 | bet pda | writable | Must be uninitialized |
-| 4 | bet ata | writable | Must be uninitialized; authority is the Bet PDA Account |
-| 5 | config pda | readonly | Aggregator config |
-| 6 | mint | readonly | |
-| 7 | token program | readonly | |
-| 8 | associated token program | readonly | |
-| 9 | rent sysvar | readonly | |
-| 10 | system program | readonly | |
-| 11 | Clock sysvar | readonly | Offer expiry check; passed through to MM CPI |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | user | readonly, signer | Must match user ATA owner |
+| 3 | user ata | writable | |
+| 4 | bet pda | writable | Must be uninitialized |
+| 5 | bet ata | writable | Must be uninitialized; authority is the Bet PDA Account |
+| 6 | config pda | readonly | Aggregator config |
+| 7 | mint | readonly | |
+| 8 | token program | readonly | |
+| 9 | associated token program | readonly | |
+| 10 | rent sysvar | readonly | |
+| 11 | system program | readonly | |
+| 12 | Clock sysvar | readonly | Offer expiry check; passed through to MM CPI |
 
 Then the MM:
 
@@ -1635,17 +1646,18 @@ Accounts (**13** fixed — no quote buffer, netting, or per-leg PDAs):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for parlay bet PDA / ATA |
-| 1 | user | readonly, signer | Must match user ATA owner |
-| 2 | user ata | writable | Stake source |
-| 3 | bet pda | writable | Must be uninitialized |
-| 4 | bet ata | writable | Must be uninitialized; authority is bet pda |
-| 5 | config pda | readonly | Aggregator config |
-| 6 | mint | readonly | |
-| 7 | token program | readonly | |
-| 8 | associated token program | readonly | |
-| 9 | rent sysvar | readonly | |
-| 10 | system program | readonly | |
-| 11 | Clock sysvar | readonly | Offer expiry check; passed through to MM CPI |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | user | readonly, signer | Must match user ATA owner |
+| 3 | user ata | writable | Stake source |
+| 4 | bet pda | writable | Must be uninitialized |
+| 5 | bet ata | writable | Must be uninitialized; authority is bet pda |
+| 6 | config pda | readonly | Aggregator config |
+| 7 | mint | readonly | |
+| 8 | token program | readonly | |
+| 9 | associated token program | readonly | |
+| 10 | rent sysvar | readonly | |
+| 11 | system program | readonly | |
+| 12 | Clock sysvar | readonly | Offer expiry check; passed through to MM CPI |
 
 Then the MM:
 
@@ -1685,22 +1697,23 @@ Accounts (**18** fixed, then **8 × N** MM blocks; `N` ≤ `MAX_NUMBER_OF_MMS` *
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
-| 2 | user | readonly, signer | Ticket owner |
-| 3 | user ata | writable | Receives payment pregame |
-| 4 | bet pda | writable | Original ticket |
-| 5 | bet ata | writable | |
-| 6 | cashout pda | writable | Seeds: `["cashout", filling_mm, cashout_id]` |
-| 7 | cashout ata | writable | |
-| 8 | escrow pda | writable | Can be system program if original bet and current event state are not live |
-| 9 | escrow ata | writable | Can be system program if original bet and current event state are not live |
-| 10 | config pda | readonly | |
-| 11 | mint | readonly | |
-| 12 | token program | readonly | |
-| 13 | associated token program | readonly | |
-| 14 | rent sysvar | readonly | |
-| 15 | system program | readonly | |
-| 16 | clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
+| 3 | user | readonly, signer | Ticket owner |
+| 4 | user ata | writable | Receives payment pregame |
+| 5 | bet pda | writable | Original ticket |
+| 6 | bet ata | writable | |
+| 7 | cashout pda | writable | Seeds: `["cashout", filling_mm, cashout_id]` |
+| 8 | cashout ata | writable | |
+| 9 | escrow pda | writable | Can be system program if original bet and current event state are not live |
+| 10 | escrow ata | writable | Can be system program if original bet and current event state are not live |
+| 11 | config pda | readonly | |
+| 12 | mint | readonly | |
+| 13 | token program | readonly | |
+| 14 | associated token program | readonly | |
+| 15 | rent sysvar | readonly | |
+| 16 | system program | readonly | |
+| 17 | clock sysvar | readonly | |
 
 Then for each MM:
 
@@ -1744,22 +1757,23 @@ Accounts (**18** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
-| 2 | user | readonly, signer | Ticket owner |
-| 3 | user ata | writable | Receives payment pregame |
-| 4 | bet pda | writable | Original parlay ticket |
-| 5 | bet ata | writable | |
-| 6 | cashout pda | writable | Seeds: `["cashout_parlay", filling_mm, cashout_id]` |
-| 7 | cashout ata | writable | |
-| 8 | escrow pda | writable | Can be system program if not live |
-| 9 | escrow ata | writable | Can be system program if not live |
-| 10 | config pda | readonly | |
-| 11 | mint | readonly | |
-| 12 | token program | readonly | |
-| 13 | associated token program | readonly | |
-| 14 | rent sysvar | readonly | |
-| 15 | system program | readonly | |
-| 16 | clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
+| 3 | user | readonly, signer | Ticket owner |
+| 4 | user ata | writable | Receives payment pregame |
+| 5 | bet pda | writable | Original parlay ticket |
+| 6 | bet ata | writable | |
+| 7 | cashout pda | writable | Seeds: `["cashout_parlay", filling_mm, cashout_id]` |
+| 8 | cashout ata | writable | |
+| 9 | escrow pda | writable | Can be system program if not live |
+| 10 | escrow ata | writable | Can be system program if not live |
+| 11 | config pda | readonly | |
+| 12 | mint | readonly | |
+| 13 | token program | readonly | |
+| 14 | associated token program | readonly | |
+| 15 | rent sysvar | readonly | |
+| 16 | system program | readonly | |
+| 17 | clock sysvar | readonly | |
 
 Then the MM:
 
@@ -1808,22 +1822,23 @@ Accounts (**18** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
-| 2 | user | readonly, signer | Ticket owner |
-| 3 | user ata | writable | Receives payment pregame |
-| 4 | bet pda | writable | Original ticket |
-| 5 | bet ata | writable | |
-| 6 | cashout pda | writable | Seeds: `["cashout", filling_mm, cashout_id]` |
-| 7 | cashout ata | writable | |
-| 8 | escrow pda | writable | Unused pregame (may be system program) |
-| 9 | escrow ata | writable | Unused pregame (may be system program) |
-| 10 | config pda | readonly | |
-| 11 | mint | readonly | |
-| 12 | token program | readonly | |
-| 13 | associated token program | readonly | |
-| 14 | rent sysvar | readonly | |
-| 15 | system program | readonly | |
-| 16 | clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
+| 3 | user | readonly, signer | Ticket owner |
+| 4 | user ata | writable | Receives payment pregame |
+| 5 | bet pda | writable | Original ticket |
+| 6 | bet ata | writable | |
+| 7 | cashout pda | writable | Seeds: `["cashout", filling_mm, cashout_id]` |
+| 8 | cashout ata | writable | |
+| 9 | escrow pda | writable | Unused pregame (may be system program) |
+| 10 | escrow ata | writable | Unused pregame (may be system program) |
+| 11 | config pda | readonly | |
+| 12 | mint | readonly | |
+| 13 | token program | readonly | |
+| 14 | associated token program | readonly | |
+| 15 | rent sysvar | readonly | |
+| 16 | system program | readonly | |
+| 17 | clock sysvar | readonly | |
 
 Then the MM:
 
@@ -1866,22 +1881,23 @@ Accounts (**18** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
-| 2 | user | readonly, signer | Ticket owner |
-| 3 | user ata | writable | Receives payment pregame |
-| 4 | bet pda | writable | Original parlay ticket |
-| 5 | bet ata | writable | |
-| 6 | cashout pda | writable | Seeds: `["cashout_parlay", filling_mm, cashout_id]` |
-| 7 | cashout ata | writable | |
-| 8 | escrow pda | writable | Unused pregame (may be system program) |
-| 9 | escrow ata | writable | Unused pregame (may be system program) |
-| 10 | config pda | readonly | |
-| 11 | mint | readonly | |
-| 12 | token program | readonly | |
-| 13 | associated token program | readonly | |
-| 14 | rent sysvar | readonly | |
-| 15 | system program | readonly | |
-| 16 | clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
+| 3 | user | readonly, signer | Ticket owner |
+| 4 | user ata | writable | Receives payment pregame |
+| 5 | bet pda | writable | Original parlay ticket |
+| 6 | bet ata | writable | |
+| 7 | cashout pda | writable | Seeds: `["cashout_parlay", filling_mm, cashout_id]` |
+| 8 | cashout ata | writable | |
+| 9 | escrow pda | writable | Unused pregame (may be system program) |
+| 10 | escrow ata | writable | Unused pregame (may be system program) |
+| 11 | config pda | readonly | |
+| 12 | mint | readonly | |
+| 13 | token program | readonly | |
+| 14 | associated token program | readonly | |
+| 15 | rent sysvar | readonly | |
+| 16 | system program | readonly | |
+| 17 | clock sysvar | readonly | |
 
 Then the MM (**5** — no per-leg PDAs):
 
@@ -1977,7 +1993,8 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | Passed to each MM `get_quote` CPI |
-| 1 | Clock sysvar | readonly | Passed to each MM `get_quote` CPI |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Clock sysvar | readonly | Passed to each MM `get_quote` CPI |
 
 Then for each MM:
 
@@ -2026,7 +2043,8 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | Passed to each MM `get_quote` CPI |
-| 1 | Clock sysvar | readonly | Passed to each MM `get_quote` CPI |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Clock sysvar | readonly | Passed to each MM `get_quote` CPI |
 
 Then for each MM:
 
@@ -2074,7 +2092,8 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | |
-| 1 | Clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Clock sysvar | readonly | |
 
 Then for each MM:
 
@@ -2127,8 +2146,9 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | |
-| 1 | Clock sysvar | readonly | |
-| 2 | original bet pda | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Clock sysvar | readonly | |
+| 3 | original bet pda | readonly | |
 
 Then for each MM:
 
@@ -2173,8 +2193,9 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | |
-| 1 | Clock sysvar | readonly | |
-| 2 | original parlay pda | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | Clock sysvar | readonly | |
+| 3 | original parlay pda | readonly | |
 
 Then for each MM:
 
@@ -2485,19 +2506,20 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | user | readonly, signer | |
-| 2 | issuer pda | readonly | PDA signer for the stake transfer |
-| 3 | issuer ata | writable | Stake source |
-| 4 | freebet pda | writable | Marked used after a successful fill |
-| 5 | bet pda | writable | |
-| 6 | bet ata | writable | |
-| 7 | config pda | readonly | |
-| 8 | mint | readonly | |
-| 9 | token program | readonly | |
-| 10 | associated token program | readonly | |
-| 11 | rent sysvar | readonly | |
-| 12 | system program | readonly | |
-| 13 | clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | user | readonly, signer | |
+| 3 | issuer pda | readonly | PDA signer for the stake transfer |
+| 4 | issuer ata | writable | Stake source |
+| 5 | freebet pda | writable | Marked used after a successful fill |
+| 6 | bet pda | writable | |
+| 7 | bet ata | writable | |
+| 8 | config pda | readonly | |
+| 9 | mint | readonly | |
+| 10 | token program | readonly | |
+| 11 | associated token program | readonly | |
+| 12 | rent sysvar | readonly | |
+| 13 | system program | readonly | |
+| 14 | clock sysvar | readonly | |
 
 Then for each MM:
 
@@ -2537,19 +2559,20 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | user | readonly, signer | |
-| 2 | issuer pda | readonly | PDA signer for the stake transfer |
-| 3 | issuer ata | writable | Stake source |
-| 4 | freebet pda | writable | Marked used after a successful fill |
-| 5 | bet pda | writable | |
-| 6 | bet ata | writable | |
-| 7 | config pda | readonly | |
-| 8 | mint | readonly | |
-| 9 | token program | readonly | |
-| 10 | associated token program | readonly | |
-| 11 | rent sysvar | readonly | |
-| 12 | system program | readonly | |
-| 13 | clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | user | readonly, signer | |
+| 3 | issuer pda | readonly | PDA signer for the stake transfer |
+| 4 | issuer ata | writable | Stake source |
+| 5 | freebet pda | writable | Marked used after a successful fill |
+| 6 | bet pda | writable | |
+| 7 | bet ata | writable | |
+| 8 | config pda | readonly | |
+| 9 | mint | readonly | |
+| 10 | token program | readonly | |
+| 11 | associated token program | readonly | |
+| 12 | rent sysvar | readonly | |
+| 13 | system program | readonly | |
+| 14 | clock sysvar | readonly | |
 
 Then the MM:
 
@@ -2598,19 +2621,20 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | user | readonly, signer | |
-| 2 | issuer pda | readonly | PDA signer for the stake transfer |
-| 3 | issuer ata | writable | Stake source |
-| 4 | freebet pda | writable | Marked used after a successful fill |
-| 5 | bet pda | writable | |
-| 6 | bet ata | writable | |
-| 7 | config pda | readonly | |
-| 8 | mint | readonly | |
-| 9 | token program | readonly | |
-| 10 | associated token program | readonly | |
-| 11 | rent sysvar | readonly | |
-| 12 | system program | readonly | |
-| 13 | clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | user | readonly, signer | |
+| 3 | issuer pda | readonly | PDA signer for the stake transfer |
+| 4 | issuer ata | writable | Stake source |
+| 5 | freebet pda | writable | Marked used after a successful fill |
+| 6 | bet pda | writable | |
+| 7 | bet ata | writable | |
+| 8 | config pda | readonly | |
+| 9 | mint | readonly | |
+| 10 | token program | readonly | |
+| 11 | associated token program | readonly | |
+| 12 | rent sysvar | readonly | |
+| 13 | system program | readonly | |
+| 14 | clock sysvar | readonly | |
 
 Then the MM:
 
@@ -2652,19 +2676,20 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | user | readonly, signer | |
-| 2 | issuer pda | readonly | PDA signer for the stake transfer |
-| 3 | issuer ata | writable | Stake source |
-| 4 | freebet pda | writable | Marked used after a successful fill |
-| 5 | bet pda | writable | |
-| 6 | bet ata | writable | |
-| 7 | config pda | readonly | |
-| 8 | mint | readonly | |
-| 9 | token program | readonly | |
-| 10 | associated token program | readonly | |
-| 11 | rent sysvar | readonly | |
-| 12 | system program | readonly | |
-| 13 | clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | user | readonly, signer | |
+| 3 | issuer pda | readonly | PDA signer for the stake transfer |
+| 4 | issuer ata | writable | Stake source |
+| 5 | freebet pda | writable | Marked used after a successful fill |
+| 6 | bet pda | writable | |
+| 7 | bet ata | writable | |
+| 8 | config pda | readonly | |
+| 9 | mint | readonly | |
+| 10 | token program | readonly | |
+| 11 | associated token program | readonly | |
+| 12 | rent sysvar | readonly | |
+| 13 | system program | readonly | |
+| 14 | clock sysvar | readonly | |
 
 Then the MM (**5** — no per-leg PDAs):
 
@@ -2702,20 +2727,21 @@ Accounts (**15** fixed — `fill_bet`'s 12 with issuer + boost accounts after `u
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | user | readonly, signer | |
-| 2 | user ata | writable | Stake source |
-| 3 | issuer pda | readonly | |
-| 4 | issuer ata | readonly | Checked, not debited |
-| 5 | boost pda | writable | Marked used after a successful fill |
-| 6 | bet pda | writable | |
-| 7 | bet ata | writable | |
-| 8 | config pda | readonly | |
-| 9 | mint | readonly | |
-| 10 | token program | readonly | |
-| 11 | associated token program | readonly | |
-| 12 | rent sysvar | readonly | |
-| 13 | system program | readonly | |
-| 14 | clock sysvar | readonly | |
+| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 2 | user | readonly, signer | |
+| 3 | user ata | writable | Stake source |
+| 4 | issuer pda | readonly | |
+| 5 | issuer ata | readonly | Checked, not debited |
+| 6 | boost pda | writable | Marked used after a successful fill |
+| 7 | bet pda | writable | |
+| 8 | bet ata | writable | |
+| 9 | config pda | readonly | |
+| 10 | mint | readonly | |
+| 11 | token program | readonly | |
+| 12 | associated token program | readonly | |
+| 13 | rent sysvar | readonly | |
+| 14 | system program | readonly | |
+| 15 | clock sysvar | readonly | |
 
 Per MM accounts match `fill_bet` (**9** each).
 

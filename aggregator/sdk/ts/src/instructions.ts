@@ -1238,6 +1238,7 @@ export async function getFillBetIx(
    user: Address,
    mmPrograms: readonly Address[],
    hasActiveNetting: boolean,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillBetIxData(fill, 'fill');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS) {
@@ -1251,6 +1252,7 @@ export async function getFillBetIx(
    const accounts: { address: Address; role: AccountRole }[] = [];
    const baseAccounts = [
       ws(feepayer),
+      ro(signalSigner),
       rs(user),
       rw(userAta),
       rw(betPda),
@@ -1313,6 +1315,7 @@ export async function getFillRfqBetIx(
    user: Address,
    mmProgram: Address,
    hasActiveNetting: boolean,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillRfqBetIxData(fill, 'fill');
    const mint = fill.marketId.mint;
@@ -1338,6 +1341,7 @@ export async function getFillRfqBetIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
+         ro(signalSigner),
          rs(user),
          rw(userAta),
          rw(betPda),
@@ -1374,6 +1378,7 @@ export async function getFillRfqParlayIx(
    feepayer: Address,
    user: Address,
    mmProgram: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillRfqParlayIxData(fill, 'fill');
    const mint = fill.legs[0]!.marketId.mint;
@@ -1394,6 +1399,7 @@ export async function getFillRfqParlayIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
+         ro(signalSigner),
          rs(user),
          rw(userAta),
          rw(betPda),
@@ -1440,6 +1446,7 @@ export async function getFreebetFillBetIx(
    freebetId: number,
    mmPrograms: readonly Address[],
    hasActiveNetting: boolean,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillBetIxData(fill, 'fill');
@@ -1455,6 +1462,7 @@ export async function getFreebetFillBetIx(
    const [configPda] = await getConfigPda();
    const accounts: { address: Address; role: AccountRole }[] = [
       ws(feepayer),
+      ro(signalSigner),
       rs(user),
       ro(issuerPda),
       rw(issuerAta),
@@ -1518,6 +1526,7 @@ export async function getFreebetFillParlayIx(
    issuerAuth: Address,
    freebetId: number,
    mmProgram: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillParlayIxData(fill, 'fill');
@@ -1540,6 +1549,7 @@ export async function getFreebetFillParlayIx(
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const accounts = [
       ws(feepayer),
+      ro(signalSigner),
       rs(user),
       ro(issuerPda),
       rw(issuerAta),
@@ -1588,6 +1598,7 @@ export async function getFreebetFillRfqBetIx(
    freebetId: number,
    mmProgram: Address,
    hasActiveNetting: boolean,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillRfqBetIxData(fill, 'fill');
@@ -1616,6 +1627,7 @@ export async function getFreebetFillRfqBetIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
+         ro(signalSigner),
          rs(user),
          ro(issuerPda),
          rw(issuerAta),
@@ -1656,6 +1668,7 @@ export async function getFreebetFillRfqParlayIx(
    issuerAuth: Address,
    freebetId: number,
    mmProgram: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillRfqParlayIxData(fill, 'fill');
@@ -1679,6 +1692,7 @@ export async function getFreebetFillRfqParlayIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
+         ro(signalSigner),
          rs(user),
          ro(issuerPda),
          rw(issuerAta),
@@ -1714,6 +1728,7 @@ export async function getBoostedFillBetIx(
    boostId: number,
    mmPrograms: readonly Address[],
    hasActiveNetting: boolean,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillBetIxData(fill, 'fill');
@@ -1730,6 +1745,7 @@ export async function getBoostedFillBetIx(
    const [configPda] = await getConfigPda();
    const accounts: { address: Address; role: AccountRole }[] = [
       ws(feepayer),
+      ro(signalSigner),
       rs(user),
       rw(userAta),
       ro(issuerPda),
@@ -1785,6 +1801,7 @@ export async function getBoostedFillParlayIx(
    issuerAuth: Address,
    boostId: number,
    mmProgram: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillParlayIxData(fill, 'fill');
@@ -1803,6 +1820,7 @@ export async function getBoostedFillParlayIx(
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const accounts = [
       ws(feepayer),
+      ro(signalSigner),
       rs(user),
       rw(userAta),
       ro(issuerPda),
@@ -1848,6 +1866,7 @@ export async function getBoostedFillRfqBetIx(
    boostId: number,
    mmProgram: Address,
    hasActiveNetting: boolean,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillRfqBetIxData(fill, 'fill');
@@ -1872,6 +1891,7 @@ export async function getBoostedFillRfqBetIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
+         ro(signalSigner),
          rs(user),
          rw(userAta),
          ro(issuerPda),
@@ -1909,6 +1929,7 @@ export async function getBoostedFillRfqParlayIx(
    issuerAuth: Address,
    boostId: number,
    mmProgram: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillRfqParlayIxData(fill, 'fill');
@@ -1928,6 +1949,7 @@ export async function getBoostedFillRfqParlayIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
+         ro(signalSigner),
          rs(user),
          rw(userAta),
          ro(issuerPda),
@@ -1969,6 +1991,7 @@ export async function getFillCashoutIx(
    marketId: MarketId,
    fillingMm: Address,
    mmPrograms: readonly Address[],
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillCashoutIxData(fill, 'fill', {
       isPregame: marketId.isPregame,
@@ -2008,6 +2031,7 @@ export async function getFillCashoutIx(
    const [configPda] = await getConfigPda();
    const accounts = [
       ws(feepayer),
+      ro(signalSigner),
       rw(bet.feepayer),
       rs(user),
       rw(userAta),
@@ -2064,6 +2088,7 @@ export async function getFillParlayCashoutIx(
    parlay: ParlayBetAccountData,
    marketIds: MarketId[],
    fillingMm: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    if (parlay.legs.length !== fill.numLegs) {
       throw new RangeError('parlay.legs.length must equal fill.numLegs');
@@ -2110,6 +2135,7 @@ export async function getFillParlayCashoutIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
+         ro(signalSigner),
          rw(parlay.feepayer),
          rs(user),
          rw(userAta),
@@ -2150,6 +2176,7 @@ export async function getFillRfqCashoutIx(
    bet: BetAccountData,
    marketId: MarketId,
    mmProgram: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillRfqCashoutIxData(fill, 'fill', undefined, {
       isPregame: marketId.isPregame,
@@ -2191,6 +2218,7 @@ export async function getFillRfqCashoutIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
+         ro(signalSigner),
          rw(bet.feepayer),
          rs(user),
          rw(userAta),
@@ -2236,6 +2264,7 @@ export async function getFillRfqParlayCashoutIx(
    parlay: ParlayBetAccountData,
    marketIds: MarketId[],
    fillingMm: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    if (parlay.legs.length !== fill.numLegs) {
       throw new RangeError('parlay.legs.length must equal fill.numLegs');
@@ -2275,6 +2304,7 @@ export async function getFillRfqParlayCashoutIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
+         ro(signalSigner),
          rw(parlay.feepayer),
          rs(user),
          rw(userAta),
@@ -2411,6 +2441,7 @@ export async function getGetCashoutQuoteProxyIx(
    user: Address,
    marketId: MarketId,
    mmPrograms: readonly Address[],
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillCashoutIxData(quote, 'quote', { isPregame: marketId.isPregame });
    validateMarketId(marketId, 'marketId');
@@ -2434,7 +2465,7 @@ export async function getGetCashoutQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(CLOCK_ID), ro(originalBetPda), ...perMarketMakerAccounts],
+      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID), ro(originalBetPda), ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({ kind: 'getCashoutQuoteProxy', data: quote }),
    };
 }
@@ -2447,6 +2478,7 @@ export async function getGetParlayCashoutQuoteProxyIx(
    user: Address,
    origLegs: readonly { marketId: MarketId }[],
    mmPrograms: readonly Address[],
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillParlayCashoutIxData(quote, 'quote');
    if (origLegs.length !== quote.numLegs) {
@@ -2469,7 +2501,7 @@ export async function getGetParlayCashoutQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(CLOCK_ID), ro(originalParlayPda), ...perMarketMakerAccounts],
+      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID), ro(originalParlayPda), ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({ kind: 'getParlayCashoutQuoteProxy', data: quote }),
    };
 }
@@ -2588,6 +2620,7 @@ export async function getGetQuoteProxyIx(
    quote: FillBetIxData,
    user: Address,
    mmPrograms: readonly Address[],
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillBetIxData(quote, 'quote');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS_PROXY) {
@@ -2609,7 +2642,7 @@ export async function getGetQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(CLOCK_ID),
+      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
          kind: 'getQuoteProxy',
@@ -2631,6 +2664,7 @@ export async function getGetMarketQuotesProxyIx(
    quote: FillBetIxData,
    user: Address,
    mmPrograms: readonly Address[],
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillBetIxData(quote, 'quote');
    const numSides = numSidesForMkt(quote.marketId.mkt);
@@ -2659,7 +2693,7 @@ export async function getGetMarketQuotesProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(CLOCK_ID),
+      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
          kind: 'getMarketQuotesProxy',
@@ -2681,6 +2715,7 @@ export async function getGetParlayQuoteProxyIx(
    quote: FillParlayIxData,
    user: Address,
    mmPrograms: readonly Address[],
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillParlayIxData(quote, 'quote');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS_PROXY) {
@@ -2703,7 +2738,7 @@ export async function getGetParlayQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(CLOCK_ID),
+      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
          kind: 'getParlayQuoteProxy',
@@ -2727,6 +2762,7 @@ export async function getFillParlayIx(
    feepayer: Address,
    user: Address,
    mmProgram: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillParlayIxData(fill, 'fill');
    const mint = fill.legs[0]!.marketId.mint;
@@ -2746,6 +2782,7 @@ export async function getFillParlayIx(
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const accounts = [
       ws(feepayer),
+      ro(signalSigner),
       rs(user),
       rw(userAta),
       rw(betPda),
@@ -2790,6 +2827,7 @@ export async function getMmGetQuoteParlayIx(
    quote: MmGetQuoteParlay,
    mmProgram: Address,
    user: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const numLegs = quote.legs.length;
    validateGetQuoteParlayIxData(
@@ -2812,6 +2850,7 @@ export async function getMmGetQuoteParlayIx(
    const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
+      ro(signalSigner),
       ro(CLOCK_ID),
       ro(mmConfigPda),
       rw(mmParlayQuoteBufferPda),
@@ -2845,6 +2884,7 @@ export async function getMmGetQuoteIx(
    quote: MmGetQuote,
    mmProgram: Address,
    user: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateMmGetQuote(quote);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -2864,6 +2904,7 @@ export async function getMmGetQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
+         ro(signalSigner),
          ro(CLOCK_ID),
          ro(marketDataPda),
          ro(eventStatePda),
@@ -2889,6 +2930,7 @@ export async function getMmGetCashoutQuoteIx(
    quote: MmGetCashoutQuote,
    mmProgram: Address,
    user: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateMmGetCashoutQuote(quote);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -2909,6 +2951,7 @@ export async function getMmGetCashoutQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
+         ro(signalSigner),
          ro(CLOCK_ID),
          ro(marketDataPda),
          ro(eventStatePda),
@@ -2976,6 +3019,7 @@ export async function getMmGetCashoutQuoteParlayIx(
    quote: MmGetCashoutQuoteParlay,
    mmProgram: Address,
    user: Address,
+   signalSigner: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const numLegs = quote.legs.length;
    validateGetCashoutQuoteParlayIxData(
@@ -3000,6 +3044,7 @@ export async function getMmGetCashoutQuoteParlayIx(
    const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
+      ro(signalSigner),
       ro(CLOCK_ID),
       ro(mmConfigPda),
       rw(mmParlayQuoteBufferPda),

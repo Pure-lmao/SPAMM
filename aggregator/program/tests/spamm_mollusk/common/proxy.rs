@@ -22,6 +22,7 @@ pub fn get_quote_proxy_metas(market: &MarketId) -> Vec<AccountMeta> {
    let eid = market.event_id;
    vec![
       AccountMeta::new_readonly(user(), false),
+      AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       AccountMeta::new_readonly(mm_program_id(), false),
       AccountMeta::new_readonly(mm_config_pda(), false),
@@ -42,6 +43,7 @@ pub fn get_quote_proxy_instruction(data: &FillBetIxData, market: &MarketId) -> I
 pub fn get_quote_proxy_metas_for(market: &MarketId, mms: &[MmKeys]) -> Vec<AccountMeta> {
    let mut m = vec![
       AccountMeta::new_readonly(user(), false),
+      AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
    ];
    for keys in mms {
@@ -65,6 +67,7 @@ pub fn get_quote_proxy_instruction_for(
 pub fn get_parlay_quote_proxy_metas(markets: &[MarketId]) -> Vec<AccountMeta> {
    let mut m = vec![
       AccountMeta::new_readonly(user(), false),
+      AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       AccountMeta::new_readonly(mm_program_id(), false),
       AccountMeta::new_readonly(mm_config_pda(), false),
@@ -83,6 +86,7 @@ pub fn get_parlay_quote_proxy_metas_for(
 ) -> Vec<AccountMeta> {
    let mut m = vec![
       AccountMeta::new_readonly(user(), false),
+      AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
    ];
    for keys in mms {

@@ -2,13 +2,14 @@
 //! Validates PDAs, event state, market-data layout, writes the quote buffer, sets return data (matches
 //! [`spamm_aggregator::state::GetQuoteIxData`] wire after the router byte).
 //!
-//! Accounts **(6)** — must match aggregator CPI account order:
+//! Accounts **(7)** — must match aggregator CPI account order:
 //! 0. `user`
-//! 1. `clock_sysvar`
-//! 2. `mm_market_data_pda` — [`crate::mm_helpers::mm_market_data_pda_ok`]; layout `[disc u8][bump u8][u32 seq LE][u32 odds…]` (`init_market`)
-//! 3. `event_state_pda` — [`crate::mm_helpers::verify_event_state`]
-//! 4. `mm_config_pda` — MM `["config"]` PDA
-//! 5. `mm_quote_buffer` — single program PDA [`crate::constants::MM_QUOTE_BUFFER_SEED`]
+//! 1. `signal_signer` (readonly)
+//! 2. `clock_sysvar`
+//! 3. `mm_market_data_pda` — [`crate::mm_helpers::mm_market_data_pda_ok`]; layout `[disc u8][bump u8][u32 seq LE][u32 odds…]` (`init_market`)
+//! 4. `event_state_pda` — [`crate::mm_helpers::verify_event_state`]
+//! 5. `mm_config_pda` — MM `["config"]` PDA
+//! 6. `mm_quote_buffer` — single program PDA [`crate::constants::MM_QUOTE_BUFFER_SEED`]
 //!
 //! Instruction `data` (bytes after the router discriminator): [`crate::state::GetQuoteIxPayload`]
 //! (`amount` u64, `odds_scaled` u32 min-odds hint, `MarketId`, `side` u8, `EventGameState`, `event_state_sequence` u16).
@@ -36,6 +37,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
       user,
+      _signal_signer,
       _clock_sysvar,
       mm_market_data_pda,
       event_state_pda,

@@ -1,11 +1,12 @@
 //! MM `get_cashout_quote_parlay` (disc 142): soft-fail ticket-level cashout quote.
 //!
-//! Accounts **(4 + 2×L)** — match aggregator CPI order:
+//! Accounts **(5 + 2×L)** — match aggregator CPI order:
 //! 0. `user`
-//! 1. `clock_sysvar`
-//! 2. `mm_config_pda`
-//! 3. `mm_parlay_quote_buffer`
-//! 4..4+2L−1: alternating `mm_market_data_pda`, `event_state_pda` per leg
+//! 1. `signal_signer` (readonly)
+//! 2. `clock_sysvar`
+//! 3. `mm_config_pda`
+//! 4. `mm_parlay_quote_buffer`
+//! 5..5+2L−1: alternating `mm_market_data_pda`, `event_state_pda` per leg
 //!
 //! Instruction `data`: [`GetCashoutQuoteParlayIxHeaderPayload`] then [`ParlayLegSel`] × L.
 //! Legs are decoded per-slot straight into the quoted-leg buffer — no staging array — to
@@ -35,6 +36,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
       user,
+      _signal_signer,
       _clock,
       mm_config_pda,
       mm_parlay_quote_buffer,

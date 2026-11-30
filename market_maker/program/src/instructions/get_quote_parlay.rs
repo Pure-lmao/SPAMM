@@ -2,12 +2,13 @@
 //! into one representative leg per event, combined scaled odds (product with `ODDS_SCALE`
 //! normalization), writes [`MMParlayQuoteBuffer`], return data includes per-leg odds.
 //!
-//! Accounts **(4 + 2×L)** — must match aggregator CPI order:
+//! Accounts **(5 + 2×L)** — must match aggregator CPI order:
 //! 0. `user`
-//! 1. `clock_sysvar`
-//! 2. `mm_config_pda`
-//! 3. `mm_parlay_quote_buffer` — PDA [`crate::constants::MM_PARLAY_QUOTE_BUFFER_SEED`]
-//! 4..4+2L−1: alternating `mm_market_data_pda`, `event_state_pda` per leg
+//! 1. `signal_signer` (readonly)
+//! 2. `clock_sysvar`
+//! 3. `mm_config_pda`
+//! 4. `mm_parlay_quote_buffer` — PDA [`crate::constants::MM_PARLAY_QUOTE_BUFFER_SEED`]
+//! 5..5+2L−1: alternating `mm_market_data_pda`, `event_state_pda` per leg
 //!
 //! Instruction `data`: header + trailing [`ParlayLegSel`] × L (after the MM router
 //! discriminator). Legs are decoded per-slot straight into the quoted-leg buffer —
@@ -39,6 +40,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
       user,
+      _signal_signer,
       _clock_sysvar,
       mm_config_pda,
       mm_parlay_quote_buffer,

@@ -1,22 +1,23 @@
 //! Freebet auction fill for a parlay (disc 21). Stake from issuer ATA.
 //!
-//! Accounts: **14** then **6 + 2 × L** (`L` = `num_legs`).
+//! Accounts: **15** then **6 + 2 × L** (`L` = `num_legs`).
 //!
-//! **Fixed (14)**
+//! **Fixed (15)**
 //! 0. `feepayer` (writable signer)
-//! 1. `user` (readonly signer)
-//! 2. `issuer_pda` (readonly) — PDA signer for the stake transfer
-//! 3. `issuer_ata` (writable) — stake source (replaces `user_ata` on `fill_parlay`)
-//! 4. `freebet_pda` (writable) — marked used after a successful fill
-//! 5. `bet_pda` (writable)
-//! 6. `bet_ata` (writable)
-//! 7. `config_pda` (readonly)
-//! 8. `mint` (readonly)
-//! 9. `token_program` (readonly)
-//! 10. `associated_token_program` (readonly)
-//! 11. `rent_sysvar` (readonly)
-//! 12. `system_program` (readonly)
-//! 13. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `user` (readonly signer)
+//! 3. `issuer_pda` (readonly) — PDA signer for the stake transfer
+//! 4. `issuer_ata` (writable) — stake source (replaces `user_ata` on `fill_parlay`)
+//! 5. `freebet_pda` (writable) — marked used after a successful fill
+//! 6. `bet_pda` (writable)
+//! 7. `bet_ata` (writable)
+//! 8. `config_pda` (readonly)
+//! 9. `mint` (readonly)
+//! 10. `token_program` (readonly)
+//! 11. `associated_token_program` (readonly)
+//! 12. `rent_sysvar` (readonly)
+//! 13. `system_program` (readonly)
+//! 14. `clock_sysvar` (readonly)
 //!
 //! **MM (6 + 2 × L)**
 //! 0. `mm_program` (readonly)
@@ -48,6 +49,7 @@ pub const FREEBET_FILL_PARLAY_IX_DISCRIMINATOR: u8 = 21;
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
+      signal_signer,
       user,
       issuer_pda,
       issuer_ata,
@@ -72,6 +74,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let auth = fb.issuer_auth;
    decode_and_run_fill_parlay(
       feepayer,
+      signal_signer,
       user,
       bet_pda,
       bet_ata,

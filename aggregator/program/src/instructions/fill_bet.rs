@@ -1,21 +1,22 @@
 //! Loop over the MMs and get their quotes for the bet then fill the bet from best to worst
 //! CPI into the fill_bet_quote function and update the outstanding liability amount for each MM and create the bet PDA
 //!
-//! Accounts: **12** then **9 × N** per MM (`N` = number of market makers).
+//! Accounts: **13** then **9 × N** per MM (`N` = number of market makers).
 //!
-//! **(12)**
+//! **(13)**
 //! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
-//! 1. `user` (readonly signer)
-//! 2. `user_ata` (writable)
-//! 3. `bet_pda` (writable)
-//! 4. `bet_ata` (writable)
-//! 5. `config_pda` (readonly)
-//! 6. `mint` (readonly)
-//! 7. `token_program` (readonly)
-//! 8. `associated_token_program` (readonly)
-//! 9. `rent_sysvar` (readonly)
-//! 10. `system_program` (readonly)
-//! 11. `clock_sysvar` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `user` (readonly signer)
+//! 3. `user_ata` (writable)
+//! 4. `bet_pda` (writable)
+//! 5. `bet_ata` (writable)
+//! 6. `config_pda` (readonly)
+//! 7. `mint` (readonly)
+//! 8. `token_program` (readonly)
+//! 9. `associated_token_program` (readonly)
+//! 10. `rent_sysvar` (readonly)
+//! 11. `system_program` (readonly)
+//! 12. `clock_sysvar` (readonly)
 //!
 //! **Per MM (9 each)**
 //! 0. `mm_program` (readonly)
@@ -42,14 +43,13 @@ use core::mem::MaybeUninit;
 use pinocchio::{
    AccountView, Address, ProgramResult, cpi::{Signer, invoke, invoke_signed}, error::ProgramError, hint::unlikely, instruction::{InstructionAccount, InstructionView},
 };
-
 use pinocchio_log::log;
 use crate::{
    constants::MAX_NUMBER_OF_MMS, errors::SpammError, helpers::{
       min_amount_for_decimals,
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused, fill_helpers::{
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused, signal_signer_is_real, fill_helpers::{
          AuctionLiabilityRefund, compute_liability_shortfall, create_single_bet_account, parse_quote_return_for_mm, try_auction_liability_deposit,
-      }, freebet_helpers::{odds_in_freebet_range, require_freebet_operator_allowed, verify_freebet_for_fill}, get_encumbrance, get_token_account_balance, reject_duplicate_mm_programs, verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_netting_pda_or_placeholder, verify_quote_buffer, verify_rent_sysvar, verify_signer, verify_system_program, verify_token_account, verify_token_program,
+      }, freebet_helpers::{odds_in_freebet_range, require_freebet_operator_allowed, verify_freebet_for_fill}, get_encumbrance, get_token_account_balance, reject_duplicate_mm_programs, verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_netting_pda_or_placeholder, verify_quote_buffer, verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program, verify_token_account, verify_token_program,
    }, state::{
       BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, BetFiller, FILL_BET_QUOTE_IX_DISCRIMINATOR, FillBetIxData, FillBetQuoteIxData, FreebetAccountData, GET_QUOTE_IX_DISCRIMINATOR, GetQuoteIxData, MMQuote, PromoType, account_bet::BetResult, account_netting::{NettingCalc, apply_netting, calculate_netting, ensure_netting_space_for_market}, event_id_wire_from_market_wire, validate_amount_over_min, other::{MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET, config_signer_seeds}
    }, writers::write_u64_le_unchecked,
@@ -71,6 +71,7 @@ pub struct FillBetStake<'a> {
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
+      signal_signer,
       user,
       user_ata,
       bet_pda,
@@ -90,6 +91,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let parsed = FillBetIxData::decode(data)?;
    run_fill_bet(
       feepayer,
+      signal_signer,
       user,
       bet_pda,
       bet_ata,
@@ -116,6 +118,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 #[inline(never)]
 pub(crate) fn run_fill_bet(
    feepayer: &AccountView,
+   signal_signer: &AccountView,
    user: &AccountView,
    bet_pda: &mut AccountView,
    bet_ata: &AccountView,
@@ -145,6 +148,7 @@ pub(crate) fn run_fill_bet(
    // -----ACCOUNT VERIFICATION-----
    verify_signer(feepayer)?;
    verify_signer(user)?;
+   verify_signal_signer(signal_signer)?;
    verify_token_program(token_program)?;
    verify_associated_token_program(associated_token_program)?;
    verify_rent_sysvar(rent_sysvar)?;
@@ -325,8 +329,10 @@ pub(crate) fn run_fill_bet(
       }
 
       // Get the quote via a CPI to the MM program and they will return the quote data from the ix
+      let signal_is_signer = signal_signer_is_real(signal_signer);
       let get_quote_ix_accounts = [
          InstructionAccount::new(user.address(), false, false),
+         InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
          InstructionAccount::new(clock_sysvar.address(), false, false),
          InstructionAccount::new(mm_market_data_pda.address(), false, false),
          InstructionAccount::new(mm_event_state_pda.address(), false, false),
@@ -341,7 +347,8 @@ pub(crate) fn run_fill_bet(
       let Ok(()) = invoke(
          &get_quote_ix,
          &[
-            user.as_ref(), 
+            user.as_ref(),
+            signal_signer.as_ref(),
             clock_sysvar.as_ref(),
             mm_market_data_pda.as_ref(),
             mm_event_state_pda.as_ref(),
@@ -647,6 +654,7 @@ pub(crate) fn run_fill_bet(
       discriminator: BET_ACCOUNT_DISCRIMINATOR,
       bump: 0,
       owner: *user.address(),
+      signal_signer: *signal_signer.address(),
       feepayer: *feepayer.address(),
       bet_id,
       market_id,

@@ -29,7 +29,7 @@ use crate::{
       get_encumbrance, get_rent, get_token_account_balance, safe_close_ata,
       verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_event_state,
       verify_mint, verify_mm_encumbrance_pda, verify_mm_market_data_pda,
-      verify_rent_sysvar, verify_signer, verify_system_program, verify_token_account,
+      verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program, verify_token_account,
       verify_token_program,
    },
    readers::read_u64_le_unchecked,
@@ -225,6 +225,7 @@ pub fn split_fillers(
 /// pointer instead of spilling every argument onto the caller's SBF stack frame.
 pub struct CashoutFillPreamble<'a> {
    pub feepayer: &'a AccountView,
+   pub signal_signer: &'a AccountView,
    pub user: &'a AccountView,
    pub user_ata: &'a AccountView,
    pub cashout_pda: &'a AccountView,
@@ -241,6 +242,7 @@ pub struct CashoutFillPreamble<'a> {
 /// Shared account checks for the four cashout-fill instructions.
 pub fn verify_cashout_fill_preamble(args: &CashoutFillPreamble<'_>) -> ProgramResult {
    verify_signer(args.feepayer)?;
+   verify_signal_signer(args.signal_signer)?;
    verify_signer(args.user)?;
    verify_token_program(args.token_program)?;
    verify_associated_token_program(args.associated_token_program)?;

@@ -25,6 +25,7 @@ pub fn process(
    };
    let [
       user,         // copied into the quote buffer
+      _signal_signer, // frontend signal signer, or the system program
       clock,        // `verify_clock_sysvar`
       market,       // `market_ok`
       event_state,  // `event_ok`

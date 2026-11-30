@@ -25,6 +25,7 @@ pub fn process(
 ) -> QuoteResult {
    let [
       user,              // copied into the parlay quote buffer
+      _signal_signer, // frontend signal signer, or the system program
       clock,             // `verify_clock_sysvar`
       config,            // `config_ok`
       parlay_buffer,     // `parlay_buffer_ok`

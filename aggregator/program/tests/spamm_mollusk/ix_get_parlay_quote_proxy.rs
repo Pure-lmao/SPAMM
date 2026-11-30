@@ -63,7 +63,7 @@ fn get_parlay_quote_proxy_no_quotes() {
    let mut metas = get_parlay_quote_proxy_metas(&[m1, m2]);
    let bad = Pubkey::new_unique();
    env.upsert(bad, system_owned_empty());
-   metas[3] = AccountMeta::new_readonly(bad, false); // mm_config
+   metas[4] = AccountMeta::new_readonly(bad, false); // mm_config
    let n = payload.num_legs as usize;
    let wire_len = FillParlayIxData::wire_len(n);
    let mut wire = vec![0u8; wire_len];

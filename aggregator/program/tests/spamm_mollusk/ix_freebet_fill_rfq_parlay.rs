@@ -99,7 +99,7 @@ fn freebet_fill_rfq_parlay_wrong_user() {
    env.upsert(bet, system_owned_empty());
    env.upsert(bat, system_owned_empty());
    let mut ix = freebet_fill_rfq_parlay_instruction(FREEBET_ID_BASIC, &payload, &sig, bet, bat);
-   ix.accounts[1] = AccountMeta::new_readonly(wrong_signer(), true);
+   ix.accounts[2] = AccountMeta::new_readonly(wrong_signer(), true);
    let r = env.run_ix(ix);
    crate::common::assert_spamm_err(&r, spamm_aggregator::errors::SpammError::InvalidFreebet);
 }

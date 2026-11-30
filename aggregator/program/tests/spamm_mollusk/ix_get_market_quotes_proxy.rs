@@ -54,7 +54,7 @@ fn get_market_quotes_proxy_no_quotes() {
    let mut metas = get_quote_proxy_metas(&market);
    let bad = Pubkey::new_unique();
    env.upsert(bad, system_owned_empty());
-   metas[3] = AccountMeta::new_readonly(bad, false);
+   metas[4] = AccountMeta::new_readonly(bad, false);
    let mut buf = vec![GET_MARKET_QUOTES_PROXY_IX_DISCRIMINATOR];
    let mut payload = [0u8; FILL_BET_IX_DATA_LEN];
    data.write_wire(&mut payload).unwrap();
@@ -74,9 +74,9 @@ fn get_market_quotes_proxy_too_many_mms_for_sides() {
    env.bootstrap_default_mm_spread();
    let data = quote_ix_data(market);
    let base = get_quote_proxy_metas(&market_spread_pregame(event_id_soccer()));
-   let per_mm = &base[2..];
+   let per_mm = &base[3..];
    let max_ok = max_proxy_mms_for_market_quotes(9);
-   let mut metas = vec![base[0].clone(), base[1].clone()];
+   let mut metas = vec![base[0].clone(), base[1].clone(), base[2].clone()];
    for _ in 0..(max_ok + 1) {
       metas.extend_from_slice(per_mm);
    }

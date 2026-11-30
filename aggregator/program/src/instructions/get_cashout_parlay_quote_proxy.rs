@@ -1,11 +1,12 @@
 //! Soft-fail quote auction for cashout of an open parlay ticket (simulate only).
 //!
-//! Accounts: **3 + (3 + 2 × L) × N**
+//! Accounts: **4 + (3 + 2 × L) × N**
 //!
-//! **Fixed (3)**
+//! **Fixed (4)**
 //! 0. `user` (readonly)
-//! 1. `clock_sysvar` (readonly)
-//! 2. `original_parlay_pda` (readonly)
+//! 1. `signal_signer` (readonly; signer unless system program)
+//! 2. `clock_sysvar` (readonly)
+//! 3. `original_parlay_pda` (readonly)
 //!
 //! **Per MM:** program, config, parlay quote buffer, then market (readonly)+event per leg.
 //!
@@ -25,7 +26,7 @@ use crate::{
    errors::SpammError,
    helpers::{
       set_proxy_cashout_return_data, verify_clock_sysvar, verify_event_state, verify_mm_config_pda,
-      verify_mm_market_data_pda, verify_mm_program_executable, verify_parlay_quote_buffer,
+      verify_mm_market_data_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_signal_signer, signal_signer_is_real,
       cashout_helpers::{
          accept_cashout_payment, parse_cashout_quote_return_for_mm, proportional_payout,
          require_cashout_sequence_at_least, validate_cashout_size,
@@ -51,11 +52,12 @@ pub const GET_PARLAY_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR: u8 = 204;
 
 #[inline(never)]
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-   let [user, clock_sysvar, original_parlay_pda, mm_accounts @ ..] = accounts else {
+   let [user, signal_signer, clock_sysvar, original_parlay_pda, mm_accounts @ ..] = accounts else {
       log!("get_parlay_cashout_quote_proxy: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
+   verify_signal_signer(signal_signer)?;
    verify_clock_sysvar(clock_sysvar)?;
    let parsed = FillParlayCashoutIxData::decode(data)?;
    let num_legs = parsed.num_legs as usize;
@@ -95,6 +97,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    collect_parlay_cashout_proxy_quotes(
       user,
+      signal_signer,
       clock_sysvar,
       original_parlay_pda,
       mm_accounts,
@@ -166,6 +169,7 @@ fn decode_parlay_cashout_ticket(
 #[inline(never)]
 fn collect_parlay_cashout_proxy_quotes(
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    original_parlay_pda: &AccountView,
    mm_accounts: &[AccountView],
@@ -205,6 +209,7 @@ fn collect_parlay_cashout_proxy_quotes(
          num_legs,
          qbuf,
          user,
+         signal_signer,
          clock_sysvar,
          mm_program,
          mm_config,
@@ -272,24 +277,27 @@ fn cpi_get_cashout_quote_parlay_proxy(
    num_legs: usize,
    data: &[u8],
    user: &AccountView,
+   signal_signer: &AccountView,
    clock_sysvar: &AccountView,
    mm_program: &AccountView,
    mm_config: &AccountView,
    mm_buf: &AccountView,
    leg_accounts: &[AccountView],
 ) -> bool {
-   let nmeta = 4 + 2 * num_legs;
+   let nmeta = 5 + 2 * num_legs;
    if nmeta > MAX_PARLAY_QUOTE_CPI_ACCOUNTS || leg_accounts.len() < 2 * num_legs {
       return false;
    }
+   let signal_is_signer = signal_signer_is_real(signal_signer);
    let mut metas = [const { MaybeUninit::<InstructionAccount>::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    metas[0].write(InstructionAccount::new(user.address(), false, false));
-   metas[1].write(InstructionAccount::new(clock_sysvar.address(), false, false));
-   metas[2].write(InstructionAccount::new(mm_config.address(), false, false));
-   metas[3].write(InstructionAccount::new(mm_buf.address(), true, false));
+   metas[1].write(InstructionAccount::new(signal_signer.address(), false, signal_is_signer));
+   metas[2].write(InstructionAccount::new(clock_sysvar.address(), false, false));
+   metas[3].write(InstructionAccount::new(mm_config.address(), false, false));
+   metas[4].write(InstructionAccount::new(mm_buf.address(), true, false));
    for i in 0..num_legs {
-      metas[4 + 2 * i].write(InstructionAccount::new(leg_accounts[2 * i].address(), false, false));
-      metas[5 + 2 * i].write(InstructionAccount::new(
+      metas[5 + 2 * i].write(InstructionAccount::new(leg_accounts[2 * i].address(), false, false));
+      metas[6 + 2 * i].write(InstructionAccount::new(
          leg_accounts[2 * i + 1].address(),
          false,
          false,
@@ -303,5 +311,5 @@ fn cpi_get_cashout_quote_parlay_proxy(
       accounts: metas_init,
       data,
    };
-   invoke_parlay_quote_cpi(num_legs, &ix, user, clock_sysvar, mm_config, mm_buf, leg_accounts)
+   invoke_parlay_quote_cpi(num_legs, &ix, user, signal_signer, clock_sysvar, mm_config, mm_buf, leg_accounts)
 }

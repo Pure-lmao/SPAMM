@@ -233,7 +233,7 @@ fn get_quote_proxy_twelve_mm_fits_sixty_four() {
       event_game_state: EventGameState::zeroed(),
    };
    let ix = get_quote_proxy_instruction_for(&data, &mid, &mms);
-   assert_eq!(ix.accounts.len(), 2 + 5 * 12);
+   assert_eq!(ix.accounts.len(), 3 + 5 * 12);
    assert!(ix.accounts.len() <= MAX_TX_ACCOUNTS);
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "{:?}", r);
@@ -243,14 +243,14 @@ fn get_quote_proxy_twelve_mm_fits_sixty_four() {
 #[test]
 fn get_quote_proxy_thirteen_mm_cannot_submit() {
    let n = 13usize;
-   assert!(2 + 5 * n > MAX_TX_ACCOUNTS);
+   assert!(3 + 5 * n > MAX_TX_ACCOUNTS);
 }
 
 #[test]
 fn get_cashout_quote_proxy_twelve_mm_account_count() {
    let n = 12usize;
-   assert!(3 + 5 * n <= MAX_TX_ACCOUNTS);
-   assert!(3 + 5 * 13 > MAX_TX_ACCOUNTS);
+   assert!(4 + 5 * n <= MAX_TX_ACCOUNTS);
+   assert!(4 + 5 * 13 > MAX_TX_ACCOUNTS);
    let mut env = Env::new();
    env.bootstrap_default_mm_spread();
    let mid = market_spread_pregame(event_id_soccer());
@@ -296,8 +296,8 @@ fn get_cashout_quote_proxy_twelve_mm_account_count() {
 fn get_parlay_quote_proxy_two_leg_eight_mm_fits() {
    let l = 2usize;
    let n = 8usize;
-   assert!(2 + (3 + 2 * l) * n <= MAX_TX_ACCOUNTS);
-   assert!(2 + (3 + 2 * l) * 9 > MAX_TX_ACCOUNTS);
+   assert!(3 + (3 + 2 * l) * n <= MAX_TX_ACCOUNTS);
+   assert!(3 + (3 + 2 * l) * 9 > MAX_TX_ACCOUNTS);
    let mut env = Env::new();
    let m1 = market_spread_pregame(event_id_soccer());
    let m2 = market_spread_pregame(event_id_soccer_n(9));

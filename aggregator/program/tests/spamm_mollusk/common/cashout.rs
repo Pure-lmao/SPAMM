@@ -25,7 +25,7 @@ use super::fill::bet_token_ata;
 use super::fixtures::*;
 
 /// Fixed accounts before the first MM group on `fill_cashout` (through `clock_sysvar`).
-pub const FILL_CASHOUT_MM_GROUP_OFFSET: usize = 17;
+pub const FILL_CASHOUT_MM_GROUP_OFFSET: usize = 18;
 /// `fill_cashout` accounts per MM after the fixed prefix.
 pub const FILL_CASHOUT_MM_ACCOUNTS: usize = 8;
 
@@ -61,6 +61,7 @@ pub fn fill_cashout_metas_one_mm(
    };
    vec![
       AccountMeta::new(bet_feepayer(), true),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new(bet_feepayer(), false),
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
@@ -139,6 +140,7 @@ pub fn fill_parlay_cashout_metas(
    };
    let mut m = vec![
       AccountMeta::new(bet_feepayer(), true),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new(bet_feepayer(), false),
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
@@ -223,6 +225,7 @@ pub fn fill_rfq_cashout_metas(
    };
    vec![
       AccountMeta::new(bet_feepayer(), true),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new(bet_feepayer(), false),
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
@@ -302,6 +305,7 @@ pub fn fill_rfq_parlay_cashout_metas(
    };
    let m = vec![
       AccountMeta::new(bet_feepayer(), true),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new(bet_feepayer(), false),
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
@@ -464,6 +468,7 @@ pub fn get_cashout_quote_proxy_metas(bet_pda: Pubkey, market: &MarketId) -> Vec<
    let eid = market.event_id;
    vec![
       AccountMeta::new_readonly(user(), false),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       AccountMeta::new_readonly(bet_pda, false),
       AccountMeta::new_readonly(mm_program_id(), false),
@@ -497,6 +502,7 @@ pub fn get_cashout_quote_proxy_metas_for(
 ) -> Vec<AccountMeta> {
    let mut m = vec![
       AccountMeta::new_readonly(user(), false),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       AccountMeta::new_readonly(bet_pda, false),
    ];
@@ -529,6 +535,7 @@ pub fn get_parlay_cashout_quote_proxy_metas(
 ) -> Vec<AccountMeta> {
    let mut m = vec![
       AccountMeta::new_readonly(user(), false),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       AccountMeta::new_readonly(bet_pda, false),
       AccountMeta::new_readonly(mm_program_id(), false),

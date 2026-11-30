@@ -23,6 +23,7 @@ database.run(`CREATE TABLE bet_accounts (
    bet_id TEXT NOT NULL,
    type TEXT NOT NULL,
    user_address TEXT NOT NULL,
+   signal_signer TEXT NOT NULL,
    operator TEXT NOT NULL,
    mint TEXT NOT NULL,
    selections TEXT NOT NULL,
