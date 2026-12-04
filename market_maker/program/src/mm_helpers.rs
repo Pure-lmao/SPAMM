@@ -8,18 +8,14 @@ use pinocchio::{
    hint::unlikely,
 };
 use pinocchio_log::log;
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 
 use crate::constants::{MM_MARKET_DATA_PDA_SEED, MM_PARLAY_QUOTE_BUFFER_SEED, MM_QUOTE_BUFFER_SEED};
-use spamm_aggregator::{
-   readers::read_u8_unchecked,
-   state::{
-      EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, EventGameState, EventId,
-      EventStateData, EventStateDataZc, MMQuoteBuffer, MarketId, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_SEED,
-      market_id_pda_seed_parts,
-      mm_account_config::MM_CONFIG_PDA_ADMIN_OFFSET,
-      other::{MM_MARKET_DATA_PDA_BUMP_OFFSET, MM_MARKET_DATA_PDA_MIN_LEN},
-   },
+use spamm_aggregator::state::{
+   EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, EventGameState, EventId,
+   EventStateData, MMQuoteBuffer, MarketId, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_SEED,
+   market_id_pda_seed_parts, mm_quote::MMQuoteBufferView,
+   MmAccountConfig, MmMarketDataPdaData,
 };
 
 #[inline(always)]
@@ -63,9 +59,8 @@ pub fn verify_mm_config_auth(
       return Err(ProgramError::InvalidSeeds);
    }
 
-   let stored_admin = unsafe {
-      *(config_pda.data_ptr().add(MM_CONFIG_PDA_ADMIN_OFFSET) as *const Address)
-   };
+   let data = config_pda.try_borrow()?;
+   let stored_admin = MmAccountConfig::read_admin(data.as_ref())?;
 
    if unlikely(!address_eq(feepayer.address(), &stored_admin)) {
       return Err(ProgramError::InvalidInstructionData);
@@ -89,8 +84,8 @@ fn verify_event_state_core(
    event_game_state: Option<&EventGameState>,
    event_state_sequence: Option<u16>,
    throw_on_fail: bool,
-) -> Result<Option<EventStateDataZc>, ProgramError> {
-   if unlikely(!address_eq(event_state_pda.owner(), program_id)) {
+) -> Result<Option<EventStateData>, ProgramError> {
+   if unlikely(!event_state_pda.owned_by(program_id)) {
       if throw_on_fail {
          return Err(ProgramError::InvalidAccountOwner);
       }
@@ -121,16 +116,10 @@ fn verify_event_state_core(
       return Ok(None);
    }
 
-   let state = match EventStateData::from_bytes(&event_state_data[..EVENT_STATE_HEADER_LEN]) {
-      Ok(s) => s,
-      Err(_) => {
-         if throw_on_fail {
-            return Err(ProgramError::InvalidAccountData);
-         }
-         log!("verify_event_state: from_bytes failed");
-         return Ok(None);
-      }
-   };
+   // SAFETY: header length checked.
+   let event_state_view =
+      unsafe { EventStateData::view_unchecked(&event_state_data[..EVENT_STATE_HEADER_LEN]) };
+   let state = EventStateData::own(event_state_view);
 
    if unlikely(state.discriminator != EVENT_STATE_DISCRIMINATOR) {
       if throw_on_fail {
@@ -155,21 +144,7 @@ fn verify_event_state_core(
       return Ok(None);
    }
 
-   let wire_event_id = match EventId::from_zc(&state.event_id) {
-      Some(id) => id,
-      None => {
-         if throw_on_fail {
-            return Err(ProgramError::InvalidAccountData);
-         }
-         log!("verify_event_state: event_id decode failed");
-         return Ok(None);
-      }
-   };
-   if unlikely(
-      wire_event_id.event != event_id.event
-         || wire_event_id.league != event_id.league
-         || wire_event_id.sport != event_id.sport,
-   ) {
+   if unlikely(!state.event_id.eq(event_id)) {
       if throw_on_fail {
          return Err(ProgramError::InvalidAccountData);
       }
@@ -178,13 +153,13 @@ fn verify_event_state_core(
    }
 
    if let Some(seq) = event_state_sequence {
-      if unlikely(state.sequence.get() != seq) {
+      if unlikely(state.sequence != seq) {
          if throw_on_fail {
             return Err(ProgramError::InvalidAccountData);
          }
          log!(
             "verify_event_state: seq on_chain {} want {}",
-            state.sequence.get(),
+            state.sequence,
             seq
          );
          return Ok(None);
@@ -192,21 +167,20 @@ fn verify_event_state_core(
    }
 
    if let Some(game_state) = event_game_state {
-      if unlikely(EventGameState::from_zc(&state.game_state) != *game_state) {
+      if unlikely(state.game_state != *game_state) {
          if throw_on_fail {
             return Err(ProgramError::InvalidAccountData);
          }
-         let on_chain = EventGameState::from_zc(&state.game_state);
          log!(
             "verify_event_state: game_state mismatch on_chain_u64 {} want_u64 {}",
-            on_chain.as_u64(),
+            state.game_state.as_u64(),
             game_state.as_u64()
          );
          return Ok(None);
       }
    }
 
-   Ok(Some(*state))
+   Ok(Some(state))
 }
 
 #[inline(always)]
@@ -214,7 +188,7 @@ pub fn verify_event_state_pda(
    event_state_pda: &AccountView,
    program_id: &Address,
    event_id: &EventId,
-) -> Result<EventStateDataZc, ProgramError> {
+) -> Result<EventStateData, ProgramError> {
    verify_event_state_core(event_state_pda, program_id, event_id, None, None, true)?
       .ok_or(ProgramError::InvalidAccountData)
 }
@@ -241,16 +215,6 @@ pub fn verify_event_state(
    .is_some()
 }
 
-#[inline(always)]
-fn market_id_wire_bytes(market_id: &MarketId) -> [u8; MarketId::WIRE_SIZE] {
-   let mut market_wire = [0u8; MarketId::WIRE_SIZE];
-   let zc = market_id.to_zc();
-   unsafe {
-      core::ptr::write(market_wire.as_mut_ptr().cast(), zc);
-   }
-   market_wire
-}
-
 /// Market-data PDA: `["market_data", market_id_body, operator, mint]`.
 #[inline(always)]
 pub fn find_market_data_pda_from_wire(program_id: &Address, market_wire: &[u8; MARKET_ID_LEN]) -> (Address, u8) {
@@ -262,20 +226,22 @@ pub fn find_market_data_pda_from_wire(program_id: &Address, market_wire: &[u8; M
 /// Market-data PDA: `["market_data", market_id_body, operator, mint]`.
 #[inline(always)]
 pub fn find_market_data_pda(program_id: &Address, market_id: &MarketId) -> (Address, u8) {
-   let market_wire = market_id_wire_bytes(market_id);
+   let market_wire = market_id.as_bytes();
    find_market_data_pda_from_wire(program_id, &market_wire)
 }
 
 #[inline(always)]
 pub fn mm_market_data_pda_ok(market_data: &AccountView, program_id: &Address, market_id: &MarketId) -> bool {
-   if unlikely(!address_eq(market_data.owner(), program_id)) {
+   if unlikely(!market_data.owned_by(program_id)) {
       return false;
    }
-   if unlikely(market_data.data_len() < MM_MARKET_DATA_PDA_MIN_LEN) {
+   let Ok(data) = market_data.try_borrow() else {
       return false;
-   }
-   let bump = unsafe { read_u8_unchecked(market_data.data_ptr(), MM_MARKET_DATA_PDA_BUMP_OFFSET) };
-   let market_wire = market_id_wire_bytes(market_id);
+   };
+   let Ok(bump) = MmMarketDataPdaData::read_bump(data.as_ref()) else {
+      return false;
+   };
+   let market_wire = market_id.as_bytes();
    let (body, operator, mint) = market_id_pda_seed_parts(&market_wire);
    let expected = Address::derive_address(
       &[MM_MARKET_DATA_PDA_SEED, body, operator, mint],
@@ -288,33 +254,33 @@ pub fn mm_market_data_pda_ok(market_data: &AccountView, program_id: &Address, ma
 #[inline(always)]
 pub fn check_quote_matches(
    expected: &MMQuoteBuffer,
-   account: &MMQuoteBuffer,
+   account: &MMQuoteBufferView,
    check_odds: bool,
 ) -> ProgramResult {
-   if unlikely(account.is_used != 0) {
+   if unlikely(account.is_used() != 0) {
       return Err(ProgramError::InvalidAccountData);
    }
-   if unlikely(!address_eq(&expected.user_address, &account.user_address)) {
+   if unlikely(!address_eq(&expected.user_address, account.user_address())) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(!expected.market_id.eq(&account.market_id)) {
+   if unlikely(!expected.market_id.eq(&MarketId::own(account.market_id()))) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(expected.side != account.side) {
+   if unlikely(expected.side != account.side()) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(expected.max_amount > account.max_amount) {
+   if unlikely(expected.max_amount > account.max_amount()) {
       return Err(ProgramError::InvalidInstructionData);
    }
    if check_odds {
-      if unlikely(expected.odds_scaled != account.odds_scaled) {
+      if unlikely(expected.odds_scaled != account.odds_scaled()) {
          return Err(ProgramError::InvalidInstructionData);
       }
    }
-   if unlikely(expected.event_game_state != account.event_game_state) {
+   if unlikely(expected.event_game_state != EventGameState::own(account.event_game_state())) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(expected.event_state_sequence != account.event_state_sequence) {
+   if unlikely(expected.event_state_sequence != account.event_state_sequence()) {
       return Err(ProgramError::InvalidInstructionData);
    }
    Ok(())

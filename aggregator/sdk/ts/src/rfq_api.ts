@@ -55,6 +55,8 @@ export type RfqQuoteJson = {
    oddsScaled: string;
    /** Unix seconds; on-chain rejects after this. */
    offerExpiry: number;
+   /** Unique salt recorded in the MM RFQ register on fill. */
+   makerSalt: string;
    /** Ed25519 signature over the canonical RFQ message (base64, 64 bytes). */
    signature: string;
    /**
@@ -109,6 +111,8 @@ export type RfqCashoutQuoteJson = {
    maxPayment: string;
    /** Unix seconds; on-chain rejects after this. */
    offerExpiry: number;
+   /** Unique salt recorded in the MM RFQ register on fill. */
+   makerSalt: string;
    /** Ed25519 signature over the canonical cashout RFQ message (base64, 64 bytes). */
    signature: string;
 };
@@ -153,6 +157,7 @@ export type RfqWsQuoteMessage = {
    maxStake: string;
    oddsScaled: string;
    offerExpiry: number;
+   makerSalt: string;
    signature: string;
    /** Per-leg odds × ODDS_SCALE; length must match the request selection count. */
    legOddsScaled: string[];
@@ -165,6 +170,7 @@ export type RfqWsCashoutQuoteMessage = {
    mmProgramId: string;
    maxPayment: string;
    offerExpiry: number;
+   makerSalt: string;
    signature: string;
 };
 
@@ -392,6 +398,7 @@ export function parseRfqWsQuoteMessage(raw: unknown): RfqWsQuoteMessage {
    decodeRfqSignatureBase64(requireString(raw, 'signature'));
    BigInt(requireString(raw, 'maxStake'));
    BigInt(requireString(raw, 'oddsScaled'));
+   BigInt(requireString(raw, 'makerSalt'));
    const offerExpiry = requireNumber(raw, 'offerExpiry');
    if (!Number.isInteger(offerExpiry) || offerExpiry < 0) {
       throw new RangeError('offerExpiry must be a non-negative integer (unix seconds)');
@@ -413,6 +420,7 @@ export function parseRfqWsQuoteMessage(raw: unknown): RfqWsQuoteMessage {
       maxStake: requireString(raw, 'maxStake'),
       oddsScaled: requireString(raw, 'oddsScaled'),
       offerExpiry,
+      makerSalt: requireString(raw, 'makerSalt'),
       signature: requireString(raw, 'signature'),
       legOddsScaled,
    };
@@ -461,6 +469,7 @@ export function quoteJsonFromWsMessage(msg: RfqWsQuoteMessage): RfqQuoteJson {
       maxStake: msg.maxStake,
       oddsScaled: msg.oddsScaled,
       offerExpiry: msg.offerExpiry,
+      makerSalt: msg.makerSalt,
       signature: msg.signature,
       legOddsScaled: msg.legOddsScaled,
    };
@@ -521,6 +530,7 @@ export function parseRfqWsCashoutQuoteMessage(raw: unknown): RfqWsCashoutQuoteMe
    address(mmProgramId);
    decodeRfqSignatureBase64(requireString(raw, 'signature'));
    BigInt(requireString(raw, 'maxPayment'));
+   BigInt(requireString(raw, 'makerSalt'));
    const offerExpiry = requireNumber(raw, 'offerExpiry');
    if (!Number.isInteger(offerExpiry) || offerExpiry < 0) {
       throw new RangeError('offerExpiry must be a non-negative integer (unix seconds)');
@@ -531,6 +541,7 @@ export function parseRfqWsCashoutQuoteMessage(raw: unknown): RfqWsCashoutQuoteMe
       mmProgramId,
       maxPayment: requireString(raw, 'maxPayment'),
       offerExpiry,
+      makerSalt: requireString(raw, 'makerSalt'),
       signature: requireString(raw, 'signature'),
    };
 }
@@ -558,6 +569,7 @@ export function cashoutQuoteJsonFromWsMessage(msg: RfqWsCashoutQuoteMessage): Rf
       mmProgramId: msg.mmProgramId,
       maxPayment: msg.maxPayment,
       offerExpiry: msg.offerExpiry,
+      makerSalt: msg.makerSalt,
       signature: msg.signature,
    };
 }

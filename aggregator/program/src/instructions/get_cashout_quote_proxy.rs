@@ -4,7 +4,7 @@
 //!
 //! **Fixed (4)**
 //! 0. `user` (readonly)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `clock_sysvar` (readonly)
 //! 3. `original_bet_pda` (readonly)
 //!
@@ -17,7 +17,7 @@
 use core::mem::MaybeUninit;
 
 use pinocchio::{
-   AccountView, ProgramResult, address::address_eq, cpi::invoke, error::ProgramError,
+   AccountView, ProgramResult, cpi::invoke, error::ProgramError,
    hint::unlikely, instruction::{InstructionAccount, InstructionView},
 };
 use pinocchio_log::log;
@@ -28,7 +28,7 @@ use crate::{
    errors::SpammError,
    helpers::{
       set_proxy_cashout_return_data, verify_clock_sysvar, verify_event_state, verify_mm_config_pda,
-      verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer, verify_signal_signer, signal_signer_is_real,
+      verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer, verify_signal_signer,
       cashout_helpers::{
          accept_cashout_payment, parse_cashout_quote_return_for_mm, require_cashout_sequence_at_least,
          split_fillers, validate_cashout_size,
@@ -67,7 +67,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    reject_duplicate_mm_programs(mm_accounts, MM_ACCOUNTS_PER_MM)?;
 
    let parsed = FillCashoutIxData::decode(data)?;
-   if unlikely(!address_eq(original_bet_pda.owner(), &ID)) {
+   if unlikely(!original_bet_pda.owned_by(&ID)) {
       return Err(ProgramError::InvalidAccountData);
    }
    let mut orig_fillers_buf = [const { MaybeUninit::<BetFiller>::uninit() }; MAX_NUMBER_OF_MMS];
@@ -156,10 +156,9 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          continue;
       }
 
-      let signal_is_signer = signal_signer_is_real(signal_signer);
       let metas = [
          InstructionAccount::new(user.address(), false, false),
-         InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
+         InstructionAccount::new(signal_signer.address(), false, false),
          InstructionAccount::new(clock_sysvar.address(), false, false),
          InstructionAccount::new(mm_market.address(), false, false),
          InstructionAccount::new(mm_event.address(), false, false),

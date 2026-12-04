@@ -4,7 +4,6 @@ use pinocchio::{
 };
 use pinocchio_log::log;
 use pinocchio_system::instructions::CreateAccount;
-use zeropod::ZeroPodFixed;
 
 use crate::checks::admin_is;
 use spamm_aggregator::{
@@ -71,9 +70,10 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
    .invoke_signed(&signers)?;
    let mut body = market.try_borrow_mut()?;
-   let header = <MmMarketDataPdaData as ZeroPodFixed>::from_bytes_mut(&mut body)
-      .map_err(|_| ProgramError::InvalidAccountData)?;
-   header.discriminator = MM_MARKET_DATA_PDA_DISCRIMINATOR;
-   header.bump = bump;
+   let initial = MmMarketDataPdaData {
+      discriminator: MM_MARKET_DATA_PDA_DISCRIMINATOR,
+      bump,
+   };
+   zeropod::write(&initial, body.as_mut())?;
    Ok(())
 }

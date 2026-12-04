@@ -8,16 +8,28 @@ use pinocchio::{
    address::{Address, address_eq},
 };
 use spamm_aggregator::helpers::verify_invoked_via_aggregator;
-use spamm_aggregator::readers::read_u8_unchecked;
-use spamm_aggregator::state::mm_account_config::MM_CONFIG_PDA_ADMIN_OFFSET;
 use spamm_aggregator::state::{
    EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, EventGameState,
-   EventId, EventStateData, EventStateDataZc, MARKET_ID_LEN, MMQuoteBuffer, MarketId,
-   market_id_pda_seed_parts,
+   EventId, EventStateData, MARKET_ID_LEN, MMQuoteBuffer, MarketId,
+   market_id_pda_seed_parts, mm_quote::MMQuoteBufferView, MmAccountConfig, MmMarketDataPdaData,
 };
-use spamm_aggregator::state::other::{MM_MARKET_DATA_PDA_BUMP_OFFSET, MM_MARKET_DATA_PDA_MIN_LEN};
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 use crate::constants::{find_config_pda, MM_MARKET_DATA_PDA_SEED};
+
+/// Prepend the SPAMM instruction discriminator so aggregator decode helpers see a full wire buffer.
+#[inline(always)]
+pub fn spamm_ix_wire<const WIRE_LEN: usize>(
+   discriminator: u8,
+   data_after_router: &[u8],
+) -> Result<[u8; WIRE_LEN], ProgramError> {
+   if data_after_router.len() != WIRE_LEN - 1 {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   let mut wire = [0u8; WIRE_LEN];
+   wire[0] = discriminator;
+   wire[1..].copy_from_slice(data_after_router);
+   Ok(wire)
+}
 
 /// Fill CPI must present the aggregator config PDA as a signer.
 #[inline(always)]
@@ -37,9 +49,8 @@ pub fn verify_mm_config_auth(
       return Err(ProgramError::InvalidSeeds);
    }
 
-   let stored_admin = unsafe {
-      *(config_pda.data_ptr().add(MM_CONFIG_PDA_ADMIN_OFFSET) as *const Address)
-   };
+   let data = config_pda.try_borrow()?;
+   let stored_admin = MmAccountConfig::read_admin(data.as_ref())?;
 
    if unlikely(!address_eq(feepayer.address(), &stored_admin)) {
       return Err(ProgramError::InvalidInstructionData);
@@ -60,8 +71,8 @@ pub fn verify_event_state_pda(
    event_state_pda: &AccountView,
    program_id: &Address,
    event_id: &EventId,
-) -> Result<EventStateDataZc, ProgramError> {
-   if unlikely(!address_eq(event_state_pda.owner(), program_id)) {
+) -> Result<EventStateData, ProgramError> {
+   if unlikely(!event_state_pda.owned_by(program_id)) {
       return Err(ProgramError::InvalidAccountOwner);
    }
 
@@ -74,10 +85,10 @@ pub fn verify_event_state_pda(
       return Err(ProgramError::InvalidAccountData);
    }
 
-   let state = match EventStateData::from_bytes(&event_state_data[..EVENT_STATE_HEADER_LEN]) {
-      Ok(s) => s,
-      Err(_) => return Err(ProgramError::InvalidAccountData),
-   };
+   // SAFETY: header length checked.
+   let event_state_view =
+      unsafe { EventStateData::view_unchecked(&event_state_data[..EVENT_STATE_HEADER_LEN]) };
+   let state = EventStateData::own(event_state_view);
 
    if unlikely(state.discriminator != EVENT_STATE_DISCRIMINATOR) {
       return Err(ProgramError::InvalidAccountData);
@@ -94,26 +105,11 @@ pub fn verify_event_state_pda(
       return Err(ProgramError::InvalidSeeds);
    }
 
-   let wire_event_id = EventId::from_zc(&state.event_id).ok_or(ProgramError::InvalidAccountData)?;
-   if unlikely(
-      wire_event_id.event != event_id.event
-         || wire_event_id.league != event_id.league
-         || wire_event_id.sport != event_id.sport,
-   ) {
+   if unlikely(!state.event_id.eq(event_id)) {
       return Err(ProgramError::InvalidAccountData);
    }
 
-   Ok(*state)
-}
-
-#[inline(always)]
-fn market_id_wire_bytes(market_id: &MarketId) -> [u8; MarketId::WIRE_SIZE] {
-   let mut market_wire = [0u8; MarketId::WIRE_SIZE];
-   let zc = market_id.to_zc();
-   unsafe {
-      core::ptr::write(market_wire.as_mut_ptr().cast(), zc);
-   }
-   market_wire
+   Ok(state)
 }
 
 /// Market-data PDA: `["market_data", market_id_body, operator, mint]`.
@@ -126,7 +122,7 @@ pub fn find_market_data_pda_from_wire(program_id: &Address, market_wire: &[u8; M
 
 #[inline(always)]
 pub fn find_market_data_pda(program_id: &Address, market_id: &MarketId) -> (Address, u8) {
-   let market_wire = market_id_wire_bytes(market_id);
+   let market_wire = market_id.as_bytes();
    find_market_data_pda_from_wire(program_id, &market_wire)
 }
 
@@ -136,18 +132,13 @@ pub fn verify_market_data_pda(
    program_id: &Address,
    market_id: &MarketId,
 ) -> Result<(), ProgramError> {
-   if unlikely(!address_eq(mm_market_data_pda.owner(), program_id)) {
+   if unlikely(!mm_market_data_pda.owned_by(program_id)) {
       return Err(ProgramError::InvalidAccountOwner);
    }
-   if unlikely(mm_market_data_pda.data_len() < MM_MARKET_DATA_PDA_MIN_LEN) {
-      return Err(ProgramError::InvalidAccountData);
-   }
+   let data = mm_market_data_pda.try_borrow()?;
+   let bump = MmMarketDataPdaData::read_bump(data.as_ref())?;
 
-   let bump = unsafe {
-      read_u8_unchecked(mm_market_data_pda.data_ptr(), MM_MARKET_DATA_PDA_BUMP_OFFSET)
-   };
-
-   let market_wire = market_id_wire_bytes(market_id);
+   let market_wire = market_id.as_bytes();
    let (body, operator, mint) = market_id_pda_seed_parts(&market_wire);
    let expected_pda = Address::derive_address(
       &[MM_MARKET_DATA_PDA_SEED, body, operator, mint],
@@ -170,7 +161,7 @@ pub fn verify_event_state(
    event_game_state: &EventGameState,
    event_state_sequence: u16,
 ) -> bool {
-   if unlikely(!address_eq(event_state_pda.owner(), program_id)) {
+   if unlikely(!event_state_pda.owned_by(program_id)) {
       return false;
    }
 
@@ -183,10 +174,10 @@ pub fn verify_event_state(
       return false;
    }
 
-   let state = match EventStateData::from_bytes(&event_state_data[..EVENT_STATE_HEADER_LEN]) {
-      Ok(s) => s,
-      Err(_) => return false,
-   };
+   // SAFETY: header length checked.
+   let event_state_view =
+      unsafe { EventStateData::view_unchecked(&event_state_data[..EVENT_STATE_HEADER_LEN]) };
+   let state = EventStateData::own(event_state_view);
    if unlikely(state.discriminator != EVENT_STATE_DISCRIMINATOR) {
       return false;
    }
@@ -202,19 +193,15 @@ pub fn verify_event_state(
       return false;
    }
 
-   if unlikely(state.sequence.get() != event_state_sequence) {
+   if unlikely(state.sequence != event_state_sequence) {
       return false;
    }
 
-   let state_game_state = EventGameState::from_zc(&state.game_state);
-   if unlikely(state_game_state.as_u64() != event_game_state.as_u64()) {
+   if unlikely(state.game_state != *event_game_state) {
       return false;
    }
 
-   if unlikely(state.event_id.event != event_id.event
-      || state.event_id.league != event_id.league
-      || state.event_id.sport != event_id.sport)
-   {
+   if unlikely(!state.event_id.eq(event_id)) {
       return false;
    }
 
@@ -222,45 +209,30 @@ pub fn verify_event_state(
 }
 
 #[inline(always)]
-pub fn check_quote_matches(expected: &MMQuoteBuffer, account: &MMQuoteBuffer) -> ProgramResult {
-   if unlikely(account.is_used != 0) {
+pub fn check_quote_matches(expected: &MMQuoteBuffer, account: &MMQuoteBufferView) -> ProgramResult {
+   if unlikely(account.is_used() != 0) {
       return Err(ProgramError::InvalidAccountData);
    }
-   if unlikely(!address_eq(&expected.user_address, &account.user_address)) {
+   if unlikely(!address_eq(&expected.user_address, account.user_address())) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(!expected.market_id.eq(&account.market_id)) {
+   if unlikely(!expected.market_id.eq(&MarketId::own(account.market_id()))) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(expected.side != account.side) {
+   if unlikely(expected.side != account.side()) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(expected.max_amount > account.max_amount) {
+   if unlikely(expected.max_amount > account.max_amount()) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(expected.odds_scaled != account.odds_scaled) {
+   if unlikely(expected.odds_scaled != account.odds_scaled()) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(expected.event_game_state != account.event_game_state) {
+   if unlikely(expected.event_game_state != EventGameState::own(account.event_game_state())) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(expected.event_state_sequence != account.event_state_sequence) {
+   if unlikely(expected.event_state_sequence != account.event_state_sequence()) {
       return Err(ProgramError::InvalidInstructionData);
    }
    Ok(())
-}
-
-/// Full SPAMM zeropod ix wire after `lib.rs` strips the router discriminator (byte 0 of CPI data).
-#[inline(always)]
-pub fn spamm_ix_wire<const WIRE_LEN: usize>(
-   discriminator: u8,
-   data_after_router: &[u8],
-) -> Result<[u8; WIRE_LEN], ProgramError> {
-   if data_after_router.len() != WIRE_LEN - 1 {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   let mut wire = [0u8; WIRE_LEN];
-   wire[0] = discriminator;
-   wire[1..].copy_from_slice(data_after_router);
-   Ok(wire)
 }

@@ -44,6 +44,7 @@ import {
    type BetFiller,
    type CashoutAccountData,
    type CashoutEscrowAccountData,
+   type MmInfoAccountData,
    type CashoutParlayAccountData,
    type CashoutParlayLeg,
    type CashoutSnapshot,
@@ -112,6 +113,9 @@ import {
    cashoutAccountLen,
    CASHOUT_ESCROW_DISCRIMINATOR,
    CASHOUT_ESCROW_LEN,
+   MM_INFO_DISCRIMINATOR,
+   MM_INFO_LEN,
+   MM_INFO_RFQ_LINES,
    CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR,
    CASHOUT_PARLAY_ACCOUNT_MIN_LEN,
    CASHOUT_PARLAY_HEADER_LEN,
@@ -1261,6 +1265,7 @@ const getFillRfqBetIxBodyEncoder = (): Encoder<FillRfqBetIxBody> =>
       ['eventGameState', getEventGameStateEncoder()],
       ['maxStake', getU64Encoder()],
       ['offerExpiry', getU32Encoder()],
+      ['makerSalt', getU64Encoder()],
    ]);
 
 export function encodeFillRfqBetIxBody(data: FillRfqBetIxBody): Uint8Array {
@@ -1278,6 +1283,7 @@ const getFillRfqParlayIxBodyEncoder = (): Encoder<FillRfqParlayIxBody> =>
       ['oddsScaled', getU32BigintEncoder('oddsScaled')],
       ['maxStake', getU64Encoder()],
       ['offerExpiry', getU32Encoder()],
+      ['makerSalt', getU64Encoder()],
       ['numLegs', getU8Encoder()],
       ['legs', getArrayEncoder(getParlayLegQuotedEncoder(), { size: 'remainder' })],
    ]);
@@ -1289,6 +1295,7 @@ const getFillRfqParlayIxBodyDecoder = (): Decoder<FillRfqParlayIxBody> =>
       ['oddsScaled', getU32BigintDecoder()],
       ['maxStake', getU64Decoder()],
       ['offerExpiry', getU32Decoder()],
+      ['makerSalt', getU64Decoder()],
       ['numLegs', getU8Decoder()],
       ['legs', getArrayDecoder(getParlayLegQuotedDecoder(), { size: 'remainder' })],
    ]);
@@ -1328,6 +1335,7 @@ export const getRfqBetMessageEncoder = (): Encoder<RfqBetMessageInput> =>
          ['maxStake', getU64Encoder()],
          ['oddsScaled', getU32BigintEncoder('oddsScaled')],
          ['offerExpiry', getU32Encoder()],
+         ['makerSalt', getU64Encoder()],
          ['mmProgramId', getAddressEncoder()],
       ]),
       (input) => ({
@@ -1355,6 +1363,7 @@ export const getRfqParlayMessageEncoder = (): Encoder<RfqParlayMessageInput> =>
          ['maxStake', getU64Encoder()],
          ['oddsScaled', getU32BigintEncoder('oddsScaled')],
          ['offerExpiry', getU32Encoder()],
+         ['makerSalt', getU64Encoder()],
          ['mmProgramId', getAddressEncoder()],
          ['numLegs', getU8Encoder()],
          ['legs', getArrayEncoder(getParlayLegQuotedEncoder(), { size: 'remainder' })],
@@ -1386,8 +1395,14 @@ export const getRfqCashoutMessageEncoder = (): Encoder<RfqCashoutMessageInput> =
          ['amount', getU64Encoder()],
          ['maxPayment', getU64Encoder()],
          ['offerExpiry', getU32Encoder()],
+         ['makerSalt', getU64Encoder()],
          ['eventStateSequence', getU16Encoder()],
          ['eventGameState', getEventGameStateEncoder()],
+         ['marketId', getMarketIdEncoder()],
+         ['side', getU8Encoder()],
+         ['origAmount', getU64Encoder()],
+         ['origPayout', getU64Encoder()],
+         ['origTimestamp', getU32Encoder()],
          ['mmProgramId', getAddressEncoder()],
       ]),
       (input) => ({
@@ -1399,8 +1414,14 @@ export const getRfqCashoutMessageEncoder = (): Encoder<RfqCashoutMessageInput> =
          amount: input.amount,
          maxPayment: input.maxPayment,
          offerExpiry: input.offerExpiry,
+         makerSalt: input.makerSalt,
          eventStateSequence: input.eventStateSequence,
          eventGameState: input.eventGameState,
+         marketId: input.marketId,
+         side: input.side,
+         origAmount: input.origAmount,
+         origPayout: input.origPayout,
+         origTimestamp: input.origTimestamp,
          mmProgramId: input.mmProgramId,
       }),
    );
@@ -1437,14 +1458,19 @@ export const getRfqCashoutParlayMessageEncoder = (): Encoder<RfqCashoutParlayMes
          ['amount', getU64Encoder()],
          ['maxPayment', getU64Encoder()],
          ['offerExpiry', getU32Encoder()],
+         ['makerSalt', getU64Encoder()],
+         ['fillerAddress', getAddressEncoder()],
+         ['origAmount', getU64Encoder()],
+         ['origPayout', getU64Encoder()],
+         ['origTimestamp', getU32Encoder()],
          ['mmProgramId', getAddressEncoder()],
          ['numLegs', getU8Encoder()],
-         ['snapshots', getArrayEncoder(getCashoutSnapshotEncoder(), { size: 'remainder' })],
+         ['legs', getArrayEncoder(getParlayLegQuotedEncoder(), { size: 'remainder' })],
       ]),
       (input) => ({
          ...input,
          messageKind: RFQ_CASHOUT_PARLAY_MESSAGE_KIND,
-         snapshots: input.snapshots.slice(0, input.numLegs),
+         legs: input.legs.slice(0, input.numLegs),
       }),
    );
 
@@ -1547,6 +1573,7 @@ export const getFillRfqCashoutIxDataEncoder = (): Encoder<FillRfqCashoutIxData> 
       ['minPayout', getU64Encoder()],
       ['maxPayment', getU64Encoder()],
       ['offerExpiry', getU32Encoder()],
+      ['makerSalt', getU64Encoder()],
       ['eventStateSequence', getU16Encoder()],
       ['eventGameState', getEventGameStateEncoder()],
       ['signature', fixEncoderSize(getBytesEncoder(), RFQ_SIGNATURE_LEN)],
@@ -1560,6 +1587,7 @@ export const getFillRfqCashoutIxDataDecoder = (): Decoder<FillRfqCashoutIxData> 
       ['minPayout', getU64Decoder()],
       ['maxPayment', getU64Decoder()],
       ['offerExpiry', getU32Decoder()],
+      ['makerSalt', getU64Decoder()],
       ['eventStateSequence', getU16Decoder()],
       ['eventGameState', getEventGameStateDecoder()],
       ['signature', fixDecoderSize(getBytesDecoder(), RFQ_SIGNATURE_LEN)],
@@ -1589,6 +1617,7 @@ const getFillRfqParlayCashoutIxBodyDecoder = (): Decoder<FillRfqParlayCashoutIxB
       ['minPayout', getU64Decoder()],
       ['maxPayment', getU64Decoder()],
       ['offerExpiry', getU32Decoder()],
+      ['makerSalt', getU64Decoder()],
       ['numLegs', getU8Decoder()],
       ['snapshots', getArrayDecoder(getCashoutSnapshotDecoder(), { size: 'remainder' })],
    ]);
@@ -1601,6 +1630,7 @@ export const getFillRfqParlayCashoutIxDataEncoder = (): Encoder<FillRfqParlayCas
       ['minPayout', getU64Encoder()],
       ['maxPayment', getU64Encoder()],
       ['offerExpiry', getU32Encoder()],
+      ['makerSalt', getU64Encoder()],
       ['numLegs', getU8Encoder()],
       ['snapshots', getArrayEncoder(getCashoutSnapshotEncoder(), { size: 'remainder' })],
       ['signature', fixEncoderSize(getBytesEncoder(), RFQ_SIGNATURE_LEN)],
@@ -1640,6 +1670,7 @@ export const getCashoutEscrowEncoder = (): Encoder<CashoutEscrowAccountData> =>
       ['owner', getAddressEncoder()],
       ['feepayer', getAddressEncoder()],
       ['origBetId', getU64Encoder()],
+      ['mint', getAddressEncoder()],
       ['cashoutId', getU64Encoder()],
       ['timestamp', getU32Encoder()],
       ['amount', getU64Encoder()],
@@ -1656,6 +1687,7 @@ export const getCashoutEscrowDecoder = (): Decoder<CashoutEscrowAccountData> =>
       ['owner', getAddressDecoder()],
       ['feepayer', getAddressDecoder()],
       ['origBetId', getU64Decoder()],
+      ['mint', getAddressDecoder()],
       ['cashoutId', getU64Decoder()],
       ['timestamp', getU32Decoder()],
       ['amount', getU64Decoder()],
@@ -1673,6 +1705,34 @@ export const decodeCashoutEscrowAccountData = (data: ReadonlyUint8Array): Cashou
    if (decoded.discriminator !== CASHOUT_ESCROW_DISCRIMINATOR) {
       throw new RangeError(
          `cashout escrow discriminator ${decoded.discriminator}; expected ${CASHOUT_ESCROW_DISCRIMINATOR}`,
+      );
+   }
+   return decoded;
+};
+
+export const getRfqRegisterLineDecoder = (): Decoder<{ expiry: number; makerSalt: bigint }> =>
+   getStructDecoder([
+      ['expiry', getU32Decoder()],
+      ['makerSalt', getU64Decoder()],
+   ]);
+
+export const getMmInfoDecoder = (): Decoder<MmInfoAccountData> =>
+   getStructDecoder([
+      ['discriminator', getU8Decoder()],
+      ['bump', getU8Decoder()],
+      ['blacklisted', getBoolU8Decoder()],
+      ['openVaults', getU8Decoder()],
+      ['lines', getArrayDecoder(getRfqRegisterLineDecoder(), { size: MM_INFO_RFQ_LINES })],
+   ]);
+
+export const decodeMmInfoAccountData = (data: ReadonlyUint8Array): MmInfoAccountData => {
+   if (data.length !== MM_INFO_LEN) {
+      throw new RangeError(`mm_info len ${data.length}; expected ${MM_INFO_LEN}`);
+   }
+   const decoded = getMmInfoDecoder().decode(new Uint8Array(data));
+   if (decoded.discriminator !== MM_INFO_DISCRIMINATOR) {
+      throw new RangeError(
+         `mm_info discriminator ${decoded.discriminator}; expected ${MM_INFO_DISCRIMINATOR}`,
       );
    }
    return decoded;
@@ -1997,6 +2057,7 @@ export const getFillRfqBetIxDataEncoder = (): Encoder<FillRfqBetIxData> =>
       ['eventGameState', getEventGameStateEncoder()],
       ['maxStake', getU64Encoder()],
       ['offerExpiry', getU32Encoder()],
+      ['makerSalt', getU64Encoder()],
       ['signature', fixEncoderSize(getBytesEncoder(), RFQ_SIGNATURE_LEN)],
    ]);
 
@@ -2020,6 +2081,7 @@ export const getFillRfqBetIxDataDecoder = (): Decoder<FillRfqBetIxData> =>
       ['eventGameState', getEventGameStateDecoder()],
       ['maxStake', getU64Decoder()],
       ['offerExpiry', getU32Decoder()],
+      ['makerSalt', getU64Decoder()],
       ['signature', fixDecoderSize(getBytesDecoder(), RFQ_SIGNATURE_LEN)],
    ]);
 
@@ -2030,6 +2092,7 @@ export const getFillRfqParlayIxDataEncoder = (): Encoder<FillRfqParlayIxData> =>
       ['oddsScaled', getU32BigintEncoder('oddsScaled')],
       ['maxStake', getU64Encoder()],
       ['offerExpiry', getU32Encoder()],
+      ['makerSalt', getU64Encoder()],
       ['numLegs', getU8Encoder()],
       ['legs', getArrayEncoder(getParlayLegQuotedEncoder(), { size: 'remainder' })],
       ['signature', fixEncoderSize(getBytesEncoder(), RFQ_SIGNATURE_LEN)],
@@ -2769,6 +2832,8 @@ export const decodeAccountData = (data: ReadonlyUint8Array): DecodedAccountData 
          return { kind: 'freebetAccount', data: decodeFreebetAccountData(data) };
       case 12:
          return { kind: 'boostAccount', data: decodeBoostAccountData(data) };
+      case MM_INFO_DISCRIMINATOR:
+         return { kind: 'mmInfoAccount', data: decodeMmInfoAccountData(data) };
       default:
          throw new Error(`Unknown account discriminator: ${disc}`);
    }

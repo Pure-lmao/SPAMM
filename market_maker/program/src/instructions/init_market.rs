@@ -30,7 +30,7 @@ use crate::{
 };
 use spamm_aggregator::{
    helpers::{get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
-   state::{MarketId, MM_MARKET_DATA_PDA_DISCRIMINATOR, market_id_pda_seed_parts},
+   state::{MM_MARKET_DATA_PDA_DISCRIMINATOR, market_id_pda_seed_parts},
    writers::write_arbitrary_bytes_unchecked,
 };
 
@@ -79,11 +79,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    log!("init_market: oracle space: {}", oracle_space);
    {
       let b = [bump];
-      let mut market_wire = [0u8; MarketId::WIRE_SIZE];
-      let zc = market_id.to_zc();
-      unsafe {
-         core::ptr::write(market_wire.as_mut_ptr().cast(), zc);
-      }
+      let market_wire = market_id.as_bytes();
       let (body, operator, mint) = market_id_pda_seed_parts(&market_wire);
       let signer = [
          Seed::from(MM_MARKET_DATA_PDA_SEED),

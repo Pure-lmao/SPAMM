@@ -1,7 +1,7 @@
 //! Promo MM does not offer parlays — always return `(0, 0)`.
 
 use pinocchio::{AccountView, Address, ProgramResult};
-use zeropod::ZeroPodFixed;
+use zeropod::ZeroPod;
 
 use crate::state::GetQuoteReturnWire;
 
@@ -17,11 +17,11 @@ fn zero_quote_return() -> ProgramResult {
       max_amount: 0,
       odds_scaled: 0,
    };
-   let zc = ret.to_zc();
-   let mut out = [0u8; <GetQuoteReturnWire as ZeroPodFixed>::SIZE];
-   unsafe {
-      core::ptr::write(out.as_mut_ptr().cast(), zc);
-   }
+   let mut out = [0u8; match GetQuoteReturnWire::SIZE {
+      Some(n) => n,
+      None => panic!("GetQuoteReturnWire must be fixed-size"),
+   }];
+   let _ = zeropod::write(&ret, &mut out);
    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
    unsafe {
       pinocchio::syscalls::sol_set_return_data(out.as_ptr(), out.len() as u64);

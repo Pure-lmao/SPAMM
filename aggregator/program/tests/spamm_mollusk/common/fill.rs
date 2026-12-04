@@ -19,7 +19,7 @@ use super::mm_keys::MmKeys;
 /// Fixed accounts before the first MM group on `fill_bet` / `fill_parlay` (through `clock_sysvar`).
 pub const FILL_MM_GROUP_OFFSET: usize = 13;
 /// `fill_bet` accounts per MM after the fixed prefix.
-pub const FILL_BET_MM_ACCOUNTS: usize = 9;
+pub const FILL_BET_MM_ACCOUNTS: usize = 10;
 
 /// Netting PDA slot on `fill_bet` when no netting account exists: system program (matches on-chain convention).
 pub fn fill_bet_netting_placeholder() -> Pubkey {
@@ -65,6 +65,7 @@ pub fn fill_bet_metas_one_mm(
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
       AccountMeta::new(mm_netting, false),
+      AccountMeta::new_readonly(mm_info_pda(), false),
    ]
 }
 
@@ -167,6 +168,7 @@ pub fn fill_parlay_metas(bet_pda: Pubkey, bet_ata: Pubkey, markets: &[MarketId])
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
+      AccountMeta::new_readonly(mm_info_pda(), false),
    ];
    for mid in markets {
       m.push(AccountMeta::new_readonly(market_data_pda(mid), false));
@@ -232,6 +234,7 @@ pub fn fill_rfq_bet_metas(
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
       AccountMeta::new(mm_netting, false),
+      AccountMeta::new(mm_info_pda(), false),
    ]
 }
 
@@ -295,6 +298,7 @@ pub fn fill_rfq_parlay_metas(bet_pda: Pubkey, bet_ata: Pubkey) -> Vec<AccountMet
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
+      AccountMeta::new(mm_info_pda(), false),
    ]
 }
 

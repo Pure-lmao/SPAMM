@@ -6,8 +6,9 @@ use crate::{
    ID,
    state::{
       BET_ACCOUNT_SEED, CASHOUT_ACCOUNT_SEED, CASHOUT_ESCROW_SEED, CASHOUT_PARLAY_ACCOUNT_SEED,
-      BOOST_ACCOUNT_SEED, EVENT_STATE_SEED, EventId, FREEBET_ACCOUNT_SEED, PROMO_ISSUER_SEED, MARKET_ID_LEN,
-      MM_ACCOUNT_CONFIG_SEED, NETTING_PDA_SEED, PARLAY_BET_ACCOUNT_SEED, market_id_pda_seed_parts,
+      BOOST_ACCOUNT_SEED, EVENT_STATE_SEED, EventId, FREEBET_ACCOUNT_SEED, LEGACY_RFQ_REGISTER_SEED,
+      PROMO_ISSUER_SEED, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_SEED, MM_INFO_SEED, NETTING_PDA_SEED,
+      PARLAY_BET_ACCOUNT_SEED, market_id_pda_seed_parts,
       other::{MM_ENCUMBRANCE_PDA_SEED, MM_MARKET_DATA_PDA_SEED},
    },
 };
@@ -89,20 +90,42 @@ pub fn find_cashout_parlay_pda(mm: &Address, cashout_id: u64) -> (Address, u8) {
 }
 
 #[inline(always)]
-pub fn derive_cashout_escrow_pda(owner: &Address, orig_bet_id: u64, bump: u8) -> Address {
+pub fn derive_cashout_escrow_pda(
+   owner: &Address,
+   orig_bet_id: u64,
+   is_parlay: bool,
+   bump: u8,
+) -> Address {
    let id = orig_bet_id.to_le_bytes();
+   let is_parlay_seed = [u8::from(is_parlay)];
    Address::derive_address(
-      &[CASHOUT_ESCROW_SEED, owner.as_ref(), id.as_slice()],
+      &[
+         CASHOUT_ESCROW_SEED,
+         owner.as_ref(),
+         id.as_slice(),
+         is_parlay_seed.as_slice(),
+      ],
       Some(bump),
       &ID,
    )
 }
 
 #[inline(always)]
-pub fn find_cashout_escrow_pda(owner: &Address, orig_bet_id: u64) -> (Address, u8) {
+pub fn find_cashout_escrow_pda(
+   owner: &Address,
+   orig_bet_id: u64,
+   is_parlay: bool,
+) -> (Address, u8) {
    let id = orig_bet_id.to_le_bytes();
+   let is_parlay_seed = [u8::from(is_parlay)];
    Address::find_program_address(
-      &[CASHOUT_ESCROW_SEED, owner.as_ref(), id.as_slice()], &ID,
+      &[
+         CASHOUT_ESCROW_SEED,
+         owner.as_ref(),
+         id.as_slice(),
+         is_parlay_seed.as_slice(),
+      ],
+      &ID,
    )
 }
 
@@ -196,6 +219,34 @@ pub fn find_netting_pda(
       ],
       &ID,
    )
+}
+
+#[inline(always)]
+pub fn derive_mm_info_pda(mm_program: &Address, bump: u8) -> Address {
+   Address::derive_address(
+      &[MM_INFO_SEED, mm_program.as_ref()],
+      Some(bump),
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn find_mm_info_pda(mm_program: &Address) -> (Address, u8) {
+   Address::find_program_address(&[MM_INFO_SEED, mm_program.as_ref()], &ID)
+}
+
+#[inline(always)]
+pub fn derive_legacy_rfq_register_pda(mm_program: &Address, bump: u8) -> Address {
+   Address::derive_address(
+      &[LEGACY_RFQ_REGISTER_SEED, mm_program.as_ref()],
+      Some(bump),
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn find_legacy_rfq_register_pda(mm_program: &Address) -> (Address, u8) {
+   Address::find_program_address(&[LEGACY_RFQ_REGISTER_SEED, mm_program.as_ref()], &ID)
 }
 
 #[inline(always)]

@@ -1,5 +1,7 @@
 use pinocchio::{Address, error::ProgramError};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
+
+use crate::constants::ADDRESS_LEN;
 
 use super::ids::EventId;
 
@@ -11,7 +13,16 @@ pub struct NettingScopeIxData {
    pub mint: Address,
 }
 
-pub const NETTING_SCOPE_IX_LEN: usize = <NettingScopeIxData as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(NettingScopeIxData;
+   event_id: EventId::WIRE_SIZE,
+   operator: ADDRESS_LEN,
+   mint: ADDRESS_LEN,
+);
+
+pub const NETTING_SCOPE_IX_LEN: usize = match NettingScopeIxData::SIZE {
+   Some(n) => n,
+   None => panic!("NettingScopeIxData must be fixed-size"),
+};
 
 impl NettingScopeIxData {
    #[inline(always)]
@@ -19,13 +30,9 @@ impl NettingScopeIxData {
       if data.len() != NETTING_SCOPE_IX_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         event_id: EventId::from_zc(&zc.event_id).ok_or(ProgramError::InvalidInstructionData)?,
-         operator: zc.operator,
-         mint: zc.mint,
-      })
+      // SAFETY: length checked for fixed wire size.
+      let netting_scope_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(netting_scope_view))
    }
 }
 
@@ -39,8 +46,19 @@ pub struct AddLineToLiabilityNettingIxData {
    pub mkt: u16,
 }
 
+crate::assert_wire_fields!(AddLineToLiabilityNettingIxData;
+   event_id: EventId::WIRE_SIZE,
+   operator: ADDRESS_LEN,
+   mint: ADDRESS_LEN,
+   period: 1,
+   mkt: 2,
+);
+
 pub const ADD_LINE_TO_LIABILITY_NETTING_IX_LEN: usize =
-   <AddLineToLiabilityNettingIxData as ZeroPodFixed>::SIZE;
+   match AddLineToLiabilityNettingIxData::SIZE {
+   Some(n) => n,
+   None => panic!("AddLineToLiabilityNettingIxData must be fixed-size"),
+};
 
 impl AddLineToLiabilityNettingIxData {
    #[inline(always)]
@@ -48,15 +66,9 @@ impl AddLineToLiabilityNettingIxData {
       if data.len() != ADD_LINE_TO_LIABILITY_NETTING_IX_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         event_id: EventId::from_zc(&zc.event_id).ok_or(ProgramError::InvalidInstructionData)?,
-         operator: zc.operator,
-         mint: zc.mint,
-         period: zc.period,
-         mkt: zc.mkt.get(),
-      })
+      // SAFETY: length checked for fixed wire size.
+      let add_line_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(add_line_view))
    }
 
    #[inline(always)]
@@ -64,16 +76,7 @@ impl AddLineToLiabilityNettingIxData {
       if out.len() != ADD_LINE_TO_LIABILITY_NETTING_IX_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = AddLineToLiabilityNettingIxDataZc {
-         event_id: self.event_id.to_zc(),
-         operator: self.operator,
-         mint: self.mint,
-         period: self.period,
-         mkt: self.mkt.into(),
-      };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 }
@@ -88,8 +91,19 @@ pub struct RemoveLineFromLiabilityNettingIxData {
    pub mkt: u16,
 }
 
+crate::assert_wire_fields!(RemoveLineFromLiabilityNettingIxData;
+   event_id: EventId::WIRE_SIZE,
+   operator: ADDRESS_LEN,
+   mint: ADDRESS_LEN,
+   period: 1,
+   mkt: 2,
+);
+
 pub const REMOVE_LINE_FROM_LIABILITY_NETTING_IX_LEN: usize =
-   <RemoveLineFromLiabilityNettingIxData as ZeroPodFixed>::SIZE;
+   match RemoveLineFromLiabilityNettingIxData::SIZE {
+   Some(n) => n,
+   None => panic!("RemoveLineFromLiabilityNettingIxData must be fixed-size"),
+};
 
 impl RemoveLineFromLiabilityNettingIxData {
    #[inline(always)]
@@ -97,15 +111,9 @@ impl RemoveLineFromLiabilityNettingIxData {
       if data.len() != REMOVE_LINE_FROM_LIABILITY_NETTING_IX_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         event_id: EventId::from_zc(&zc.event_id).ok_or(ProgramError::InvalidInstructionData)?,
-         operator: zc.operator,
-         mint: zc.mint,
-         period: zc.period,
-         mkt: zc.mkt.get(),
-      })
+      // SAFETY: length checked for fixed wire size.
+      let remove_line_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(remove_line_view))
    }
 
    #[inline(always)]
@@ -113,16 +121,7 @@ impl RemoveLineFromLiabilityNettingIxData {
       if out.len() != REMOVE_LINE_FROM_LIABILITY_NETTING_IX_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = RemoveLineFromLiabilityNettingIxDataZc {
-         event_id: self.event_id.to_zc(),
-         operator: self.operator,
-         mint: self.mint,
-         period: self.period,
-         mkt: self.mkt.into(),
-      };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 }

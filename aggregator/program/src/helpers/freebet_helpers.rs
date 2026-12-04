@@ -6,6 +6,7 @@ use pinocchio::{
 };
 use pinocchio_log::log;
 use pinocchio_token::instructions::Transfer;
+use zeropod::ZeroPod;
 
 use super::{
    derive_pdas::{derive_freebet_issuer_pda, derive_freebet_pda},
@@ -16,12 +17,10 @@ use crate::{
    constants::FREEBET_REINSTATE_SECS,
    errors::SpammError,
    helpers::close_pda_return_rent,
-   readers::{read_address_ref_unchecked, read_u8_unchecked, read_u32_le_unchecked},
+   readers::read_u8_unchecked,
    state::{
-      bump_open_count, freebet_account_len, FreebetAccountData, PromoState,
-      PROMO_ISSUER_AUTH_OFFSET, PROMO_ISSUER_BUMP_OFFSET,
-      PROMO_ISSUER_DISCRIMINATOR, PROMO_ISSUER_LEN, PROMO_ISSUER_OPEN_COUNT_OFFSET,
-      PROMO_ISSUER_SEED, account_bet::BetResult,
+      bump_open_count, freebet_account_len, FreebetAccountData, PromoIssuer, PromoState,
+      PROMO_ISSUER_DISCRIMINATOR, PROMO_ISSUER_LEN, PROMO_ISSUER_SEED, account_bet::BetResult,
    },
 };
 
@@ -33,7 +32,7 @@ pub fn verify_freebet_issuer_pda(
    issuer_pda: &AccountView,
    auth: &Address,
 ) -> Result<u8, ProgramError> {
-   if unlikely(!address_eq(issuer_pda.owner(), &ID)) {
+   if unlikely(!issuer_pda.owned_by(&ID)) {
       log!("freebet: issuer pda owner");
       return Err(ProgramError::InvalidAccountOwner);
    }
@@ -41,15 +40,15 @@ pub fn verify_freebet_issuer_pda(
       log!("freebet: issuer pda len");
       return Err(ProgramError::InvalidAccountData);
    }
-   let ptr = issuer_pda.data_ptr();
-   let disc = unsafe { read_u8_unchecked(ptr, 0) };
+   let data = unsafe { core::slice::from_raw_parts(issuer_pda.data_ptr(), issuer_pda.data_len()) };
+   let disc = unsafe { read_u8_unchecked(data.as_ptr(), 0) };
    if unlikely(disc != PROMO_ISSUER_DISCRIMINATOR) {
       log!("freebet: issuer disc");
       return Err(ProgramError::InvalidAccountData);
    }
-   let bump = unsafe { read_u8_unchecked(ptr, PROMO_ISSUER_BUMP_OFFSET) };
-   let stored_auth = unsafe { read_address_ref_unchecked(ptr, PROMO_ISSUER_AUTH_OFFSET) };
-   if unlikely(!address_eq(stored_auth, auth)) {
+   let bump = PromoIssuer::read_bump(data)?;
+   let stored_auth = PromoIssuer::read_auth(data)?;
+   if unlikely(!address_eq(&stored_auth, auth)) {
       log!("freebet: issuer auth");
       return Err(ProgramError::InvalidAccountData);
    }
@@ -61,10 +60,11 @@ pub fn verify_freebet_issuer_pda(
    Ok(bump)
 }
 
-/// Caller must have already passed `verify_freebet_issuer_pda` (checks `data_len`).
+/// Issuer `open_count` field.
 #[inline(always)]
 pub fn get_issuer_open_count(issuer_pda: &AccountView) -> u32 {
-   unsafe { read_u32_le_unchecked(issuer_pda.data_ptr(), PROMO_ISSUER_OPEN_COUNT_OFFSET) }
+   let data = unsafe { core::slice::from_raw_parts(issuer_pda.data_ptr(), issuer_pda.data_len()) };
+   PromoIssuer::read_open_count(data).unwrap_or(0)
 }
 
 #[inline(always)]
@@ -107,7 +107,7 @@ pub fn verify_freebet_pda(
    freebet_id: u32,
    bump: u8,
 ) -> ProgramResult {
-   if unlikely(!address_eq(freebet_pda.owner(), &ID)) {
+   if unlikely(!freebet_pda.owned_by(&ID)) {
       log!("freebet: pda owner");
       return Err(ProgramError::InvalidAccountOwner);
    }
@@ -127,6 +127,10 @@ pub fn decode_and_verify_freebet_for_ix(
    issuer_pda: &AccountView,
    ix_freebet_id: u32,
 ) -> Result<(FreebetAccountData, u8), ProgramError> {
+   if unlikely(!freebet_pda.owned_by(&ID)) {
+      log!("freebet: pda owner");
+      return Err(ProgramError::InvalidAccountOwner);
+   }
    let fb = {
       let data = freebet_pda.try_borrow()?;
       FreebetAccountData::decode(data.as_ref())?
@@ -205,8 +209,7 @@ pub fn require_freebet_operator_allowed(fb: &FreebetAccountData, operator: &Addr
 
 pub use crate::state::promo::{require_is_boost, require_is_freebet, require_not_promo};
 
-/// Settle-time freebet / issuer checks before token moves. Caller must already have decoded the
-/// bet ticket and passed `require_is_freebet(ticket_freebet_id)`. Cross-checks ticket id vs PDA.
+/// Settle-time freebet / issuer account checks before token moves.
 #[inline(never)]
 pub fn verify_freebet_settle_preamble(
    ticket_promo_account: &Address,
@@ -218,37 +221,41 @@ pub fn verify_freebet_settle_preamble(
    mint: &AccountView,
    token_program: &AccountView,
 ) -> ProgramResult {
-   let header = {
+   if unlikely(!freebet_pda.owned_by(&ID)) {
+      log!("freebet: pda owner");
+      return Err(ProgramError::InvalidAccountOwner);
+   }
+   {
       let data = freebet_pda.try_borrow()?;
-      FreebetAccountData::decode_header(data.as_ref())?
-   };
-   if unlikely(!address_eq(freebet_pda.address(), ticket_promo_account)) {
-      log!("freebet: settle ticket/pda mismatch");
-      return Err(SpammError::InvalidFreebet.into());
-   }
-   verify_freebet_issuer_pda(issuer_pda, issuer_auth.address())?;
-   if unlikely(!address_eq(&header.issuer_auth, issuer_auth.address())) {
-      log!("freebet: settle issuer_auth mismatch");
-      return Err(SpammError::InvalidFreebet.into());
-   }
-   if unlikely(!address_eq(&header.mint, mint.address())) {
-      log!("freebet: settle mint mismatch");
-      return Err(SpammError::InvalidFreebet.into());
-   }
-   verify_freebet_pda(
-      freebet_pda,
-      &header.issuer_auth,
-      &header.mint,
-      header.freebet_id,
-      header.bump,
-   )?;
-   if unlikely(header.state != PromoState::Used) {
-      log!("freebet: settle expects Used");
-      return Err(SpammError::InvalidFreebet.into());
-   }
-   if unlikely(!address_eq(&header.user, user.address())) {
-      log!("freebet: settle user mismatch");
-      return Err(SpammError::InvalidFreebet.into());
+      let header = FreebetAccountData::header_view(data.as_ref())?;
+      if unlikely(!address_eq(freebet_pda.address(), ticket_promo_account)) {
+         log!("freebet: settle ticket/pda mismatch");
+         return Err(SpammError::InvalidFreebet.into());
+      }
+      if unlikely(!address_eq(header.issuer_auth(), issuer_auth.address())) {
+         log!("freebet: settle issuer_auth mismatch");
+         return Err(SpammError::InvalidFreebet.into());
+      }
+      if unlikely(!address_eq(header.mint(), mint.address())) {
+         log!("freebet: settle mint mismatch");
+         return Err(SpammError::InvalidFreebet.into());
+      }
+      verify_freebet_pda(
+         freebet_pda,
+         header.issuer_auth(),
+         header.mint(),
+         header.freebet_id(),
+         header.bump(),
+      )?;
+      verify_freebet_issuer_pda(issuer_pda, header.issuer_auth())?;
+      if unlikely(PromoState::own(header.state()) != PromoState::Used) {
+         log!("freebet: settle expects Used");
+         return Err(SpammError::InvalidFreebet.into());
+      }
+      if unlikely(!address_eq(header.user(), user.address())) {
+         log!("freebet: settle user mismatch");
+         return Err(SpammError::InvalidFreebet.into());
+      }
    }
    verify_token_account(true, issuer_ata, issuer_pda, mint, token_program, true)?;
    Ok(())
@@ -257,12 +264,13 @@ pub fn verify_freebet_settle_preamble(
 #[inline(always)]
 pub fn mark_freebet_used(freebet_pda: &mut AccountView) -> ProgramResult {
    let mut data = freebet_pda.try_borrow_mut()?;
-   let header = FreebetAccountData::decode_header(data.as_ref())?;
-   if unlikely(header.state != PromoState::Available) {
+   let header = FreebetAccountData::header_view_mut(data.as_mut())?;
+   if unlikely(PromoState::own(header.state()) != PromoState::Available) {
       log!("freebet: mark used expects Available");
       return Err(SpammError::FreebetNotAvailable.into());
    }
-   FreebetAccountData::patch_state(&mut data, PromoState::Used)
+   header.set_state(&PromoState::Used)?;
+   Ok(())
 }
 
 #[inline(always)]
@@ -274,11 +282,13 @@ pub fn reinstate_freebet(
    let expiry = now
       .checked_add(FREEBET_REINSTATE_SECS).ok_or(ProgramError::ArithmeticOverflow)?;
    let mut data = freebet_pda.try_borrow_mut()?;
+   let header = FreebetAccountData::header_view_mut(data.as_mut())?;
    if let Some(amount) = new_amount {
-      FreebetAccountData::patch_amount(&mut data, amount)?;
+      header.set_amount(amount)?;
    }
-   FreebetAccountData::patch_expiry(&mut data, expiry)?;
-   FreebetAccountData::patch_state(&mut data, PromoState::Available)
+   header.set_expiry(expiry)?;
+   header.set_state(&PromoState::Available)?;
+   Ok(())
 }
 
 /// Close the freebet PDA (rent → `rent_dest`) and decrement issuer `open_count`.
@@ -296,10 +306,15 @@ pub fn consume_freebet(
 }
 
 /// After settle tokens: reinstate, consume, or half-reinstate from the ticket grade.
+///
+/// Half grades only reinstate when `orig_amount / 2 >= min_stake` (same floor as
+/// `issue_freebet` / fill). Smaller remainders are consumed so the user is not left
+/// with an unfillable voucher.
 #[inline(never)]
 pub fn apply_freebet_settle_state(
    result: BetResult,
    orig_amount: u64,
+   min_stake: u64,
    now: u32,
    freebet_pda: &mut AccountView,
    issuer_pda: &mut AccountView,
@@ -311,7 +326,7 @@ pub fn apply_freebet_settle_state(
       }
       BetResult::HalfWon | BetResult::HalfLost => {
          let half = orig_amount / 2;
-         if half == 0 {
+         if half < min_stake {
             consume_freebet(freebet_pda, issuer_pda, rent_dest)
          } else {
             reinstate_freebet(freebet_pda, Some(half), now)

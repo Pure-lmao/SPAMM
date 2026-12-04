@@ -1,5 +1,5 @@
 use pinocchio::error::ProgramError;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use super::{
    ix_common::{
@@ -8,6 +8,7 @@ use super::{
    },
    ids::MarketId,
    other::EventGameState,
+   MARKET_ID_LEN,
 };
 
 /// Fill-bet instruction payload (bytes after the router discriminator).
@@ -23,25 +24,26 @@ pub struct FillBetIxData {
    pub event_game_state: EventGameState,
 }
 
-pub const FILL_BET_IX_DATA_LEN: usize = <FillBetIxData as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(FillBetIxData;
+   bet_id: 8,
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   amount: 8,
+   min_odds_scaled: 4,
+   event_state_sequence: 2,
+   event_game_state: 8,
+);
+
+pub const FILL_BET_IX_DATA_LEN: usize = match FillBetIxData::SIZE {
+   Some(n) => n,
+   None => panic!("FillBetIxData must be fixed-size"),
+};
 
 impl FillBetIxData {
    #[inline(always)]
    pub fn decode(data: &[u8]) -> Result<Self, ProgramError> {
-      if data.len() != FILL_BET_IX_DATA_LEN {
-         return Err(ProgramError::InvalidInstructionData);
-      }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let parsed = Self {
-         bet_id: zc.bet_id.get(),
-         amount: zc.amount.get(),
-         min_odds_scaled: zc.min_odds_scaled.get(),
-         event_state_sequence: zc.event_state_sequence.get(),
-         side: zc.side,
-         market_id: MarketId::from_zc(&zc.market_id).ok_or(ProgramError::InvalidInstructionData)?,
-         event_game_state: EventGameState::from_zc(&zc.event_game_state),
-      };
+      let fill_bet_view = Self::view(data).map_err(|_| ProgramError::InvalidInstructionData)?;
+      let parsed = Self::own(fill_bet_view);
       const LABEL: &str = "fill_bet";
       validate_amount_over_min(parsed.amount, 1, LABEL)?;
       validate_odds_above_scale(parsed.min_odds_scaled, LABEL)?;
@@ -59,18 +61,7 @@ impl FillBetIxData {
       if out.len() != FILL_BET_IX_DATA_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = FillBetIxDataZc {
-         bet_id: self.bet_id.into(),
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         amount: self.amount.into(),
-         min_odds_scaled: self.min_odds_scaled.into(),
-         event_state_sequence: self.event_state_sequence.into(),
-         event_game_state: self.event_game_state.to_zc(),
-      };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 }

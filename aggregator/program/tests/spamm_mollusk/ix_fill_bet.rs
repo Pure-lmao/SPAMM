@@ -927,5 +927,5 @@ fn fill_bet_quote_rejects_unsigned_config_pda() {
       fill_bet_quote_stub_metas(AccountMeta::new_readonly(config_pda(), false)),
    );
    let r = env.run_ix(ix);
-   assert_program_err(&r, ProgramError::InvalidAccountOwner);
+   assert_program_err(&r, ProgramError::MissingRequiredSignature);
 }

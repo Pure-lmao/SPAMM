@@ -15,11 +15,11 @@ bpf-entrypoint = []
 log = []
 
 [dependencies]
-pinocchio = { version = "0.11.1", default-features = false, features = ["cpi", "copy", "account-resize"] }
+pinocchio = { version = "0.12", default-features = false, features = ["cpi", "copy", "account-resize"] }
 pinocchio-log = { version = "0.5.1", default-features = false, features = ["macro"] }
-pinocchio-system = "0.6.0"
-solana-address = { version = "2.4.0", features = ["curve25519"] }
-zeropod = { version = "0.3.2", features = ["solana-address"] }
+pinocchio-system = "0.7"
+solana-address = { version = "2.8", features = ["curve25519"] }
+zeropod = { version = "0.4.0", default-features = false, features = ["solana-address", "solana-program-error"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [

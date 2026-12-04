@@ -1,5 +1,5 @@
 use anchor_lang::prelude::*;
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 
 use crate::GetCashoutQuoteParlay;
 use crate::addr::to_pinocchio;
@@ -22,11 +22,11 @@ pub fn handler(ctx: Context<GetCashoutQuoteParlay>, rest: WireRest) -> Result<u6
    if full.len() < GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN {
       return Ok(0);
    }
-   let Ok(header) = <GetCashoutQuoteParlayIxHeader as ZeroPodFixed>::from_bytes(
-      &full[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN],
-   ) else {
-      return Ok(0);
+   // SAFETY: header length checked above.
+   let get_cashout_quote_parlay_view = unsafe {
+      GetCashoutQuoteParlayIxHeader::view_unchecked(&full[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN])
    };
+   let header = GetCashoutQuoteParlayIxHeader::own(get_cashout_quote_parlay_view);
    if header.instruction_discriminator != GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR {
       return Ok(0);
    }
@@ -47,12 +47,10 @@ pub fn handler(ctx: Context<GetCashoutQuoteParlay>, rest: WireRest) -> Result<u6
    let mut legs = [ParlayLegQuoted::placeholder(); MAX_PARLAY_LEGS];
    for i in 0..n {
       let off = GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN + i * PARLAY_LEG_SEL_LEN;
-      let Ok(zc) = <ParlayLegSel as ZeroPodFixed>::from_bytes(&full[off..off + PARLAY_LEG_SEL_LEN]) else {
-         return Ok(0);
-      };
-      let Some(leg) = ParlayLegSel::from_zc(zc) else {
-         return Ok(0);
-      };
+      let slot = &full[off..off + PARLAY_LEG_SEL_LEN];
+      // SAFETY: slot length matches fixed wire size.
+      let parlay_leg_view = unsafe { ParlayLegSel::view_unchecked(slot) };
+      let leg = ParlayLegSel::own(parlay_leg_view);
       if !market_ok(&leg_accounts[i * 2], program_id, &leg.market_id)
          || !event_ok(
             &leg_accounts[i * 2 + 1],

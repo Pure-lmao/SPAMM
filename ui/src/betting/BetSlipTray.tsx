@@ -3,8 +3,6 @@ import { createPortal } from "react-dom";
 import {
    createSolanaRpc,
    createSolanaRpcSubscriptions,
-   getSignatureFromTransaction,
-   sendAndConfirmTransactionFactory,
    address,
    type Address,
    type Rpc,
@@ -15,6 +13,7 @@ import { useAppTransactionSigner } from "../wallet/useAppTransactionSigner";
 import { useAppWallet } from "../wallet/useAppWallet";
 import { signErrorMessageForUi } from "../wallet/walletStandardV1Signer";
 import { requestWalletBalanceRefresh } from "../wallet/walletBalanceRefresh";
+import { requestBetRefresh } from "./betRefresh";
 import {
    getBetData,
    getParlayData,
@@ -69,7 +68,7 @@ import { subscribeFreebetRefresh } from "./freebetRefresh";
 import { requestRfqQuotes, rfqRequestBody, rfqFillFromResponse, rfqQuoteRejectReason, sortRfqQuotes } from "./rfqPlace";
 import { SIM_FEE_PAYER_ADDRESS } from "./chainIds";
 import { pickBetSide } from "./outcomeSide";
-import { httpToWsRpcUrl, resolveAppHttpRpcUrl } from "./txPipeline";
+import { broadcastUserTransaction, httpToWsRpcUrl, resolveAppHttpRpcUrl } from "./txPipeline";
 import { formatUsdcBaseUnitsForUi, parseUsdcAmountUiToBaseUnits } from "./usdc";
 import { AppBrand } from "../layout/AppBrand";
 import {
@@ -766,13 +765,9 @@ export function BetSlipTray(): ReactElement | null {
             }
 
             setSendPhase("confirming");
-            const sendAndConfirm = sendAndConfirmTransactionFactory({
-               rpc,
-               rpcSubscriptions,
-            } as never);
-            await sendAndConfirm(signed as never, { commitment: "confirmed" });
+            const signature = await broadcastUserTransaction(rpc, rpcSubscriptions, signed);
             requestWalletBalanceRefresh();
-            const signature = getSignatureFromTransaction(signed);
+            requestBetRefresh();
 
             let stakeLabel = formatUsdcBaseUnitsForUi(amt);
             let filledOddsScaled: bigint | null = null;
@@ -1170,6 +1165,7 @@ export function BetSlipTray(): ReactElement | null {
                )}
 
                <div className="bet-slip-tray__footer-row">
+               {placedBetSummary == null && (
                <div className="bet-modal-quote">
                   <div className="bet-modal-quote-head">{t("slip.marketOffers")}</div>
                   {rfqOnly && (
@@ -1193,19 +1189,25 @@ export function BetSlipTray(): ReactElement | null {
                            return (
                               <li
                                  key={`${row.mmProgramAddress}-${i}`}
-                                 className={`bet-modal-mono${isBest ? " bet-slip-tray__mm-row--best" : ""}`}
+                                 className={`bet-modal-mono bet-slip-tray__mm-row${isBest ? " bet-slip-tray__mm-row--best" : ""}`}
                               >
-                                 {i + 1}. {String(row.mmProgramAddress).slice(0, 8)}…{" "}
-                                 {formatUsdcBaseUnitsForUi(row.maxAmount)} USDC @{" "}
-                                 <button
-                                    type="button"
-                                    className="bet-slip-tray__quote-odds odds-value"
-                                    title={t("slip.useQuoteOdds")}
-                                    onClick={() => pinOddsScaled(row.oddsScaled)}
-                                 >
-                                    {formatSlipOdds(dec, oddsFormat)}
-                                 </button>
-                                 {isBest ? ` ${t("slip.best")}` : ""}
+                                 <span className="bet-slip-tray__mm-row-meta">
+                                    {i + 1}. {String(row.mmProgramAddress).slice(0, 8)}…{" "}
+                                    {formatUsdcBaseUnitsForUi(row.maxAmount)} USDC @
+                                 </span>
+                                 <span className="bet-slip-tray__mm-row-price">
+                                    <button
+                                       type="button"
+                                       className="bet-slip-tray__quote-odds odds-value"
+                                       title={t("slip.useQuoteOdds")}
+                                       onClick={() => pinOddsScaled(row.oddsScaled)}
+                                    >
+                                       {formatSlipOdds(dec, oddsFormat)}
+                                    </button>
+                                    {isBest ? (
+                                       <span className="bet-slip-tray__mm-row-best">{t("slip.best")}</span>
+                                    ) : null}
+                                 </span>
                               </li>
                            );
                         })}
@@ -1219,6 +1221,7 @@ export function BetSlipTray(): ReactElement | null {
                      </p>
                   )}
                </div>
+               )}
 
                <div className="bet-slip-tray__actions">
                   <div className="bet-slip-tray__return">
@@ -1411,19 +1414,25 @@ export function BetSlipTray(): ReactElement | null {
                                    return (
                                       <li
                                          key={`${row.mmProgramAddress}-${i}`}
-                                         className={`bet-modal-mono${isBest ? " bet-slip-tray__mm-row--best" : ""}`}
+                                         className={`bet-modal-mono bet-slip-tray__mm-row${isBest ? " bet-slip-tray__mm-row--best" : ""}`}
                                       >
-                                         {i + 1}. {String(row.mmProgramAddress).slice(0, 8)}…{" "}
-                                         {formatUsdcBaseUnitsForUi(row.maxAmount)} USDC @{" "}
-                                         <button
-                                            type="button"
-                                            className="bet-slip-tray__quote-odds odds-value"
-                                            title={t("slip.useQuoteOdds")}
-                                            onClick={() => pinOddsScaled(row.oddsScaled)}
-                                         >
-                                            {formatSlipOdds(dec, oddsFormat)}
-                                         </button>
-                                         {isBest ? ` ${t("slip.best")}` : ""}
+                                         <span className="bet-slip-tray__mm-row-meta">
+                                            {i + 1}. {String(row.mmProgramAddress).slice(0, 8)}…{" "}
+                                            {formatUsdcBaseUnitsForUi(row.maxAmount)} USDC @
+                                         </span>
+                                         <span className="bet-slip-tray__mm-row-price">
+                                            <button
+                                               type="button"
+                                               className="bet-slip-tray__quote-odds odds-value"
+                                               title={t("slip.useQuoteOdds")}
+                                               onClick={() => pinOddsScaled(row.oddsScaled)}
+                                            >
+                                               {formatSlipOdds(dec, oddsFormat)}
+                                            </button>
+                                            {isBest ? (
+                                               <span className="bet-slip-tray__mm-row-best">{t("slip.best")}</span>
+                                            ) : null}
+                                         </span>
                                       </li>
                                    );
                                 })}

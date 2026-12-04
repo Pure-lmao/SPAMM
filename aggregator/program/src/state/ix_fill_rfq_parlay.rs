@@ -1,8 +1,7 @@
-use core::mem::offset_of;
 
 use pinocchio::{error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 #[cfg(not(target_os = "solana"))]
 extern crate alloc;
@@ -34,10 +33,24 @@ pub struct FillRfqParlayIxHeader {
    pub odds_scaled: u32,
    pub max_stake: u64,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
    pub num_legs: u8,
 }
 
-pub const FILL_RFQ_PARLAY_IX_HEADER_LEN: usize = <FillRfqParlayIxHeader as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(FillRfqParlayIxHeader;
+   bet_id: 8,
+   amount: 8,
+   odds_scaled: 4,
+   max_stake: 8,
+   offer_expiry: 4,
+   maker_salt: 8,
+   num_legs: 1,
+);
+
+pub const FILL_RFQ_PARLAY_IX_HEADER_LEN: usize = match FillRfqParlayIxHeader::SIZE {
+   Some(n) => n,
+   None => panic!("FillRfqParlayIxHeader must be fixed-size"),
+};
 
 /// Header fields plus the packed live-leg bytes already in the instruction.
 #[derive(Copy, Clone)]
@@ -47,6 +60,7 @@ pub struct FillRfqParlayView<'a> {
    pub max_stake: u64,
    pub odds_scaled: u32,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
    pub num_legs: u8,
    pub leg_bytes: &'a [u8],
 }
@@ -63,9 +77,11 @@ impl<'a> FillRfqParlayView<'a> {
       if data.len() < FILL_RFQ_PARLAY_IX_HEADER_LEN + IX_ED25519_SIGNATURE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <FillRfqParlayIxHeader as ZeroPodFixed>::from_bytes(&data[..FILL_RFQ_PARLAY_IX_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let num = zc.num_legs as usize;
+      // SAFETY: header length checked.
+      let fill_rfq_parlay_view =
+         unsafe { FillRfqParlayIxHeader::view_unchecked(&data[..FILL_RFQ_PARLAY_IX_HEADER_LEN]) };
+      let header = FillRfqParlayIxHeader::own(fill_rfq_parlay_view);
+      let num = header.num_legs as usize;
       const LABEL: &str = "fill_rfq_parlay";
       if unlikely(num < 2 || num > MAX_RFQ_PARLAY_LEGS) {
          log!("{}: num_legs must be in 2..={}", LABEL, MAX_RFQ_PARLAY_LEGS);
@@ -80,12 +96,13 @@ impl<'a> FillRfqParlayView<'a> {
          return Err(ProgramError::InvalidInstructionData);
       }
       let parsed = Self {
-         bet_id: zc.bet_id.get(),
-         amount: zc.amount.get(),
-         max_stake: zc.max_stake.get(),
-         odds_scaled: zc.odds_scaled.get(),
-         offer_expiry: zc.offer_expiry.get(),
-         num_legs: zc.num_legs,
+         bet_id: header.bet_id,
+         amount: header.amount,
+         max_stake: header.max_stake,
+         odds_scaled: header.odds_scaled,
+         offer_expiry: header.offer_expiry,
+         maker_salt: header.maker_salt,
+         num_legs: header.num_legs,
          leg_bytes: &data[FILL_RFQ_PARLAY_IX_HEADER_LEN..body_len],
       };
       validate_amount_over_min(parsed.amount, 1, LABEL)?;
@@ -109,6 +126,7 @@ pub struct FillRfqParlayIxData {
    pub max_stake: u64,
    pub odds_scaled: u32,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
    pub num_legs: u8,
    /// Capacity buffer; only `0..num_legs` are written on the wire.
    #[cfg(not(target_os = "solana"))]
@@ -116,8 +134,6 @@ pub struct FillRfqParlayIxData {
 }
 
 impl FillRfqParlayIxData {
-   pub const NUM_LEGS_OFFSET: usize = offset_of!(FillRfqParlayIxHeaderZc, num_legs);
-
    pub fn body_len(num_legs: usize) -> usize {
       FILL_RFQ_PARLAY_IX_HEADER_LEN + num_legs * PARLAY_LEG_QUOTED_LEN
    }
@@ -145,17 +161,16 @@ impl FillRfqParlayIxData {
       if out.len() != expected {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = FillRfqParlayIxHeaderZc {
-         bet_id: self.bet_id.into(),
-         amount: self.amount.into(),
-         odds_scaled: self.odds_scaled.into(),
-         max_stake: self.max_stake.into(),
-         offer_expiry: self.offer_expiry.into(),
+      let header = FillRfqParlayIxHeader {
+         bet_id: self.bet_id,
+         amount: self.amount,
+         odds_scaled: self.odds_scaled,
+         max_stake: self.max_stake,
+         offer_expiry: self.offer_expiry,
+         maker_salt: self.maker_salt,
          num_legs: self.num_legs,
       };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(&header, &mut out[..FILL_RFQ_PARLAY_IX_HEADER_LEN])?;
       write_parlay_leg_quoted(&mut out[FILL_RFQ_PARLAY_IX_HEADER_LEN..Self::body_len(n)], self.live_legs())?;
       out[Self::body_len(n)..].copy_from_slice(signature);
       Ok(())

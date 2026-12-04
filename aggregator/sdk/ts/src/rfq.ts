@@ -75,6 +75,20 @@ export async function verifyEd25519SignatureForAddress(
    return verifySignature(publicKey, signatureBytes(signature), message);
 }
 
+/**
+ * Fresh 64-bit salt for an RFQ offer (`maker_salt` on the signed message / fill ix).
+ * Must be unique among live entries in the MM RFQ register until `offer_expiry`.
+ */
+export function newRfqMakerSalt(): bigint {
+   const bytes = new Uint8Array(8);
+   crypto.getRandomValues(bytes);
+   let n = 0n;
+   for (let i = 0; i < 8; i++) {
+      n |= BigInt(bytes[i]!) << BigInt(i * 8);
+   }
+   return n;
+}
+
 /** Sign raw RFQ message bytes with the MM `rfq_signer` keypair. */
 export async function signRfqMessageBytes(
    rfqSigner: MessagePartialSigner,
@@ -214,6 +228,7 @@ export function signedRfqCashoutToFillIxData(
       minPayout,
       maxPayment: quote.offer.maxPayment,
       offerExpiry: quote.offer.offerExpiry,
+      makerSalt: quote.offer.makerSalt,
       eventStateSequence: quote.offer.eventStateSequence,
       eventGameState: quote.offer.eventGameState,
       signature: quote.signature,
@@ -232,8 +247,12 @@ export function signedRfqCashoutParlayToFillIxData(
       minPayout,
       maxPayment: quote.offer.maxPayment,
       offerExpiry: quote.offer.offerExpiry,
+      makerSalt: quote.offer.makerSalt,
       numLegs: quote.offer.numLegs,
-      snapshots: quote.offer.snapshots,
+      snapshots: quote.offer.legs.map((leg) => ({
+         eventStateSequence: leg.eventStateSequence,
+         eventGameState: leg.eventGameState,
+      })),
       signature: quote.signature,
    };
 }
@@ -277,6 +296,7 @@ export function signedRfqBetToFillIxData(
       maxStake: quote.offer.maxStake,
       oddsScaled: quote.offer.oddsScaled,
       offerExpiry: quote.offer.offerExpiry,
+      makerSalt: quote.offer.makerSalt,
       signature: quote.signature,
    };
 }
@@ -292,6 +312,7 @@ export function signedRfqParlayToFillIxData(
       maxStake: quote.offer.maxStake,
       oddsScaled: quote.offer.oddsScaled,
       offerExpiry: quote.offer.offerExpiry,
+      makerSalt: quote.offer.makerSalt,
       numLegs: quote.offer.numLegs,
       legs: quote.offer.legs,
       signature: quote.signature,
@@ -365,6 +386,7 @@ export function rfqRequestAndQuoteToFillIxData(
          maxStake,
          oddsScaled,
          offerExpiry: quote.offerExpiry,
+         makerSalt: BigInt(quote.makerSalt),
          signature,
       };
       validateFillRfqBetIxData(data, 'fillRfqBet', nowUnixSecs);
@@ -391,6 +413,7 @@ export function rfqRequestAndQuoteToFillIxData(
       maxStake,
       oddsScaled,
       offerExpiry: quote.offerExpiry,
+      makerSalt: BigInt(quote.makerSalt),
       signature,
    };
    validateFillRfqParlayIxData(data, 'fillRfqParlay', nowUnixSecs);

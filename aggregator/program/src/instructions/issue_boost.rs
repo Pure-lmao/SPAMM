@@ -19,13 +19,12 @@ use pinocchio::{
    error::ProgramError, hint::unlikely,
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
-
 use crate::{
    ID, helpers::{
       min_amount_for_decimals,
-      clock_unix_timestamp_u32, ensure_pda_unused, find_boost_pda, get_rent, verify_clock_sysvar,
-      verify_freebet_issuer_pda, verify_mint, verify_rent_sysvar, verify_signer, verify_system_program,
+      clock_unix_timestamp_u32, create_pda_account, ensure_pda_unused, find_boost_pda, get_rent,
+      verify_clock_sysvar, verify_freebet_issuer_pda, verify_mint, verify_rent_sysvar, verify_signer,
+      verify_system_program,
    }, state::{
       validate_amount_over_min, BOOST_ACCOUNT_DISCRIMINATOR, BOOST_ACCOUNT_SEED, BoostAccountData,
       BoostAccountHeader, PromoState, IssueBoostIxData, boost_account_len, bump_open_count,
@@ -83,14 +82,14 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       Seed::from(&bump_bytes),
    ];
    let space = boost_account_len(parsed.num_mms as usize, parsed.num_operators as usize) as u64;
-   CreateAccount {
-      from: auth,
-      to: boost_pda,
-      lamports: get_rent(rent_sysvar, space)?,
+   create_pda_account(
+      auth,
+      boost_pda,
+      get_rent(rent_sysvar, space)?,
       space,
-      owner: &ID,
-   }
-   .invoke_signed(&[Signer::from(&signer_seeds)])?;
+      &ID,
+      &[Signer::from(&signer_seeds)],
+   )?;
 
    let header = BoostAccountHeader {
       discriminator: BOOST_ACCOUNT_DISCRIMINATOR,

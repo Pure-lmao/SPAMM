@@ -3,7 +3,6 @@ import {
    address,
    createSolanaRpc,
    createSolanaRpcSubscriptions,
-   sendAndConfirmTransactionFactory,
    type Rpc,
    type SolanaRpcApi,
 } from "@solana/kit";
@@ -13,7 +12,7 @@ import { useAppWallet } from "./useAppWallet";
 import { signErrorMessageForUi } from "./walletStandardV1Signer";
 import { getWalletUsdcTokenBalance } from "spamm-aggregator-sdk";
 import { formatUsdcBaseUnitsForUi, USDC_BASE_UNITS_PER_TOKEN } from "../betting/usdc";
-import { buildSignV1Transaction, httpToWsRpcUrl, resolveAppHttpRpcUrl } from "../betting/txPipeline";
+import { broadcastUserTransaction, buildSignV1Transaction, httpToWsRpcUrl, resolveAppHttpRpcUrl } from "../betting/txPipeline";
 import { buildDevnetUsdcAirdropIx } from "./devnetUsdcAirdropIx";
 import { subscribeWalletBalanceRefresh } from "./walletBalanceRefresh";
 import { useI18n } from "../i18n/useI18n";
@@ -119,11 +118,7 @@ export function UsdcBalancePanel(): ReactElement | null {
             instructions: [ix],
             signers: [signer],
          });
-         const sendAndConfirm = sendAndConfirmTransactionFactory({
-            rpc,
-            rpcSubscriptions,
-         } as never);
-         await sendAndConfirm(signed as never, { commitment: "confirmed" });
+         await broadcastUserTransaction(rpc, rpcSubscriptions, signed);
          await refresh();
       } catch (e) {
          setUsdcAirdropErr(signErrorMessageForUi(e, { walletName }));

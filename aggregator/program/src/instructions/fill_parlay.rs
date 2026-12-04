@@ -1,10 +1,10 @@
 ﻿//! Single MM: CPI `get_quote_parlay`, require odds ≥ `min_odds_scaled`, CPI `fill_parlay_quote`, then create parlay bet PDA + ATA.
 //!
-//! Accounts: **13** fixed, then **6 + 2 × L** for one MM (`L` = `num_legs`).
+//! Accounts: **13** fixed, then **7 + 2 × L** for one MM (`L` = `num_legs`).
 //!
 //! **Fixed (13)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable)
 //! 4. `bet_pda` (writable)
@@ -17,21 +17,22 @@
 //! 11. `system_program` (readonly)
 //! 12. `clock_sysvar` (readonly)
 //!
-//! **MM (6 + 2 × L)**
+//! **MM (7 + 2 × L)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
 //! 2. `mm_parlay_quote_buffer` (writable)
 //! 3. `mm_encumbrance_pda` (writable)
 //! 4. `mm_liability_token_account` (writable)
 //! 5. `mm_token_account` (writable)
-//! 6+2*i. `mm_market_data_pda` (readonly),
+//! 6. `mm_info_pda` (readonly) — checked `!blacklisted` and signs fill CPI
+//! 7+2*i. `mm_market_data_pda` (readonly),
 //!    `mm_event_state_pda` (readonly) per leg *i*
 //!
 //! Data (after router discriminator): header (`bet_id`, `amount`, `min_odds_scaled`, `num_legs`)
 //! + [`ParlayLegSel`] × `num_legs` only (no padding; max [`MAX_PARLAY_LEGS`]).
 
 use pinocchio::{
-   AccountView, Address, ProgramResult, address::address_eq, cpi::{Signer, invoke_signed},
+   AccountView, Address, ProgramResult, address::address_eq, cpi::{Seed, Signer, invoke_signed},
    error::ProgramError, hint::unlikely, instruction::{InstructionAccount, InstructionView},
 };
 #[cfg(feature = "log")]
@@ -40,16 +41,24 @@ use pinocchio_log::log;
 use crate::{
    constants::MAX_PARLAY_LEGS, errors::SpammError, helpers::{
       min_amount_for_decimals,
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused, get_encumbrance, get_token_account_balance, verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program, verify_token_account, verify_token_program,
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused,
+      get_encumbrance, get_token_account_balance, require_positive_reserved_profit,
+      verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_mint,
+      verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_info_pda,
+      verify_mm_program_executable,
+      verify_parlay_quote_buffer, verify_rent_sysvar, verify_signal_signer, verify_signer,
+      verify_system_program, verify_token_account, verify_token_program,
       fill_helpers::{
          compute_liability_shortfall, create_parlay_bet_account, require_exact_token_increase,
          invoke_mm_get_quote_parlay, parse_parlay_quote_return_for_mm,
       },
       freebet_helpers::{odds_in_freebet_range, require_freebet_mm_allowed, require_freebet_operator_allowed, verify_freebet_for_fill},
-      parlay_helpers::product_scaled_odds,
+      parlay_helpers::{product_scaled_odds, validate_parlay_same_event_odds_at},
    }, instructions::fill_bet::FillBetStake, state::{
-      FILL_QUOTE_PARLAY_IX_DISCRIMINATOR, FillParlayQuoteIxData, FillParlayView, PromoType, validate_amount_over_min, other::{MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET, config_signer_seeds},
-   }, writers::write_u64_le_unchecked,
+      FILL_QUOTE_PARLAY_IX_DISCRIMINATOR, FillParlayQuoteIxData, FillParlayView, MM_INFO_SEED,
+      ParlayLegSel, PromoType, mm_parlay_quote::decode_packed_leg, validate_amount_over_min,
+      other::MmEncumbrancePdaData,
+   },
 };
 
 pub const FILL_PARLAY_IX_DISCRIMINATOR: u8 = 11;
@@ -161,19 +170,29 @@ fn cpi_get_quote_parlay(
    if unlikely(leg_odds_out.len() < num_legs) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   let Some((max_amount, odds_scaled, _num)) =
+   let Some((max_amount, odds_scaled, num_ret)) =
       parse_parlay_quote_return_for_mm(mm_program_account, leg_odds_out).filter(|(m, _, _)| *m > 0)
    else {
       #[cfg(feature = "log")]
       log!("fill_parlay: empty quote from mm");
       return Err(ProgramError::InvalidInstructionData);
    };
+
+   if unlikely(num_ret as usize != num_legs) {
+      #[cfg(feature = "log")]
+      log!("fill_parlay: mm returned num_legs mismatch");
+      return Err(ProgramError::InvalidInstructionData);
+   }
    let product = product_scaled_odds(&leg_odds_out[..num_legs])?;
    if unlikely(product != odds_scaled) {
       #[cfg(feature = "log")]
       log!("fill_parlay: parlay odds product mismatch");
       return Err(SpammError::ParlayOddsMismatch.into());
    }
+   validate_parlay_same_event_odds_at(num_legs, |i| {
+      let sel: ParlayLegSel = decode_packed_leg(leg_bytes, i)?;
+      Ok(sel.with_odds(leg_odds_out[i]))
+   })?;
 
    #[cfg(feature = "log")]
    log!("fill_parlay: max_amount: {}, odds_scaled: {}", max_amount, odds_scaled);
@@ -192,6 +211,7 @@ fn cpi_get_quote_parlay(
 fn cpi_fill_parlay_quote_apply(
    max_amount: u64,
    amount: u64,
+   min_stake: u64,
    odds_scaled: u32,
    user: &AccountView,
    mint: &AccountView,
@@ -202,9 +222,15 @@ fn cpi_fill_parlay_quote_apply(
    mm_encumbrance_pda: &mut AccountView,
    mm_liability_token_account: &AccountView,
    mm_token_account: &AccountView,
-   config_pda: &AccountView,
+   mm_info_pda: &AccountView,
+   mm_info_bump: u8,
 ) -> Result<(u64, u64), ProgramError> {
    let amount_to_fill = if max_amount > amount { amount } else { max_amount };
+   if unlikely(amount_to_fill < min_stake) {
+      #[cfg(feature = "log")]
+      log!("fill_parlay: amount_to_fill below mint minimum");
+      return Err(ProgramError::InvalidInstructionData);
+   }
 
    let Ok(mm_liability_account_balance_before) = get_token_account_balance(mm_liability_token_account) else {
       #[cfg(feature = "log")]
@@ -219,6 +245,7 @@ fn cpi_fill_parlay_quote_apply(
    let Ok(gross_margin) = calc_potential_profit(amount_to_fill, odds_scaled) else {
       return Err(ProgramError::InvalidInstructionData);
    };
+   require_positive_reserved_profit(amount_to_fill, gross_margin)?;
 
    let (amount_to_send, new_outstanding_liability) = compute_liability_shortfall(
       mm_liability_account_balance_before,
@@ -239,7 +266,7 @@ fn cpi_fill_parlay_quote_apply(
 
    let fill_parlay_quote_ix_account_metas = [
       InstructionAccount::new(user.address(), false, false),
-      InstructionAccount::new(config_pda.address(), false, true),
+      InstructionAccount::new(mm_info_pda.address(), false, true),
       InstructionAccount::new(mm_config_pda.address(), true, false),
       InstructionAccount::new(mm_parlay_quote_buffer.address(), true, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
@@ -249,7 +276,7 @@ fn cpi_fill_parlay_quote_apply(
    ];
    let fill_parlay_quote_invoke_accounts = [
       user.as_ref(),
-      config_pda.as_ref(),
+      mm_info_pda.as_ref(),
       mm_config_pda.as_ref(),
       mm_parlay_quote_buffer.as_ref(),
       mm_token_account.as_ref(),
@@ -262,7 +289,12 @@ fn cpi_fill_parlay_quote_apply(
       accounts: &fill_parlay_quote_ix_account_metas,
       data: &fill_ix_buf,
    };
-   let seeds = config_signer_seeds();
+   let mm_info_bump_seed = [mm_info_bump];
+   let seeds = [
+      Seed::from(MM_INFO_SEED),
+      Seed::from(mm_program_account.address().as_ref()),
+      Seed::from(&mm_info_bump_seed),
+   ];
    let Ok(()) = invoke_signed(
       &fill_parlay_quote_ix,
       &fill_parlay_quote_invoke_accounts,
@@ -277,12 +309,9 @@ fn cpi_fill_parlay_quote_apply(
       amount_to_send,
    )?;
 
-   unsafe {
-      write_u64_le_unchecked(
-         mm_encumbrance_pda.data_mut_ptr(),
-         MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET,
-         new_outstanding_liability,
-      );
+   {
+      let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
+      MmEncumbrancePdaData::write_encumbrance(enc_data.as_mut(), new_outstanding_liability)?;
    }
 
    let filled_payout = calc_potential_payout(amount_to_fill, odds_scaled)?;
@@ -404,6 +433,7 @@ pub(crate) fn run_fill_parlay(
       mm_encumbrance_pda,
       mm_liability_token_account,
       mm_token_account,
+      mm_info_pda,
       leg_accounts @ ..,
    ] = mm_and_legs else {
       #[cfg(feature = "log")]
@@ -422,6 +452,7 @@ pub(crate) fn run_fill_parlay(
    verify_token_account(true, stake.token_account, stake.authority, mint, token_program, stake.issuer_sign.is_some())?;
    verify_config_pda(config_pda, true)?;
    verify_mm_program_executable(mm_program_account)?;
+   let mm_info_bump = verify_mm_info_pda(mm_info_pda, mm_program_account, true)?;
    ensure_pda_unused(bet_pda, "fill_parlay")?;
 
    let FillParlayView {
@@ -491,6 +522,7 @@ pub(crate) fn run_fill_parlay(
    let (filled_amount, filled_payout) = cpi_fill_parlay_quote_apply(
       max_amount,
       amount,
+      min_stake,
       odds_scaled,
       user,
       mint,
@@ -501,7 +533,8 @@ pub(crate) fn run_fill_parlay(
       mm_encumbrance_pda,
       mm_liability_token_account,
       mm_token_account,
-      config_pda,
+      mm_info_pda,
+      mm_info_bump,
    )?;
 
    if filled_amount != amount {

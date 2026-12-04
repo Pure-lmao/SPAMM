@@ -116,7 +116,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    {
-      let ptr = config_pda.data_mut_ptr();
+      let mut data = config_pda.try_borrow_mut()?;
       let initial = Config {
          discriminator: CONFIG_DISCRIMINATOR,
          bump: config_bump,
@@ -124,9 +124,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
          rfq_signer: parsed.rfq_signer,
          status: false,
       };
-      unsafe {
-         initial.write_zc_to_ptr(ptr);
-      }
+      initial.write_to_ptr(data.as_mut()).map_err(|_| ProgramError::InvalidAccountData)?;
    }
 
    {

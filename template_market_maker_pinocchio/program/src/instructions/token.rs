@@ -6,10 +6,7 @@ use pinocchio::{
 use pinocchio_token::instructions::Transfer;
 
 use crate::checks::config_ok;
-use spamm_aggregator::{
-   readers::read_u8_unchecked,
-   state::{mm_account_config::MM_CONFIG_PDA_BUMP_OFFSET, MM_ACCOUNT_CONFIG_SEED},
-};
+use spamm_aggregator::state::{MmAccountConfig, MM_ACCOUNT_CONFIG_SEED};
 
 #[inline(never)]
 pub fn transfer_from_config(
@@ -25,7 +22,9 @@ pub fn transfer_from_config(
    if amount == 0 {
       return Ok(());
    }
-   let bump = unsafe { read_u8_unchecked(config.data_ptr(), MM_CONFIG_PDA_BUMP_OFFSET) };
+   let data = config.try_borrow()?;
+   let bump = MmAccountConfig::read_bump(data.as_ref())?;
+   drop(data);
    let bump_seed = [bump];
    let seeds = [
       Seed::from(MM_ACCOUNT_CONFIG_SEED),

@@ -1,13 +1,12 @@
 //! Boost PDA checks, post-fill odds/MM checks, and settle top-up state.
 
-use core::mem::MaybeUninit;
-
 use pinocchio::{AccountView, Address, ProgramResult, address::address_eq, error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
+use zeropod::ZeroPod;
 
 use crate::{
    ID,
-   constants::{FREEBET_REINSTATE_SECS, MAX_NUMBER_OF_MMS, ODDS_SCALE},
+   constants::{FREEBET_REINSTATE_SECS, ODDS_SCALE},
    errors::SpammError,
    helpers::{
       freebet_helpers::{consume_freebet, verify_freebet_issuer_pda},
@@ -15,7 +14,7 @@ use crate::{
       verify_token_account,
    },
    state::{
-      account_bet::BetResult, BetAccountData, BetFiller, BoostAccountData, BoostAccountHeader,
+      account_bet::BetResult, BetAccountData, BoostAccountData, BoostAccountHeader,
       BOOST_BPS_SCALE, PromoState, PromoType, ParlayBetAccountData,
    },
 };
@@ -28,7 +27,7 @@ pub fn verify_boost_pda(
    boost_id: u32,
    bump: u8,
 ) -> ProgramResult {
-   if unlikely(!address_eq(boost_pda.owner(), &ID)) {
+   if unlikely(!boost_pda.owned_by(&ID)) {
       return Err(ProgramError::InvalidAccountOwner);
    }
    let expected = derive_boost_pda(issuer_auth, mint, boost_id, bump);
@@ -45,6 +44,9 @@ pub fn decode_and_verify_boost(
    boost_id: u32,
    mint: &Address,
 ) -> Result<BoostAccountData, ProgramError> {
+   if unlikely(!boost_pda.owned_by(&ID)) {
+      return Err(ProgramError::InvalidAccountOwner);
+   }
    let boost = {
       let data = boost_pda.try_borrow()?;
       BoostAccountData::decode(data.as_ref())?
@@ -62,7 +64,6 @@ pub fn decode_and_verify_boost(
 pub fn verify_boost_before_fill(
    boost: &BoostAccountData,
    user: &Address,
-   mint: &Address,
    stake: u64,
    num_legs: u8,
    operators: &[Address],
@@ -74,7 +75,7 @@ pub fn verify_boost_before_fill(
    if unlikely(now >= boost.expiry) {
       return Err(SpammError::BoostExpired.into());
    }
-   if unlikely(!address_eq(&boost.user, user) || !address_eq(&boost.mint, mint)) {
+   if unlikely(!address_eq(&boost.user, user)) {
       return Err(SpammError::InvalidBoost.into());
    }
    if unlikely(stake > boost.max_stake) {
@@ -98,20 +99,20 @@ pub fn odds_in_boost_range(odds_scaled: u32, boost: &BoostAccountData) -> bool {
 #[inline(never)]
 pub fn assert_boost_single_fillers(bet_pda: &AccountView, boost: &BoostAccountData) -> ProgramResult {
    let raw = bet_pda.try_borrow()?;
-   let header = BetAccountData::decode_header(raw.as_ref())?;
-   if unlikely(header.promo_type != PromoType::Boost) {
+   let data = raw.as_ref();
+   let header = BetAccountData::header_view(data)?;
+   if unlikely(PromoType::own(header.promo_type()) != PromoType::Boost) {
       return Err(SpammError::InvalidBoost.into());
    }
-   let n = header.num_fillers as usize;
-   let mut buf = [const { MaybeUninit::<BetFiller>::uninit() }; MAX_NUMBER_OF_MMS];
-   BetAccountData::decode_fillers_into(raw.as_ref(), n, &mut buf)?;
-   let fillers = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<BetFiller>(), n) };
-   for filler in fillers {
-      if filler.amount == 0 { continue; }
-      if unlikely(!odds_in_boost_range(filler.odds_scaled, boost)) {
+   let n = header.num_fillers() as usize;
+   for i in 0..n {
+      // SAFETY: `header_view` validated `data.len() == bet_account_len(n)` and `i < n`.
+      let filler = unsafe { BetAccountData::filler_view_unchecked(data, i) };
+      if filler.amount() == 0 { continue; }
+      if unlikely(!odds_in_boost_range(filler.odds_scaled(), boost)) {
          return Err(SpammError::BoostOddsOutOfRange.into());
       }
-      if unlikely(!boost.mm_allowed(&filler.mm_address)) {
+      if unlikely(!boost.mm_allowed(filler.mm_address())) {
          return Err(SpammError::BoostMmNotAllowed.into());
       }
    }
@@ -121,26 +122,29 @@ pub fn assert_boost_single_fillers(bet_pda: &AccountView, boost: &BoostAccountDa
 #[inline(never)]
 pub fn assert_boost_parlay(bet_pda: &AccountView, boost: &BoostAccountData) -> ProgramResult {
    let raw = bet_pda.try_borrow()?;
-   let header = ParlayBetAccountData::decode_header(raw.as_ref())?;
-   if unlikely(header.promo_type != PromoType::Boost || header.amount == 0) {
+   let data = raw.as_ref();
+   let header = ParlayBetAccountData::header_view(data)?;
+   if unlikely(PromoType::own(header.promo_type()) != PromoType::Boost || header.amount() == 0) {
       return Err(SpammError::InvalidBoost.into());
    }
-   if unlikely(!boost.mm_allowed(&header.filler_address)) {
+   if unlikely(!boost.mm_allowed(header.filler_address())) {
       return Err(SpammError::BoostMmNotAllowed.into());
    }
-   let n = header.num_legs as usize;
+   let n = header.num_legs() as usize;
    if unlikely(n < boost.min_legs as usize) {
       return Err(SpammError::BoostLegCount.into());
    }
    let mut prod = ODDS_SCALE;
    for i in 0..n {
-      let leg = ParlayBetAccountData::decode_leg(raw.as_ref(), i)?;
-      if leg.odds_scaled > 0 {
+      // SAFETY: `header_view` validated `data.len() == parlay_bet_account_len(n)` and `i < n`.
+      let leg = unsafe { ParlayBetAccountData::leg_view_unchecked(data, i) };
+      let leg_odds = leg.odds_scaled();
+      if leg_odds > 0 {
          prod = prod
-            .checked_mul(leg.odds_scaled as u128).ok_or(ProgramError::ArithmeticOverflow)?
+            .checked_mul(leg_odds as u128).ok_or(ProgramError::ArithmeticOverflow)?
             .checked_div(ODDS_SCALE).ok_or(ProgramError::ArithmeticOverflow)?;
       }
-      if unlikely(!boost.operator_allowed(&leg.market_id.operator)) {
+      if unlikely(!boost.operator_allowed(leg.market_id().operator())) {
          return Err(SpammError::BoostOperatorNotAllowed.into());
       }
    }
@@ -153,18 +157,21 @@ pub fn assert_boost_parlay(bet_pda: &AccountView, boost: &BoostAccountData) -> P
 
 pub fn mark_boost_used(boost_pda: &mut AccountView) -> ProgramResult {
    let mut data = boost_pda.try_borrow_mut()?;
-   let header = BoostAccountData::decode_header(data.as_ref())?;
-   if unlikely(header.state != PromoState::Available) {
+   let header = BoostAccountData::header_view_mut(data.as_mut())?;
+   if unlikely(PromoState::own(header.state()) != PromoState::Available) {
       return Err(SpammError::BoostNotAvailable.into());
    }
-   BoostAccountData::patch_state(&mut data, PromoState::Used)
+   header.set_state(&PromoState::Used)?;
+   Ok(())
 }
 
 fn reinstate_boost(boost_pda: &mut AccountView, now: u32) -> ProgramResult {
    let expiry = now.checked_add(FREEBET_REINSTATE_SECS).ok_or(ProgramError::ArithmeticOverflow)?;
    let mut data = boost_pda.try_borrow_mut()?;
-   BoostAccountData::patch_expiry(&mut data, expiry)?;
-   BoostAccountData::patch_state(&mut data, PromoState::Available)
+   let header = BoostAccountData::header_view_mut(data.as_mut())?;
+   header.set_expiry(expiry)?;
+   header.set_state(&PromoState::Available)?;
+   Ok(())
 }
 
 /// `Won` / `ModifiedWin` / `HalfWon`: `profit * boost_bps / 10_000`.
@@ -215,6 +222,9 @@ pub fn verify_boost_settle_accounts(
    token_program: &AccountView,
    promo_account: &Address,
 ) -> Result<(BoostAccountHeader, u8), ProgramError> {
+   if unlikely(!boost_pda.owned_by(&ID)) {
+      return Err(ProgramError::InvalidAccountOwner);
+   }
    let header = {
       let data = boost_pda.try_borrow()?;
       BoostAccountData::decode_header(data.as_ref())?

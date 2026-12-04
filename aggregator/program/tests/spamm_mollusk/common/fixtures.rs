@@ -284,6 +284,20 @@ pub fn encumbrance_pda() -> Pubkey {
    .0
 }
 
+/// Per-MM aggregator auth / info / RFQ register PDA: `["mm_info", mm_program]`.
+pub fn mm_info_pda() -> Pubkey {
+   mm_info_pda_for(&mm_program_id())
+}
+
+pub fn mm_info_pda_for(mm_program: &Pubkey) -> Pubkey {
+   Pubkey::find_program_address(&[b"mm_info", mm_program.as_ref()], &agg_program_id()).0
+}
+
+/// Legacy RFQ maker-salt register: `["rfq_register", mm_program]` (migration tests only).
+pub fn legacy_rfq_register_pda_for(mm_program: &Pubkey) -> Pubkey {
+   Pubkey::find_program_address(&[b"rfq_register", mm_program.as_ref()], &agg_program_id()).0
+}
+
 pub fn liability_token_ata() -> Pubkey {
    let enc = encumbrance_pda();
    spl_associated_token_account_interface::address::get_associated_token_address_with_program_id(
@@ -347,10 +361,16 @@ pub fn cashout_parlay_pda_for(filling_mm: &Pubkey, cashout_id: u64) -> Pubkey {
    .0
 }
 
-/// Live cashout escrow PDA: `["cashout_escrow", user, orig_bet_id_le]`.
-pub fn cashout_escrow_pda_for(owner: &Pubkey, orig_bet_id: u64) -> Pubkey {
+/// Live cashout escrow PDA: `["cashout_escrow", user, orig_bet_id_le, is_parlay_u8]`.
+pub fn cashout_escrow_pda_for(owner: &Pubkey, orig_bet_id: u64, is_parlay: bool) -> Pubkey {
+   let is_parlay_seed = [u8::from(is_parlay)];
    Pubkey::find_program_address(
-      &[b"cashout_escrow", owner.as_ref(), &orig_bet_id.to_le_bytes()],
+      &[
+         b"cashout_escrow",
+         owner.as_ref(),
+         &orig_bet_id.to_le_bytes(),
+         is_parlay_seed.as_slice(),
+      ],
       &agg_program_id(),
    )
    .0

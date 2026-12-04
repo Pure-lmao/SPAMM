@@ -3,13 +3,16 @@
 //! PDA seeds: **`["bet", user_address, bet_id_le]`** (see [`BET_ACCOUNT_SEED`]).
 //! Layout: fixed [`BetAccountHeader`] + trailing [`BetFiller`] × `num_fillers` (no padding).
 
-use core::mem::{MaybeUninit, offset_of};
+use core::mem::MaybeUninit;
 
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
-use crate::{constants::MAX_NUMBER_OF_MMS, readers::read_address_ref_unchecked, state::{EventGameState, MarketId, ids::MARKET_ID_OPERATOR_OFFSET}};
+use crate::{
+   constants::{ADDRESS_LEN, MAX_NUMBER_OF_MMS},
+   state::{EventGameState, MarketId, MARKET_ID_LEN},
+};
 
 use super::promo::PromoType;
 
@@ -28,34 +31,22 @@ pub struct BetFiller {
    pub is_potentially_netted: bool,
 }
 
-pub const BET_FILLER_LEN: usize = <BetFiller as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(BetFiller;
+   mm_address: ADDRESS_LEN,
+   amount: 8,
+   reserved_profit: 8,
+   odds_scaled: 4,
+   is_potentially_netted: 1,
+);
 
-impl BetFiller {
-   #[inline(always)]
-   pub(crate) fn to_zc(&self) -> BetFillerZc {
-      BetFillerZc {
-         mm_address: self.mm_address,
-         amount: self.amount.into(),
-         reserved_profit: self.reserved_profit.into(),
-         odds_scaled: self.odds_scaled.into(),
-         is_potentially_netted: self.is_potentially_netted.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub(crate) fn from_zc(z: &BetFillerZc) -> Self {
-      Self {
-         mm_address: z.mm_address,
-         amount: z.amount.get(),
-         reserved_profit: z.reserved_profit.get(),
-         odds_scaled: z.odds_scaled.get(),
-         is_potentially_netted: z.is_potentially_netted.get(),
-      }
-   }
-}
+pub const BET_FILLER_LEN: usize = match BetFiller::SIZE {
+   Some(n) => n,
+   None => panic!("BetFiller must be fixed-size"),
+};
 
 #[repr(u8)]
 #[derive(Copy, Clone, ZeroPod, PartialEq, Eq)]
+#[borsh(use_discriminant = true)]
 pub enum BetResult {
    Pending = 0,
    Won = 1,
@@ -138,13 +129,37 @@ pub struct BetAccountHeader {
    pub num_fillers: u8,
 }
 
-pub const BET_ACCOUNT_HEADER_LEN: usize = <BetAccountHeader as ZeroPodFixed>::SIZE;
-pub const BET_ACCOUNT_BUMP_OFFSET: usize = offset_of!(BetAccountHeaderZc, bump);
-pub const BET_MARKET_ID_OFFSET: usize = offset_of!(BetAccountHeaderZc, market_id);
-pub const BET_OPERATOR_OFFSET: usize = BET_MARKET_ID_OFFSET + MARKET_ID_OPERATOR_OFFSET;
-pub const BET_AMOUNT_OFFSET: usize = offset_of!(BetAccountHeaderZc, amount);
-pub const BET_PAYOUT_OFFSET: usize = offset_of!(BetAccountHeaderZc, payout);
-pub const BET_RESULT_OFFSET: usize = offset_of!(BetAccountHeaderZc, result);
+crate::wire_offsets!(bet_account_header_offsets for BetAccountHeader {
+   discriminator: 1,
+   bump: 1,
+   owner: ADDRESS_LEN,
+   signal_signer: ADDRESS_LEN,
+   feepayer: ADDRESS_LEN,
+   bet_id: 8,
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   amount: 8,
+   payout: 8,
+   timestamp: 4,
+   promo_type: 1,
+   promo_account: ADDRESS_LEN,
+   event_state_sequence: 2,
+   event_game_state: 8,
+   result: 1,
+   num_fillers: 1,
+});
+
+/// GPA / memcmp offsets (must stay in sync with `aggregator/sdk/ts` readers).
+pub const BET_RESULT_OFFSET: usize = bet_account_header_offsets::result;
+pub const BET_OWNER_OFFSET: usize = bet_account_header_offsets::owner;
+pub const BET_AMOUNT_OFFSET: usize = bet_account_header_offsets::amount;
+pub const BET_BET_ID_OFFSET: usize = bet_account_header_offsets::bet_id;
+pub const BET_MARKET_ID_OFFSET: usize = bet_account_header_offsets::market_id;
+
+pub const BET_ACCOUNT_HEADER_LEN: usize = match BetAccountHeader::SIZE {
+   Some(n) => n,
+   None => panic!("BetAccountHeader must be fixed-size"),
+};
 
 pub const BET_ACCOUNT_MIN_LEN: usize = BET_ACCOUNT_HEADER_LEN + BET_FILLER_LEN;
 pub const BET_ACCOUNT_MAX_LEN: usize =
@@ -181,70 +196,44 @@ pub struct BetAccountData {
 
 impl BetAccountData {
    #[inline(always)]
-   fn header_to_zc(h: &BetAccountHeader) -> BetAccountHeaderZc {
-      BetAccountHeaderZc {
-         discriminator: h.discriminator,
-         bump: h.bump,
-         owner: h.owner,
-         signal_signer: h.signal_signer,
-         feepayer: h.feepayer,
-         bet_id: h.bet_id.into(),
-         market_id: h.market_id.to_zc(),
-         side: h.side,
-         amount: h.amount.into(),
-         payout: h.payout.into(),
-         timestamp: h.timestamp.into(),
-         promo_type: h.promo_type.into(),
-         promo_account: h.promo_account,
-         event_state_sequence: h.event_state_sequence.into(),
-         event_game_state: h.event_game_state.to_zc(),
-         result: h.result.into(),
-         num_fillers: h.num_fillers,
+   fn validate_header_bytes(data: &[u8]) -> Result<(), ProgramError> {
+      if unlikely(data.len() < BET_ACCOUNT_MIN_LEN || data[0] != BET_ACCOUNT_DISCRIMINATOR) {
+         return Err(ProgramError::InvalidAccountData);
       }
+      let _ = PromoType::from_u8(data[bet_account_header_offsets::promo_type])?;
+      let _ = BetResult::from_u8(data[bet_account_header_offsets::result])?;
+      let n = data[bet_account_header_offsets::num_fillers] as usize;
+      if unlikely(n < 1 || n > MAX_NUMBER_OF_MMS || data.len() != bet_account_len(n)) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn header_view(data: &[u8]) -> Result<&BetAccountHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: length, discriminator, filler count, and enum bytes validated above.
+      Ok(unsafe { BetAccountHeader::view_unchecked(&data[..BET_ACCOUNT_HEADER_LEN]) })
+   }
+
+   #[inline(always)]
+   pub fn header_view_mut(data: &mut [u8]) -> Result<&mut BetAccountHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: length, discriminator, filler count, and enum bytes validated above.
+      Ok(unsafe { BetAccountHeader::view_unchecked_mut(&mut data[..BET_ACCOUNT_HEADER_LEN]) })
    }
 
    #[inline(always)]
    pub fn decode_header(data: &[u8]) -> Result<BetAccountHeader, ProgramError> {
-      if unlikely(data.len() < BET_ACCOUNT_MIN_LEN) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data[0] != BET_ACCOUNT_DISCRIMINATOR) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      let zc = <BetAccountHeader as ZeroPodFixed>::from_bytes(&data[..BET_ACCOUNT_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      let header = BetAccountHeader {
-         discriminator: zc.discriminator,
-         bump: zc.bump,
-         owner: zc.owner,
-         signal_signer: zc.signal_signer,
-         feepayer: zc.feepayer,
-         bet_id: zc.bet_id.get(),
-         market_id: MarketId::from_zc(&zc.market_id).ok_or(ProgramError::InvalidAccountData)?,
-         side: zc.side,
-         amount: zc.amount.get(),
-         payout: zc.payout.get(),
-         timestamp: zc.timestamp.get(),
-         promo_type: PromoType::from_u8(zc.promo_type.get())?,
-         promo_account: zc.promo_account,
-         event_state_sequence: zc.event_state_sequence.get(),
-         event_game_state: EventGameState::from_zc(&zc.event_game_state),
-         result: BetResult::from_u8(zc.result.get())?,
-         num_fillers: zc.num_fillers,
-      };
-      let n = header.num_fillers as usize;
-      if unlikely(n < 1 || n > MAX_NUMBER_OF_MMS) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data.len() != bet_account_len(n)) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      Ok(header)
+      Ok(BetAccountHeader::own(Self::header_view(data)?))
    }
 
+   /// Caller must have validated `data.len() == bet_account_len(n)` and `filler_i < n`.
    #[inline(always)]
-   pub unsafe fn read_operator<'a>(ptr: *const u8) -> &'a Address {
-      read_address_ref_unchecked(ptr, BET_OPERATOR_OFFSET)
+   pub unsafe fn filler_view_unchecked(data: &[u8], filler_i: usize) -> &BetFillerView {
+      let off = BET_ACCOUNT_HEADER_LEN + filler_i * BET_FILLER_LEN;
+      // SAFETY: caller guarantees `off + BET_FILLER_LEN <= data.len()`.
+      unsafe { BetFiller::view_unchecked(&data[off..off + BET_FILLER_LEN]) }
    }
 
    pub fn decode_fillers_into(
@@ -263,15 +252,21 @@ impl BetAccountData {
 
    fn decode_filler(data: &[u8], filler_i: usize) -> Result<BetFiller, ProgramError> {
       let off = BET_ACCOUNT_HEADER_LEN
-         .checked_add(filler_i.checked_mul(BET_FILLER_LEN).ok_or(ProgramError::ArithmeticOverflow)?).ok_or(ProgramError::ArithmeticOverflow)?;
+         .checked_add(
+            filler_i
+               .checked_mul(BET_FILLER_LEN)
+               .ok_or(ProgramError::ArithmeticOverflow)?,
+         )
+         .ok_or(ProgramError::ArithmeticOverflow)?;
       let end = off
-         .checked_add(BET_FILLER_LEN).ok_or(ProgramError::ArithmeticOverflow)?;
+         .checked_add(BET_FILLER_LEN)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
       if unlikely(end > data.len()) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let zc = <BetFiller as ZeroPodFixed>::from_bytes(&data[off..end])
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      Ok(BetFiller::from_zc(zc))
+      // SAFETY: slice length equals BET_FILLER_LEN.
+      let filler_view = unsafe { BetFiller::view_unchecked(&data[off..end]) };
+      Ok(BetFiller::own(filler_view))
    }
 
    #[inline(always)]
@@ -285,17 +280,22 @@ impl BetAccountData {
       if unlikely(out.len() != expected || n < 1 || n > MAX_NUMBER_OF_MMS || fillers.len() < n) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let hzc = Self::header_to_zc(header);
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(header, &mut out[..BET_ACCOUNT_HEADER_LEN])?;
       for i in 0..n {
          let off = BET_ACCOUNT_HEADER_LEN + i * BET_FILLER_LEN;
-         let zc = fillers[i].to_zc();
-         unsafe {
-            core::ptr::write(out.as_mut_ptr().add(off).cast(), zc);
-         }
+         zeropod::write(&fillers[i], &mut out[off..off + BET_FILLER_LEN])?;
       }
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn write_ticket_result(data: &mut [u8], result: BetResult) -> Result<(), ProgramError> {
+      if unlikely(data.len() < BET_ACCOUNT_HEADER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: header length checked.
+      let bet_view = unsafe { BetAccountHeader::view_unchecked_mut(&mut data[..BET_ACCOUNT_HEADER_LEN]) };
+      bet_view.set_result(&result)?;
       Ok(())
    }
 }

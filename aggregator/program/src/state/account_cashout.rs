@@ -3,14 +3,16 @@
 //! Seeds: **`["cashout", filling_mm, cashout_id_le]`**.
 //! Layout: fixed [`CashoutAccountHeader`] + trailing [`BetFiller`] × `num_fillers`.
 
-use core::mem::{MaybeUninit, offset_of};
+use core::mem::MaybeUninit;
 
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
-   constants::MAX_NUMBER_OF_MMS, readers::read_address_ref_unchecked, state::{
-      BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, EventGameState, MarketId, PromoType, account_bet::{BET_FILLER_LEN, BetFiller, BetResult}, ids::MARKET_ID_OPERATOR_OFFSET,
+   constants::{ADDRESS_LEN, MAX_NUMBER_OF_MMS},
+   state::{
+      BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, EventGameState, MarketId, PromoType, MARKET_ID_LEN,
+      account_bet::{BET_FILLER_LEN, BetFiller, BetResult},
    },
 };
 
@@ -40,12 +42,31 @@ pub struct CashoutAccountHeader {
    pub num_fillers: u8,
 }
 
-pub const CASHOUT_ACCOUNT_HEADER_LEN: usize = <CashoutAccountHeader as ZeroPodFixed>::SIZE;
-pub const CASHOUT_ACCOUNT_BUMP_OFFSET: usize = offset_of!(CashoutAccountHeaderZc, bump);
-pub const CASHOUT_OPERATOR_OFFSET: usize = CASHOUT_MARKET_ID_OFFSET + MARKET_ID_OPERATOR_OFFSET;
-pub const CASHOUT_MARKET_ID_OFFSET: usize = offset_of!(CashoutAccountHeaderZc, market_id);
-pub const CASHOUT_RESULT_OFFSET: usize = offset_of!(CashoutAccountHeaderZc, result);
+crate::assert_wire_fields!(CashoutAccountHeader;
+   discriminator: 1,
+   bump: 1,
+   mm: ADDRESS_LEN,
+   feepayer: ADDRESS_LEN,
+   orig_owner: ADDRESS_LEN,
+   orig_bet_id: 8,
+   cashout_id: 8,
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   amount: 8,
+   payout: 8,
+   timestamp: 4,
+   orig_event_state_sequence: 2,
+   orig_event_game_state: 8,
+   cashout_event_state_sequence: 2,
+   cashout_event_game_state: 8,
+   result: 1,
+   num_fillers: 1,
+);
 
+pub const CASHOUT_ACCOUNT_HEADER_LEN: usize = match CashoutAccountHeader::SIZE {
+   Some(n) => n,
+   None => panic!("CashoutAccountHeader must be fixed-size"),
+};
 pub const CASHOUT_ACCOUNT_MIN_LEN: usize = CASHOUT_ACCOUNT_HEADER_LEN + BET_FILLER_LEN;
 pub const CASHOUT_ACCOUNT_MAX_LEN: usize =
    CASHOUT_ACCOUNT_HEADER_LEN + MAX_NUMBER_OF_MMS * BET_FILLER_LEN;
@@ -105,72 +126,36 @@ pub struct CashoutAccountData {
 
 impl CashoutAccountData {
    #[inline(always)]
-   fn header_to_zc(h: &CashoutAccountHeader) -> CashoutAccountHeaderZc {
-      CashoutAccountHeaderZc {
-         discriminator: h.discriminator,
-         bump: h.bump,
-         mm: h.mm,
-         feepayer: h.feepayer,
-         orig_owner: h.orig_owner,
-         orig_bet_id: h.orig_bet_id.into(),
-         cashout_id: h.cashout_id.into(),
-         market_id: h.market_id.to_zc(),
-         side: h.side,
-         amount: h.amount.into(),
-         payout: h.payout.into(),
-         timestamp: h.timestamp.into(),
-         orig_event_state_sequence: h.orig_event_state_sequence.into(),
-         orig_event_game_state: h.orig_event_game_state.to_zc(),
-         cashout_event_state_sequence: h.cashout_event_state_sequence.into(),
-         cashout_event_game_state: h.cashout_event_game_state.to_zc(),
-         result: h.result.into(),
-         num_fillers: h.num_fillers,
+   fn validate_header_bytes(data: &[u8]) -> Result<(), ProgramError> {
+      if unlikely(data.len() < CASHOUT_ACCOUNT_MIN_LEN || data[0] != CASHOUT_ACCOUNT_DISCRIMINATOR) {
+         return Err(ProgramError::InvalidAccountData);
       }
+      let view = CashoutAccountHeader::view(&data[..CASHOUT_ACCOUNT_HEADER_LEN])
+         .map_err(|_| ProgramError::InvalidAccountData)?;
+      let n = view.num_fillers() as usize;
+      if unlikely(n < 1 || n > MAX_NUMBER_OF_MMS || data.len() != cashout_account_len(n)) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn header_view(data: &[u8]) -> Result<&CashoutAccountHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: validated above.
+      Ok(unsafe { CashoutAccountHeader::view_unchecked(&data[..CASHOUT_ACCOUNT_HEADER_LEN]) })
+   }
+
+   #[inline(always)]
+   pub fn header_view_mut(data: &mut [u8]) -> Result<&mut CashoutAccountHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: validated above.
+      Ok(unsafe { CashoutAccountHeader::view_unchecked_mut(&mut data[..CASHOUT_ACCOUNT_HEADER_LEN]) })
    }
 
    #[inline(always)]
    pub fn decode_header(data: &[u8]) -> Result<CashoutAccountHeader, ProgramError> {
-      if unlikely(data.len() < CASHOUT_ACCOUNT_MIN_LEN) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data[0] != CASHOUT_ACCOUNT_DISCRIMINATOR) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      let zc = <CashoutAccountHeader as ZeroPodFixed>::from_bytes(&data[..CASHOUT_ACCOUNT_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      let header = CashoutAccountHeader {
-         discriminator: zc.discriminator,
-         bump: zc.bump,
-         mm: zc.mm,
-         feepayer: zc.feepayer,
-         orig_owner: zc.orig_owner,
-         orig_bet_id: zc.orig_bet_id.get(),
-         cashout_id: zc.cashout_id.get(),
-         market_id: MarketId::from_zc(&zc.market_id).ok_or(ProgramError::InvalidAccountData)?,
-         side: zc.side,
-         amount: zc.amount.get(),
-         payout: zc.payout.get(),
-         timestamp: zc.timestamp.get(),
-         orig_event_state_sequence: zc.orig_event_state_sequence.get(),
-         orig_event_game_state: EventGameState::from_zc(&zc.orig_event_game_state),
-         cashout_event_state_sequence: zc.cashout_event_state_sequence.get(),
-         cashout_event_game_state: EventGameState::from_zc(&zc.cashout_event_game_state),
-         result: BetResult::from_u8(zc.result.get())?,
-         num_fillers: zc.num_fillers,
-      };
-      let n = header.num_fillers as usize;
-      if unlikely(n < 1 || n > MAX_NUMBER_OF_MMS) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data.len() != cashout_account_len(n)) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      Ok(header)
-   }
-
-   #[inline(always)]
-   pub unsafe fn read_operator<'a>(ptr: *const u8) -> &'a Address {
-      read_address_ref_unchecked(ptr, CASHOUT_OPERATOR_OFFSET)
+      Ok(CashoutAccountHeader::own(Self::header_view(data)?))
    }
 
    pub fn decode_fillers_into(
@@ -190,15 +175,16 @@ impl CashoutAccountData {
    #[inline(always)]
    fn decode_filler(data: &[u8], filler_i: usize) -> Result<BetFiller, ProgramError> {
       let off = CASHOUT_ACCOUNT_HEADER_LEN
-         .checked_add(filler_i.checked_mul(BET_FILLER_LEN).ok_or(ProgramError::ArithmeticOverflow)?).ok_or(ProgramError::ArithmeticOverflow)?;
+         .checked_add(filler_i.checked_mul(BET_FILLER_LEN).ok_or(ProgramError::ArithmeticOverflow)?)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
       let end = off
          .checked_add(BET_FILLER_LEN).ok_or(ProgramError::ArithmeticOverflow)?;
       if unlikely(end > data.len()) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let zc = <BetFiller as ZeroPodFixed>::from_bytes(&data[off..end])
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      Ok(BetFiller::from_zc(zc))
+      // SAFETY: slice length equals BET_FILLER_LEN.
+      let filler_view = unsafe { BetFiller::view_unchecked(&data[off..end]) };
+      Ok(BetFiller::own(filler_view))
    }
 
    #[inline(always)]
@@ -212,17 +198,22 @@ impl CashoutAccountData {
       if unlikely(out.len() != expected || n < 1 || n > MAX_NUMBER_OF_MMS || fillers.len() < n) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let hzc = Self::header_to_zc(header);
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(header, &mut out[..CASHOUT_ACCOUNT_HEADER_LEN])?;
       for i in 0..n {
          let off = CASHOUT_ACCOUNT_HEADER_LEN + i * BET_FILLER_LEN;
-         let zc = fillers[i].to_zc();
-         unsafe {
-            core::ptr::write(out.as_mut_ptr().add(off).cast(), zc);
-         }
+         zeropod::write(&fillers[i], &mut out[off..off + BET_FILLER_LEN])?;
       }
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn write_ticket_result(data: &mut [u8], result: BetResult) -> Result<(), ProgramError> {
+      if unlikely(data.len() < CASHOUT_ACCOUNT_HEADER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: header length checked.
+      let cashout_view = unsafe { CashoutAccountHeader::view_unchecked_mut(&mut data[..CASHOUT_ACCOUNT_HEADER_LEN]) };
+      cashout_view.set_result(&result)?;
       Ok(())
    }
 }

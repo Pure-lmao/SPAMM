@@ -113,7 +113,7 @@ fn settle_cashed_out_ticket_invalid_cashout() {
       .program_result
       .is_ok());
    let co = cashout_pda_for(&mm_program_id(), 8001);
-   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id, false);
    upsert_cashout_accounts(&mut env, co, escrow);
    let data = FillCashoutIxData {
       orig_bet_id: bet_id,
@@ -168,7 +168,7 @@ fn grade_cashed_out_original_rejects_non_rollback() {
       .program_result
       .is_ok());
    let co = cashout_pda_for(&mm_program_id(), 8002);
-   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id, false);
    upsert_cashout_accounts(&mut env, co, escrow);
    let data = FillCashoutIxData {
       orig_bet_id: bet_id,
@@ -453,6 +453,7 @@ fn freebet_odds_out_of_range_rfq_and_auction_skip() {
       max_stake: 50_000_000,
       odds_scaled: 20_000,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
    };
    let r = env.run_ix(freebet_fill_rfq_bet_instruction(
       FREEBET_ID_BASIC,
@@ -476,7 +477,21 @@ fn fill_rfq_cashout_expiry_boundary() {
    let max_payment = expected_cashout_payment(10_000_000, bd.payout, 20_000);
    let gs = EventGameState::zeroed();
    env.set_clock_unix_timestamp(10);
-   let sig_ok = sign_rfq_cashout_quote(&user(), 8030, 9301, 10_000_000, max_payment, 10, 1, &gs);
+   let sig_ok = sign_rfq_cashout_quote(
+      &user(),
+      8030,
+      9301,
+      10_000_000,
+      max_payment,
+      10,
+      1,
+      &gs,
+      &bd.market_id,
+      bd.side,
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
+   );
    let co = cashout_pda_for(&mm_program_id(), 9301);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
    let ok = FillRfqCashoutIxData {
@@ -486,6 +501,7 @@ fn fill_rfq_cashout_expiry_boundary() {
       min_payout: 1,
       max_payment,
       offer_expiry: 10,
+      maker_salt: 1,
       event_state_sequence: 1,
       event_game_state: gs,
    };
@@ -508,7 +524,21 @@ fn fill_rfq_cashout_expiry_boundary() {
    let bd = decode_bet(&env, &bet);
    let max_payment = expected_cashout_payment(10_000_000, bd.payout, 20_000);
    env.set_clock_unix_timestamp(10);
-   let sig = sign_rfq_cashout_quote(&user(), 8031, 9302, 10_000_000, max_payment, 9, 1, &gs);
+   let sig = sign_rfq_cashout_quote(
+      &user(),
+      8031,
+      9302,
+      10_000_000,
+      max_payment,
+      9,
+      1,
+      &gs,
+      &bd.market_id,
+      bd.side,
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
+   );
    let co = cashout_pda_for(&mm_program_id(), 9302);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
    let bad = FillRfqCashoutIxData {
@@ -518,6 +548,7 @@ fn fill_rfq_cashout_expiry_boundary() {
       min_payout: 1,
       max_payment,
       offer_expiry: 9,
+      maker_salt: 1,
       event_state_sequence: 1,
       event_game_state: gs,
    };
@@ -565,6 +596,7 @@ fn fill_rfq_bet_mm_not_registered() {
       max_stake: 50_000_000,
       odds_scaled: 20_000,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
    };
    let mut ix = fill_rfq_bet_instruction(
       &data,
@@ -745,7 +777,7 @@ fn claim_cashout_escrow_at_exact_delay() {
       .program_result
       .is_ok());
    let co = cashout_pda_for(&mm_program_id(), 8070);
-   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id, false);
    upsert_cashout_accounts(&mut env, co, escrow);
    env.set_clock_unix_timestamp(1_000);
    let data = FillCashoutIxData {

@@ -1,12 +1,12 @@
 //! Add a `(event_id, period, mkt)` line to an existing netting PDA.
 //!
 //! Accounts (6):
-//! 0. `admin` (writable signer) — pays extra rent if the PDA must grow
+//! 0. `admin` (writable signer) — pays rent when the PDA grows
 //! 1. `mm_program` (readonly)
 //! 2. `mm_config_pda` (readonly)
 //! 3. `netting_pda` (writable)
 //! 4. `rent_sysvar` (readonly)
-//! 5. `system_program` (readonly) — always present; used for System Transfer when the PDA grows
+//! 5. `system_program` (readonly)
 //!
 //! Data: (`event_id: EventId`, `period: u8`, `mkt: u16`)
 
@@ -15,7 +15,8 @@ use pinocchio_log::log;
 
 use crate::{
    helpers::{
-      verify_mm_admin, verify_mm_program_executable, verify_netting_pda, verify_rent_sysvar, verify_signer,
+      verify_mm_admin, verify_mm_program_executable, verify_netting_pda, verify_rent_sysvar,
+      verify_signer, verify_system_program,
    },
    state::{add_netting_line, account_netting::ensure_netting_space_for_extra_line, AddLineToLiabilityNettingIxData},
 };
@@ -36,6 +37,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    };
    
    verify_rent_sysvar(rent_sysvar)?;
+   verify_system_program(system_program)?;
    verify_signer(&admin)?;
    verify_mm_program_executable(&mm_program)?;
    verify_mm_admin(&admin, &mm_program, mm_config_pda)?;

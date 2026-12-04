@@ -1,11 +1,10 @@
-//! Boosted auction parlay fill (disc 31). The user pays the stake. Issuer tokens move only at settle.
+//! Boosted auction fill for a parlay (user pays stake; issuer settles later).
 //!
-//! Accounts: **16** then **6 + 2 × L** (`L` = `num_legs`).
-//! Same fixed prefix as [`super::boosted_fill_bet`].
+//! Accounts: **16** fixed + **6 + 2 × L** MM (`L` = `num_legs`).
 //!
 //! **Fixed (16)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable) — stake source
 //! 4. `issuer_pda` (readonly)
@@ -38,20 +37,22 @@
 
 use pinocchio::{AccountView, ProgramResult, error::ProgramError};
 use pinocchio_log::log;
+use zeropod::Layout;
 
 use crate::{
    errors::SpammError,
    state::PromoType,
    helpers::{
       assert_boost_parlay, clock_unix_timestamp_u32, decode_and_verify_boost, mark_boost_used,
-      verify_boost_before_fill, verify_token_account,
+      verify_boost_before_fill, verify_clock_sysvar, verify_token_account, verify_token_program,
    },
    instructions::{
       fill_bet::FillBetStake,
       fill_parlay::decode_and_run_fill_parlay,
    },
-   readers::read_u64_le_unchecked,
-   state::{split_promo_id_prefix, FillParlayIxData, FILL_PARLAY_IX_HEADER_LEN},
+   state::{
+      split_promo_id_prefix, FillParlayIxHeader, FILL_PARLAY_IX_HEADER_LEN,
+   },
 };
 
 pub const BOOSTED_FILL_PARLAY_IX_DISCRIMINATOR: u8 = 31;
@@ -85,20 +86,25 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    if ix_body.len() < FILL_PARLAY_IX_HEADER_LEN {
       return Err(ProgramError::InvalidInstructionData);
    }
-   let amount = unsafe { read_u64_le_unchecked(ix_body.as_ptr(), 8) };
-   let num_legs = ix_body[FillParlayIxData::NUM_LEGS_OFFSET];
+   // SAFETY: header length checked above.
+   let fill_parlay_header_view = unsafe {
+      FillParlayIxHeader::view_unchecked(&ix_body[..FILL_PARLAY_IX_HEADER_LEN])
+   };
+   let amount = fill_parlay_header_view.amount();
+   let num_legs = fill_parlay_header_view.num_legs();
+   verify_token_program(token_program)?;
+   verify_clock_sysvar(clock_sysvar)?;
    let boost = decode_and_verify_boost(
       boost_pda,
       issuer_pda,
       boost_id,
       mint.address(),
    )?;
-   verify_token_account(false, issuer_ata, issuer_pda, mint, token_program, true)?;
+   verify_token_account(true, issuer_ata, issuer_pda, mint, token_program, true)?;
    let now = clock_unix_timestamp_u32(clock_sysvar)?;
    verify_boost_before_fill(
       &boost,
       user.address(),
-      mint.address(),
       amount,
       num_legs,
       &[],

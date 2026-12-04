@@ -18,10 +18,9 @@ use spamm_aggregator::state::account_parlay_bet::{
    ParlayBetAccountData, ParlayBetAccountHeader, PARLAY_BET_ACCOUNT_DISCRIMINATOR,
 };
 use spamm_aggregator::state::other::{
-   CONFIG_PDA_AUTHORITY_OFFSET, CONFIG_PDA_DISCRIMINATOR, CONFIG_PDA_LEN, CONFIG_PDA_STATUS_OFFSET,
-   MM_ENCUMBRANCE_PDA_DISCRIMINATOR, MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET, MM_ENCUMBRANCE_PDA_LEN,
-   MM_LIST_HEADER_LEN, MM_LIST_PDA_DISCRIMINATOR, MM_LIST_PDA_NUMBER_OF_MMS_OFFSET,
-   MM_LIST_ENTRY_LEN,
+   CONFIG_PDA_DISCRIMINATOR, CONFIG_PDA_LEN, ConfigPdaData, MM_ENCUMBRANCE_PDA_DISCRIMINATOR,
+   MM_ENCUMBRANCE_PDA_LEN, MM_LIST_HEADER_LEN, MM_LIST_PDA_DISCRIMINATOR, MM_LIST_ENTRY_LEN,
+   MmEncumbrancePdaData, MmListPdaData,
 };
 use spamm_aggregator::state::{
    CashoutAccountData, CashoutAccountHeader, EventId, MarketId, NETTING_HEADER_LEN, NETTING_LINE_LEN,
@@ -112,11 +111,7 @@ pub fn read_encumbrance(env: &Env, enc_pda: &Pubkey) -> i64 {
       MM_ENCUMBRANCE_PDA_LEN,
       "encumbrance data len"
    );
-   i64::from_le_bytes(
-      acct.data[MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET..MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET + 8]
-         .try_into()
-         .unwrap(),
-   )
+   MmEncumbrancePdaData::read_encumbrance(&acct.data).expect("read encumbrance") as i64
 }
 
 pub fn read_token_balance(env: &Env, ata: &Pubkey) -> u64 {
@@ -141,11 +136,11 @@ pub fn read_config_authority_status(env: &Env, config_pda: &Pubkey) -> (Pubkey, 
    let acct = env.get_account(config_pda).unwrap_or_else(|| panic!("missing config {config_pda}"));
    assert_eq!(acct.data.len(), CONFIG_PDA_LEN);
    assert_eq!(acct.data[0], CONFIG_PDA_DISCRIMINATOR);
-   let status = acct.data[CONFIG_PDA_STATUS_OFFSET];
+   let status = ConfigPdaData::read_status(&acct.data).expect("read config status");
    let authority = Pubkey::new_from_array(
-      acct.data[CONFIG_PDA_AUTHORITY_OFFSET..CONFIG_PDA_AUTHORITY_OFFSET + ADDRESS_LEN]
-         .try_into()
-         .unwrap(),
+      ConfigPdaData::read_authority(&acct.data)
+         .expect("read config authority")
+         .to_bytes(),
    );
    (authority, status)
 }
@@ -161,8 +156,8 @@ pub fn patch_mm_list_entries(env: &mut Env, mm_list_key: &Pubkey, entries: &[Pub
       .clone();
    acct.data.resize(len, 0);
    acct.data[0] = MM_LIST_PDA_DISCRIMINATOR;
-   acct.data[MM_LIST_PDA_NUMBER_OF_MMS_OFFSET..MM_LIST_PDA_NUMBER_OF_MMS_OFFSET + 2]
-      .copy_from_slice(&(entries.len() as u16).to_le_bytes());
+   MmListPdaData::write_number_of_mms(&mut acct.data, entries.len() as u16)
+      .expect("write mm_list count");
    for (i, pk) in entries.iter().enumerate() {
       let off = MM_LIST_HEADER_LEN + i * MM_LIST_ENTRY_LEN;
       acct.data[off..off + MM_LIST_ENTRY_LEN].copy_from_slice(pk.as_ref());
@@ -176,10 +171,7 @@ pub fn read_mm_list_tail(env: &Env, mm_list_pda: &Pubkey) -> (u16, Vec<Pubkey>) 
       .unwrap_or_else(|| panic!("missing mm_list {mm_list_pda}"));
    assert!(acct.data.len() >= MM_LIST_HEADER_LEN);
    assert_eq!(acct.data[0], MM_LIST_PDA_DISCRIMINATOR);
-   let n = u16::from_le_bytes([
-      acct.data[MM_LIST_PDA_NUMBER_OF_MMS_OFFSET],
-      acct.data[MM_LIST_PDA_NUMBER_OF_MMS_OFFSET + 1],
-   ]);
+   let n = MmListPdaData::read_number_of_mms(&acct.data).expect("read mm_list count");
    let expected_len = MM_LIST_HEADER_LEN + (n as usize) * MM_LIST_ENTRY_LEN;
    assert_eq!(
       acct.data.len(),

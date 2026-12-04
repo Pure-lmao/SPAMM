@@ -181,7 +181,7 @@ fn fill_parlay_num_legs_above_max_rejected() {
    let wire_len = FillParlayIxData::wire_len(2);
    let mut w = vec![0u8; wire_len];
    payload.write_wire(&mut w).unwrap();
-   w[FillParlayIxData::NUM_LEGS_OFFSET] = (MAX_PARLAY_LEGS + 1) as u8;
+   w[spamm_aggregator::state::FILL_PARLAY_IX_HEADER_LEN - 1] = (MAX_PARLAY_LEGS + 1) as u8;
    let mut buf = vec![FILL_PARLAY_IX_DISCRIMINATOR];
    buf.extend_from_slice(&w);
    let ix = solana_instruction::Instruction::new_with_bytes(

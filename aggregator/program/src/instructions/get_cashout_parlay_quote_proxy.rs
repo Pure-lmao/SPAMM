@@ -4,7 +4,7 @@
 //!
 //! **Fixed (4)**
 //! 0. `user` (readonly)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `clock_sysvar` (readonly)
 //! 3. `original_parlay_pda` (readonly)
 //!
@@ -15,23 +15,22 @@
 use core::mem::MaybeUninit;
 
 use pinocchio::{
-   AccountView, ProgramResult, address::address_eq, error::ProgramError,
-   hint::unlikely, instruction::{InstructionAccount, InstructionView},
+   AccountView, ProgramResult, error::ProgramError,
+   hint::unlikely,
 };
 use pinocchio_log::log;
 
 use crate::{
    ID,
-   constants::{MAX_NUMBER_OF_MMS_PROXY, MAX_PARLAY_LEGS, MAX_PARLAY_QUOTE_CPI_ACCOUNTS},
+   constants::{MAX_NUMBER_OF_MMS_PROXY, MAX_PARLAY_LEGS},
    errors::SpammError,
    helpers::{
       set_proxy_cashout_return_data, verify_clock_sysvar, verify_event_state, verify_mm_config_pda,
-      verify_mm_market_data_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_signal_signer, signal_signer_is_real,
+      verify_mm_market_data_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_signal_signer,
       cashout_helpers::{
-         accept_cashout_payment, parse_cashout_quote_return_for_mm, proportional_payout,
-         require_cashout_sequence_at_least, validate_cashout_size,
+         accept_cashout_payment, cpi_get_cashout_quote_parlay, parse_cashout_quote_return_for_mm,
+         proportional_payout, require_cashout_sequence_at_least, validate_cashout_size,
       },
-      fill_helpers::invoke_parlay_quote_cpi,
       freebet_helpers::require_not_promo,
       reject_duplicate_mm_programs, verify_parlay_pda,
    },
@@ -71,7 +70,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    }
    reject_duplicate_mm_programs(mm_accounts, per_mm)?;
 
-   if unlikely(!address_eq(original_parlay_pda.owner(), &ID)) {
+   if unlikely(!original_parlay_pda.owned_by(&ID)) {
       return Err(ProgramError::InvalidAccountData);
    }
 
@@ -205,7 +204,7 @@ fn collect_parlay_cashout_proxy_quotes(
          continue;
       }
 
-      if !cpi_get_cashout_quote_parlay_proxy(
+      if !cpi_get_cashout_quote_parlay(
          num_legs,
          qbuf,
          user,
@@ -252,16 +251,24 @@ fn legs_ok_for_proxy(
    let Ok(raw) = original_parlay_pda.try_borrow() else {
       return false;
    };
+   let data = raw.as_ref();
    for li in 0..num_legs {
-      let Ok(leg) = ParlayBetAccountData::decode_leg(raw.as_ref(), li) else {
+      let off = crate::state::PARLAY_BET_HEADER_LEN + li * crate::state::PARLAY_LEG_WIRE_LEN;
+      let Ok(market_wire) = <&[u8; crate::state::MARKET_ID_LEN]>::try_from(
+         &data[off..off + crate::state::MARKET_ID_LEN],
+      ) else {
          return false;
       };
-      let mid = &leg.market_id;
-      if !verify_mm_market_data_pda(&leg_accounts[2 * li], mm_program, &mid.as_bytes())
+      let Ok(event_wire) = <&[u8; crate::state::EventId::WIRE_SIZE]>::try_from(
+         &data[off..off + crate::state::EventId::WIRE_SIZE],
+      ) else {
+         return false;
+      };
+      if !verify_mm_market_data_pda(&leg_accounts[2 * li], mm_program, market_wire)
          || !verify_event_state(
             &leg_accounts[2 * li + 1],
             mm_program,
-            &mid.event_id.as_wire_bytes(),
+            event_wire,
             &parsed.snapshots[li].event_game_state,
             parsed.snapshots[li].event_state_sequence,
          )
@@ -270,46 +277,4 @@ fn legs_ok_for_proxy(
       }
    }
    true
-}
-
-#[inline(never)]
-fn cpi_get_cashout_quote_parlay_proxy(
-   num_legs: usize,
-   data: &[u8],
-   user: &AccountView,
-   signal_signer: &AccountView,
-   clock_sysvar: &AccountView,
-   mm_program: &AccountView,
-   mm_config: &AccountView,
-   mm_buf: &AccountView,
-   leg_accounts: &[AccountView],
-) -> bool {
-   let nmeta = 5 + 2 * num_legs;
-   if nmeta > MAX_PARLAY_QUOTE_CPI_ACCOUNTS || leg_accounts.len() < 2 * num_legs {
-      return false;
-   }
-   let signal_is_signer = signal_signer_is_real(signal_signer);
-   let mut metas = [const { MaybeUninit::<InstructionAccount>::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
-   metas[0].write(InstructionAccount::new(user.address(), false, false));
-   metas[1].write(InstructionAccount::new(signal_signer.address(), false, signal_is_signer));
-   metas[2].write(InstructionAccount::new(clock_sysvar.address(), false, false));
-   metas[3].write(InstructionAccount::new(mm_config.address(), false, false));
-   metas[4].write(InstructionAccount::new(mm_buf.address(), true, false));
-   for i in 0..num_legs {
-      metas[5 + 2 * i].write(InstructionAccount::new(leg_accounts[2 * i].address(), false, false));
-      metas[6 + 2 * i].write(InstructionAccount::new(
-         leg_accounts[2 * i + 1].address(),
-         false,
-         false,
-      ));
-   }
-   let metas_init = unsafe {
-      core::slice::from_raw_parts(metas.as_ptr().cast::<InstructionAccount>(), nmeta)
-   };
-   let ix = InstructionView {
-      program_id: mm_program.address(),
-      accounts: metas_init,
-      data,
-   };
-   invoke_parlay_quote_cpi(num_legs, &ix, user, signal_signer, clock_sysvar, mm_config, mm_buf, leg_accounts)
 }

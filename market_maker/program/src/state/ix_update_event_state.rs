@@ -2,7 +2,7 @@ use core::result::Result;
 
 use pinocchio::error::ProgramError;
 use spamm_aggregator::state::{EventGameState, EventId};
-use zeropod::ZeroPodFixed;
+
 /// Bytes after the router `u8` in `spamm_market_maker::lib.rs` (not including that discriminator).
 ///
 /// Wire layout:
@@ -29,11 +29,7 @@ impl UpdateEventStateIxPayload {
          .ok_or(ProgramError::InvalidInstructionData)?;
       let b = EventId::WIRE_SIZE;
       let sequence = u16::from_le_bytes([data[b], data[b + 1]]);
-      let gs_zc = <EventGameState as ZeroPodFixed>::from_bytes(
-         &data[EventId::WIRE_SIZE + 2..EventId::WIRE_SIZE + 2 + 8],
-      )
-      .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let game_state = EventGameState::from_zc(gs_zc);
+      let game_state = EventGameState::decode(&data[EventId::WIRE_SIZE + 2..])?;
       Ok(Self {
          event_id,
          sequence,

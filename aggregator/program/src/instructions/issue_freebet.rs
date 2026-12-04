@@ -18,12 +18,10 @@ use pinocchio::{
    error::ProgramError, hint::unlikely,
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
-
 use crate::{
    ID, helpers::{
       min_amount_for_decimals,
-      clock_unix_timestamp_u32, ensure_pda_unused, find_freebet_pda, freebet_helpers::{freebet_space, verify_freebet_issuer_pda}, get_rent, verify_clock_sysvar, verify_mint, verify_rent_sysvar, verify_signer, verify_system_program,
+      clock_unix_timestamp_u32, create_pda_account, ensure_pda_unused, find_freebet_pda, freebet_helpers::{freebet_space, verify_freebet_issuer_pda}, get_rent, verify_clock_sysvar, verify_mint, verify_rent_sysvar, verify_signer, verify_system_program,
    }, state::{
       validate_amount_over_min,
       FREEBET_ACCOUNT_DISCRIMINATOR, FREEBET_ACCOUNT_SEED, FreebetAccountData, FreebetAccountHeader, PromoState, IssueFreebetIxData, bump_open_count,
@@ -92,14 +90,14 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    ];
    let signers = [Signer::from(&signer_seeds)];
    let space = freebet_space(num_mms, num_operators) as u64;
-   CreateAccount {
-      from: auth,
-      to: freebet_pda,
-      lamports: get_rent(rent_sysvar, space)?,
+   create_pda_account(
+      auth,
+      freebet_pda,
+      get_rent(rent_sysvar, space)?,
       space,
-      owner: &ID,
-   }
-   .invoke_signed(&signers)?;
+      &ID,
+      &signers,
+   )?;
 
    let header = FreebetAccountHeader {
       discriminator: FREEBET_ACCOUNT_DISCRIMINATOR,

@@ -21,12 +21,12 @@ anchor-debug = []
 idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
 
 [dependencies]
-anchor-lang = { version = "0.32.1", features = ["init-if-needed"] }
-anchor-spl = "0.32.1"
-pinocchio = { version = "0.11.1", default-features = false, features = ["copy"] }
+anchor-lang = { version = "0.32.3", features = ["init-if-needed"] }
+anchor-spl = "0.32.3"
+pinocchio = { version = "0.12", default-features = false, features = ["copy"] }
 solana-sdk-ids = "2"
 spamm_aggregator = { path = "../../aggregator/program", default-features = false }
-zeropod = { version = "0.3.4", features = ["solana-address"] }
+zeropod = { version = "0.4.0", default-features = false, features = ["solana-address", "solana-program-error"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [

@@ -1,18 +1,18 @@
 //! Promo issuer PDA, per-mint ATAs, and withdraw.
 //!
-//! `init_promo_issuer` (160) — create the issuer PDA only. Data: none.
+//! `init_promo_issuer` — create the issuer PDA. Data: none.
 //! **Accounts (4)**
 //! 0. `auth` (writable signer)
 //! 1. `issuer_pda` (writable)
 //! 2. `rent_sysvar` (readonly)
 //! 3. `system_program` (readonly)
 //!
-//! `remove_promo_issuer` (161) — close the PDA when `open_count == 0`. Close every ATA first. Data: none.
+//! `remove_promo_issuer` — close the issuer PDA (when `open_count == 0`). Data: none.
 //! **Accounts (2)**
 //! 0. `auth` (writable signer)
 //! 1. `issuer_pda` (writable)
 //!
-//! `withdraw_freebet_funds` (162) — auth-only transfer out of one issuer ATA. Data: `amount: u64`.
+//! `withdraw_freebet_funds` — transfer from one issuer ATA to `dest_ata`. Data: `amount: u64`.
 //! **Accounts (6)**
 //! 0. `auth` (signer)
 //! 1. `issuer_pda` (readonly)
@@ -21,7 +21,7 @@
 //! 4. `mint` (readonly)
 //! 5. `token_program` (readonly)
 //!
-//! `create_promo_issuer_ata` (163) — create the issuer ATA for one mint. Call again for each extra mint. Data: none.
+//! `create_promo_issuer_ata` — create the issuer ATA for one mint. Data: none.
 //! **Accounts (7)**
 //! 0. `auth` (writable signer)
 //! 1. `issuer_pda` (readonly)
@@ -31,7 +31,7 @@
 //! 5. `associated_token_program` (readonly)
 //! 6. `system_program` (readonly)
 //!
-//! `close_promo_issuer_ata` (164) — drain and close one issuer ATA. Requires `open_count == 0`. Data: none.
+//! `close_promo_issuer_ata` — drain and close one issuer ATA (when `open_count == 0`). Data: none.
 //! **Accounts (6)**
 //! 0. `auth` (writable signer)
 //! 1. `issuer_pda` (readonly) — signs the close
@@ -46,14 +46,14 @@ use pinocchio::{
 };
 use pinocchio_associated_token_account::instructions::CreateIdempotent as CreateAta;
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
 use pinocchio_token::instructions::Transfer;
 
 use crate::{
    ID,
    helpers::{
-      close_pda_return_rent, ensure_pda_unused, find_freebet_issuer_pda, get_rent, safe_close_ata, verify_associated_token_program,
-      verify_mint, verify_rent_sysvar, verify_signer, verify_system_program, verify_token_account, verify_token_program,
+      close_pda_return_rent, create_pda_account, ensure_pda_unused, find_freebet_issuer_pda, get_rent,
+      safe_close_ata, verify_associated_token_program, verify_mint, verify_rent_sysvar, verify_signer,
+      verify_system_program, verify_token_account, verify_token_program,
       freebet_helpers::{get_issuer_open_count, issuer_signer_seeds, verify_freebet_issuer_pda},
       get_token_account_balance,
    },
@@ -102,14 +102,14 @@ pub fn process_init(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult 
    let seeds = issuer_signer_seeds(auth.address(), &bump_bytes);
    let signers = [Signer::from(&seeds)];
 
-   CreateAccount {
-      from: auth,
-      to: issuer_pda,
-      lamports: get_rent(rent_sysvar, PROMO_ISSUER_LEN as u64)?,
-      space: PROMO_ISSUER_LEN as u64,
-      owner: &ID,
-   }
-   .invoke_signed(&signers)?;
+   create_pda_account(
+      auth,
+      issuer_pda,
+      get_rent(rent_sysvar, PROMO_ISSUER_LEN as u64)?,
+      PROMO_ISSUER_LEN as u64,
+      &ID,
+      &signers,
+   )?;
 
    let body = PromoIssuer {
       discriminator: PROMO_ISSUER_DISCRIMINATOR,
@@ -197,7 +197,6 @@ pub fn process_create_ata(accounts: &mut [AccountView], data: &[u8]) -> ProgramR
       token_program,
    }
    .invoke()?;
-   verify_token_account(true, issuer_ata, issuer_pda, mint, token_program, true)?;
    Ok(())
 }
 

@@ -16,7 +16,7 @@
 //! 6. `config_pda` (readonly)
 //! 7. `mint` (readonly)
 //! 8. `token_program` (readonly)
-//! 9. `cashout_escrow_pda` (readonly) — must be unused for this ticket
+//! 9. `cashout_escrow_pda` (readonly) — unused for this ticket (or system program)
 //! 10. `dest_encumbrance` (writable on cashout) — filling MM encumbrance when settling a cashout; ignored otherwise
 //!
 //! Per filler:
@@ -44,8 +44,8 @@ use crate::{
    }, errors::SpammError, helpers::{
       bump_open_cashout_tickets, calc_potential_profit, cashout_helpers::require_no_live_cashout_escrow, close_pda_return_rent, freebet_helpers::require_not_promo, get_encumbrance, get_token_account_balance, push_bet_ata_out, verify_bet_pda, verify_cashout_pda, verify_config_pda, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_netting_pda, verify_signer, verify_token_account, verify_token_program,
    }, state::{
-      BET_ACCOUNT_SEED, BetAccountData, BetAccountHeader, BetFiller, CASHOUT_ACCOUNT_DISCRIMINATOR, CASHOUT_ACCOUNT_SEED, CashoutAccountData, account_bet::BetResult, account_netting::apply_settle_netting, other::{MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET, MM_ENCUMBRANCE_PDA_SEED},
-   }, writers::write_u64_le_unchecked,
+      BET_ACCOUNT_SEED, BetAccountData, BetAccountHeader, BetFiller, CASHOUT_ACCOUNT_DISCRIMINATOR, CASHOUT_ACCOUNT_SEED, CashoutAccountData, account_bet::BetResult, account_netting::apply_settle_netting, other::{MM_ENCUMBRANCE_PDA_SEED, MmEncumbrancePdaData},
+   },
 };
 
 pub const SETTLE_BET_IX_DISCRIMINATOR: u8 = 110;
@@ -63,17 +63,23 @@ pub(crate) struct SettleBetTicket {
 pub(crate) fn decode_settle_bet_ticket(
    bet_account: &AccountView,
    fillers_buf: &mut [MaybeUninit<BetFiller>],
-   allow_cashout: bool,
+   reject_cashout_err: Option<SpammError>,
 ) -> Result<SettleBetTicket, ProgramError> {
-   if unlikely(!address_eq(bet_account.owner(), &ID)) {
+   if unlikely(!bet_account.owned_by(&ID)) {
       log!("settle_bet: bet account must be owned by this program");
       return Err(ProgramError::InvalidAccountOwner);
    }
+   if unlikely(bet_account.is_data_empty()) {
+      log!("settle_bet: bet account data is empty");
+      return Err(ProgramError::InvalidAccountData);
+   }
    let disc = unsafe { *bet_account.data_ptr() };
    let is_cashout = disc == CASHOUT_ACCOUNT_DISCRIMINATOR;
-   if !allow_cashout && is_cashout {
-      log!("settle_bet: cashout tickets are not freebets");
-      return Err(SpammError::InvalidFreebet.into());
+   if let Some(err) = reject_cashout_err {
+      if is_cashout {
+         log!("settle_bet: cashout tickets are not promo tickets");
+         return Err(err.into());
+      }
    }
 
    if is_cashout {
@@ -173,9 +179,9 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       is_cashout,
       escrow_owner,
       escrow_bet_id,
-   } = decode_settle_bet_ticket(bet_account, &mut fillers_buf, true)?;
+   } = decode_settle_bet_ticket(bet_account, &mut fillers_buf, None)?;
    verify_mint(&mint, &header.market_id.mint)?;
-   require_no_live_cashout_escrow(cashout_escrow_pda, &escrow_owner, escrow_bet_id)?;
+   require_no_live_cashout_escrow(cashout_escrow_pda, &escrow_owner, escrow_bet_id, false)?;
    let num_fillers = header.num_fillers as usize;
    let fillers = unsafe {
       core::slice::from_raw_parts(fillers_buf.as_ptr().cast::<BetFiller>(), num_fillers)
@@ -243,16 +249,6 @@ pub(crate) fn user_stake_from_bet_ata(result: BetResult, amount: u64) -> Result<
    }
 }
 
-/// Profit the market-maker liability ATAs pay the user for this result.
-pub(crate) fn sum_mm_profit_paid(result: BetResult, fillers: &[BetFiller]) -> Result<u64, ProgramError> {
-   let mut sum = 0u64;
-   for filler in fillers {
-      let (profit, _) = filler_token_amounts(result, filler)?;
-      sum = sum.checked_add(profit).ok_or(ProgramError::ArithmeticOverflow)?;
-   }
-   Ok(sum)
-}
-
 /// Per-filler token legs: `(liability → user, bet ATA → liability ATA)`.
 fn filler_token_amounts(result: BetResult, filler: &BetFiller) -> Result<(u64, u64), ProgramError> {
    match result {
@@ -286,12 +282,9 @@ pub(crate) fn unwind_encumbrance(mm_encumbrance_pda: &mut AccountView, delta: u6
    }
    let encumbrance = get_encumbrance(mm_encumbrance_pda)?
       .checked_sub(delta).ok_or(ProgramError::ArithmeticOverflow)?;
-   unsafe {
-      write_u64_le_unchecked(
-         mm_encumbrance_pda.data_mut_ptr(),
-         MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET,
-         encumbrance
-      );
+   {
+      let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
+      MmEncumbrancePdaData::write_encumbrance(enc_data.as_mut(), encumbrance)?;
    }
    Ok(())
 }
@@ -363,7 +356,7 @@ pub(crate) fn settle_fillers<'a>(
    token_program: &'a AccountView,
    filler_accounts: &'a [AccountView],
    account_seed: &'static [u8],
-) -> ProgramResult {
+) -> Result<u64, ProgramError> {
    let bet_id_bytes = header.bet_id.to_le_bytes();
    let bet_bump_bytes = [header.bump];
    let bet_account_signer_seeds = [
@@ -388,6 +381,7 @@ pub(crate) fn settle_fillers<'a>(
    )?;
 
    let num_fillers = fillers.len();
+   let mut total_mm_profit = 0u64;
    for i in 0..num_fillers {
       let filler = fillers[i];
       // Partial cashout can leave a slot at 0. Keep the filler for revert-by-index; skip work.
@@ -420,6 +414,9 @@ pub(crate) fn settle_fillers<'a>(
 
       let (liability_to_user, bet_to_liability) =
          filler_token_amounts(header.result, &filler)?;
+      total_mm_profit = total_mm_profit
+         .checked_add(liability_to_user)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
 
       // Win (or half-win): pay profit from this MM's reserved liability.
       // Cashout dest is the filling MM liability ATA (may equal this ATA when the same MM cashed out).
@@ -488,8 +485,12 @@ pub(crate) fn settle_fillers<'a>(
          n_signers += 1;
       }
    }
-   batch.invoke_signed(unsafe {
-      core::slice::from_raw_parts(signers.as_ptr().cast::<Signer>(), n_signers)
-   })?;
-   Ok(())
+   // SAFETY: batch accounts/signers validated by settle path above.
+   unsafe {
+      batch.invoke_signed_unchecked(core::slice::from_raw_parts(
+         signers.as_ptr().cast::<Signer>(),
+         n_signers,
+      ))?;
+   }
+   Ok(total_mm_profit)
 }

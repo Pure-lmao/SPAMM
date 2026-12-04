@@ -13,16 +13,15 @@ use pinocchio::{
    error::ProgramError, hint::unlikely,
 };
 use pinocchio_log::log;
+use zeropod::Layout;
 use crate::{
    mm_helpers::{find_event_state_pda, verify_mm_config_auth},
    state::decode_close_event_id,
 };
 use spamm_aggregator::{
    helpers::{close_pda_return_rent, verify_signer, verify_system_program},
-   readers::read_u8_unchecked,
    state::{
-      EVENT_STATE_DISCRIMINATOR, EVENT_STATE_DISCRIMINATOR_OFFSET, EVENT_STATE_BUMP_OFFSET,
-      EVENT_STATE_HEADER_LEN,
+      EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EventStateData,
    },
 };
 
@@ -57,18 +56,23 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Err(ProgramError::InvalidSeeds);
    }
 
-   if unlikely(event_state_pda.data_len() < EVENT_STATE_HEADER_LEN) {
+   let data = event_state_pda.try_borrow()?;
+   if unlikely(data.len() < EVENT_STATE_HEADER_LEN) {
       log!("close_event: event state data length invalid");
       return Err(ProgramError::InvalidAccountData);
    }
-   if unlikely(unsafe { read_u8_unchecked(event_state_pda.data_ptr(), EVENT_STATE_DISCRIMINATOR_OFFSET) } != EVENT_STATE_DISCRIMINATOR) {
+   // SAFETY: header length checked.
+   let event_state_view =
+      unsafe { EventStateData::view_unchecked(&data[..EVENT_STATE_HEADER_LEN]) };
+   if unlikely(event_state_view.discriminator() != EVENT_STATE_DISCRIMINATOR) {
       log!("close_event: event state discriminator invalid");
       return Err(ProgramError::InvalidAccountData);
    }
-   if unlikely(unsafe { read_u8_unchecked(event_state_pda.data_ptr(), EVENT_STATE_BUMP_OFFSET) } != bump) {
+   if unlikely(event_state_view.bump() != bump) {
       log!("close_event: bump mismatch");
-      return Err(ProgramError::InvalidAccountData);   
+      return Err(ProgramError::InvalidAccountData);
    }
+   drop(data);
 
    close_pda_return_rent(event_state_pda, auth)
 }

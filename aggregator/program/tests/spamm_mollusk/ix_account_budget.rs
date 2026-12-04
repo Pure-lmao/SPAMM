@@ -200,6 +200,7 @@ fn fill_rfq_parlay_forty_legs_safe_odds() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: MAX_RFQ_PARLAY_LEGS as u8,
       legs: Box::new(table),
    };

@@ -1,4 +1,4 @@
-//! Settle a graded freebet parlay (disc 113).
+//! Settle a graded freebet parlay.
 //! Stake / dust → issuer ATA; profit → user ATA. Then reinstate or consume the freebet PDA.
 //!
 //! Accounts: **18**
@@ -32,7 +32,7 @@ use crate::{
    helpers::{
       clock_unix_timestamp_u32, freebet_helpers::{
          apply_freebet_settle_state, require_is_freebet, verify_freebet_settle_preamble,
-      }, verify_clock_sysvar,
+      }, min_amount_for_decimals, verify_clock_sysvar,
    },
    instructions::settle_parlay::{decode_settle_parlay_ticket, settle_parlay_core},
 };
@@ -64,6 +64,9 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
+   crate::helpers::verify_signer(signer)?;
+   crate::helpers::verify_config_pda(our_config_pda, true)?;
+   crate::helpers::verify_token_program(token_program)?;
    verify_clock_sysvar(clock_sysvar)?;
 
    let (ticket, _is_cashout) = decode_settle_parlay_ticket(bet_account, true)?;
@@ -79,7 +82,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       token_program,
    )?;
 
-   let (result, amount, _) = settle_parlay_core(
+   let (result, amount, _, decimals) = settle_parlay_core(
       signer,
       bet_account,
       bet_ata,
@@ -99,11 +102,13 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       true,
       Some(ticket),
    )?;
+   let min_stake = min_amount_for_decimals(decimals);
 
    let now = clock_unix_timestamp_u32(clock_sysvar)?;
    apply_freebet_settle_state(
       result,
       amount,
+      min_stake,
       now,
       freebet_pda,
       issuer_pda,

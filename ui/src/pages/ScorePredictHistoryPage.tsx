@@ -4,8 +4,6 @@ import {
    createSolanaRpc,
    createSolanaRpcSubscriptions,
    address,
-   getSignatureFromTransaction,
-   sendAndConfirmTransactionFactory,
    type Rpc,
    type SolanaRpcApi,
 } from '@solana/kit';
@@ -20,7 +18,7 @@ import {
    getPredictionsByUser,
    type PredictionKind,
 } from 'spamm-score-predict-sdk';
-import { resolveAppHttpRpcUrl, buildSignV1Transaction, httpToWsRpcUrl } from '../betting/txPipeline';
+import { broadcastUserTransaction, resolveAppHttpRpcUrl, buildSignV1Transaction, httpToWsRpcUrl } from '../betting/txPipeline';
 import { fetchContestById, fetchContestHistory } from '../scorePredict/fetchContest';
 import type { ApiPredictionContest } from '../scorePredict/types';
 import '../scorePredict/scorePredict.css';
@@ -130,13 +128,8 @@ export function ScorePredictHistoryPage(): ReactElement {
          });
          const httpUrl = resolveAppHttpRpcUrl();
          const subs = createSolanaRpcSubscriptions(httpToWsRpcUrl(httpUrl));
-         const sendAndConfirm = sendAndConfirmTransactionFactory({
-            rpc,
-            rpcSubscriptions: subs,
-         } as never);
-         await sendAndConfirm(signed as never, { commitment: 'confirmed' });
+         await broadcastUserTransaction(rpc, subs, signed);
          requestWalletBalanceRefresh();
-         getSignatureFromTransaction(signed);
          setSelectedContestIds(new Set());
          await load();
       } catch (e) {

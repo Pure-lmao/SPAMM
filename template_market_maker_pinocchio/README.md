@@ -1,5 +1,7 @@
 This program is provided as a clean base for building a market maker program from. It will be audited in future to give you peace of mind that it is secure. It currently returns quotes of 0 for all requests. To build upon it, all you need to do is implement the placeholder functions in `src/price/` (`single`, `parlay`, `cashout_single`, `cashout_parlay`), change the `constants.rs` to be based on your program id, and change the market data pda struct/init/update functions to suit the quoting method you wish to use. It currently uses a basic function for market data pda updates, but you probably want to use something like a Doppler update, like in the program in the `market_maker` example. This means updates take fewer CUs.
 
+**Aggregator wiring (SDK helpers in `sdk/ts/src/aggregator.ts`):** after `init_program` / `create_token_account`, call aggregator `register_mm`, then `init_mm_mint_vault` per mint. For RFQ, also `create_rfq_register` and set `rfq_signer`. On quote / RFQ fill CPIs, account index 1 is `signal_signer` (system program = no signal). The aggregator authenticates it on the outer tx and always CPIs it **without** the signer bit — this template must not require `is_signer` on that account.
+
 
 The most basic system for odds might be something like setting each outcome odds in the market data pda, and quoting up to a market exposure limit:
 

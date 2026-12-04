@@ -107,6 +107,7 @@ fn fill_rfq_bet_short_transfer_insufficient_liquidity() {
       event_game_state: EventGameState::zeroed(),
       max_stake: 50_000_000,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
    };
    let snap = env.snapshot_accounts(&[user_collateral_ata()]);
    let r = env.run_ix(fill_rfq_bet_instruction_for(

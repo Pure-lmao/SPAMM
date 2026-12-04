@@ -1,5 +1,5 @@
 import { getCloseEventIx, getCreateTokenAccountIx, getForceClosePdaIx, getInitEventIx, getInitMarketIx, getInitProgramIx, getMmConfigData, getMmMarketData, getMmReturnDataDecoder, getSetRfqSignerIx, getUpdateEventStateIx, getUpdateOracleIx, MARKET_MAKER_PROGRAM_ID, type EventId, type MarketId, type Sport, getWithdrawFromTokenAccountIx, ODDS_SCALE, getMmGetQuoteParlayIx } from 'spamm-market-maker-sdk';
-import { getCloseNettingAccountIx, getCreateNettingAccountIx, getEventStateData, getInitMmMintVaultIx, getMmEncumbranceData, getRegisterMmIx, getNettingAccountData, getMmGetQuoteIx, getAddLineToNettingAccountIx, getRemoveLineFromNettingAccountIx, getMmLiabilityAtaBalance, getWithdrawFromLiabilityAccountIx, getMmTokenAtaBalance, getEventStatePda, getEventGameState, decodeGetParlayQuoteReturnWire, getGetParlayQuoteReturnWireDecoder, type RfqBetMessageInput, signRfqBetQuote, signRfqParlayQuote, type RfqParlayMessageInput, getMmConfigPda, getMmQuoteBufferPda, getMmParlayQuoteBufferPda } from 'spamm-aggregator-sdk';
+import { getCloseNettingAccountIx, getCreateNettingAccountIx, getEventStateData, getInitMmMintVaultIx, getMmEncumbranceData, getMmInfoData, getMmInfoPda, getRegisterMmIx, getNettingAccountData, getMmGetQuoteIx, getAddLineToNettingAccountIx, getRemoveLineFromNettingAccountIx, getMmLiabilityAtaBalance, getWithdrawFromLiabilityAccountIx, getMmTokenAtaBalance, getEventStatePda, getEventGameState, decodeGetParlayQuoteReturnWire, getGetParlayQuoteReturnWireDecoder, type RfqBetMessageInput, signRfqBetQuote, signRfqParlayQuote, type RfqParlayMessageInput, getMmConfigPda, getMmQuoteBufferPda, getMmParlayQuoteBufferPda } from 'spamm-aggregator-sdk';
 import { loadKeypairSignerFromJsonFile } from './utils';
 import { createRpcClients, sendAndConfirmInstructions, simulateTransaction } from './txSend.ts';
 import { getU32Encoder, getU64Encoder, type Address } from '@solana/kit';
@@ -299,6 +299,13 @@ async function setRfqSigner(rfqSigner: Address) {
    return txResult;
 }
 // setRfqSigner(ADMIN_SIGNER.address).catch(console.error);
+
+async function logMmInfo() {
+   const [pda] = await getMmInfoPda(MARKET_MAKER_PROGRAM_ID);
+   const info = await getMmInfoData(clients.rpc, pda);
+   console.log('mm_info', pda, info);
+}
+// logMmInfo().catch(console.error);
 
 export async function signRfqBet(rfqBet: RfqBetMessageInput) {
    const signedRfq = await signRfqBetQuote(ADMIN_SIGNER, rfqBet);

@@ -2,18 +2,15 @@
 //! Packed [`ZeroPod`] structs, same as instruction / account wires.
 
 use pinocchio::{Address, error::ProgramError};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::ZeroPod;
 
 use crate::{
-   constants::{
-      MAX_RFQ_PARLAY_LEGS, 
-      RFQ_NETWORK_DOMAIN
-   },
+   constants::{ADDRESS_LEN, MAX_RFQ_PARLAY_LEGS, RFQ_NETWORK_DOMAIN},
+   state::MARKET_ID_LEN,
 };
 
 use super::{
    ids::MarketId,
-   ix_fill_parlay_cashout::{CashoutSnapshot, CASHOUT_SNAPSHOT_LEN},
    mm_parlay_quote::{write_parlay_leg_quoted, ParlayLegQuoted, PARLAY_LEG_QUOTED_LEN},
    other::EventGameState,
 };
@@ -39,39 +36,38 @@ pub struct RfqBetMessage {
    pub max_stake: u64,
    pub odds_scaled: u32,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
    pub mm_program_id: Address,
 }
 
-pub const RFQ_BET_MESSAGE_LEN: usize = <RfqBetMessage as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(RfqBetMessage;
+   network_domain: 1,
+   kind: 1,
+   user: ADDRESS_LEN,
+   bet_id: 8,
+   market_id: MARKET_ID_LEN,
+   event_game_state: 8,
+   event_state_sequence: 2,
+   side: 1,
+   max_stake: 8,
+   odds_scaled: 4,
+   offer_expiry: 4,
+   maker_salt: 8,
+   mm_program_id: ADDRESS_LEN,
+);
+
+pub const RFQ_BET_MESSAGE_LEN: usize = match RfqBetMessage::SIZE {
+   Some(n) => n,
+   None => panic!("RfqBetMessage must be fixed-size"),
+};
 
 impl RfqBetMessage {
-   #[inline(always)]
-   fn to_zc(&self) -> RfqBetMessageZc {
-      RfqBetMessageZc {
-         network_domain: self.network_domain,
-         kind: self.kind,
-         user: self.user,
-         bet_id: self.bet_id.into(),
-         market_id: self.market_id.to_zc(),
-         event_game_state: self.event_game_state.to_zc(),
-         event_state_sequence: self.event_state_sequence.into(),
-         side: self.side,
-         max_stake: self.max_stake.into(),
-         odds_scaled: self.odds_scaled.into(),
-         offer_expiry: self.offer_expiry.into(),
-         mm_program_id: self.mm_program_id,
-      }
-   }
-
    #[inline(always)]
    pub fn write_wire(&self, out: &mut [u8]) -> Result<(), ProgramError> {
       if out.len() != RFQ_BET_MESSAGE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 }
@@ -87,37 +83,36 @@ pub struct RfqParlayMessageHeader {
    pub max_stake: u64,
    pub odds_scaled: u32,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
    pub mm_program_id: Address,
    pub num_legs: u8,
 }
 
-pub const RFQ_PARLAY_MESSAGE_HEADER_LEN: usize = <RfqParlayMessageHeader as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(RfqParlayMessageHeader;
+   network_domain: 1,
+   kind: 1,
+   user: ADDRESS_LEN,
+   bet_id: 8,
+   max_stake: 8,
+   odds_scaled: 4,
+   offer_expiry: 4,
+   maker_salt: 8,
+   mm_program_id: ADDRESS_LEN,
+   num_legs: 1,
+);
+
+pub const RFQ_PARLAY_MESSAGE_HEADER_LEN: usize = match RfqParlayMessageHeader::SIZE {
+   Some(n) => n,
+   None => panic!("RfqParlayMessageHeader must be fixed-size"),
+};
 
 impl RfqParlayMessageHeader {
-   #[inline(always)]
-   fn to_zc(&self) -> RfqParlayMessageHeaderZc {
-      RfqParlayMessageHeaderZc {
-         network_domain: self.network_domain,
-         kind: self.kind,
-         user: self.user,
-         bet_id: self.bet_id.into(),
-         max_stake: self.max_stake.into(),
-         odds_scaled: self.odds_scaled.into(),
-         offer_expiry: self.offer_expiry.into(),
-         mm_program_id: self.mm_program_id,
-         num_legs: self.num_legs,
-      }
-   }
-
    #[inline(always)]
    pub fn write_header(&self, out: &mut [u8]) -> Result<(), ProgramError> {
       if out.len() != RFQ_PARLAY_MESSAGE_HEADER_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 
@@ -128,10 +123,7 @@ impl RfqParlayMessageHeader {
       if out.len() != expected || legs.len() != n {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, &mut out[..RFQ_PARLAY_MESSAGE_HEADER_LEN])?;
       write_parlay_leg_quoted(&mut out[RFQ_PARLAY_MESSAGE_HEADER_LEN..], legs)
    }
 }
@@ -143,7 +135,7 @@ pub const fn rfq_parlay_message_len(num_legs: usize) -> usize {
 
 pub const RFQ_PARLAY_MESSAGE_LEN: usize = rfq_parlay_message_len(MAX_RFQ_PARLAY_LEGS);
 
-/// Single-bet cashout RFQ signed message.
+/// Single-bet cashout RFQ signed message (binds ticket economics + quote terms).
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
 pub struct RfqCashoutMessage {
@@ -155,45 +147,55 @@ pub struct RfqCashoutMessage {
    pub amount: u64,
    pub max_payment: u64,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
    pub event_state_sequence: u16,
    pub event_game_state: EventGameState,
+   pub market_id: MarketId,
+   pub side: u8,
+   pub orig_amount: u64,
+   pub orig_payout: u64,
+   pub orig_timestamp: u32,
    pub mm_program_id: Address,
 }
 
-pub const RFQ_CASHOUT_MESSAGE_LEN: usize = <RfqCashoutMessage as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(RfqCashoutMessage;
+   network_domain: 1,
+   kind: 1,
+   user: ADDRESS_LEN,
+   orig_bet_id: 8,
+   cashout_id: 8,
+   amount: 8,
+   max_payment: 8,
+   offer_expiry: 4,
+   maker_salt: 8,
+   event_state_sequence: 2,
+   event_game_state: 8,
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   orig_amount: 8,
+   orig_payout: 8,
+   orig_timestamp: 4,
+   mm_program_id: ADDRESS_LEN,
+);
+
+pub const RFQ_CASHOUT_MESSAGE_LEN: usize = match RfqCashoutMessage::SIZE {
+   Some(n) => n,
+   None => panic!("RfqCashoutMessage must be fixed-size"),
+};
 
 impl RfqCashoutMessage {
-   #[inline(always)]
-   fn to_zc(&self) -> RfqCashoutMessageZc {
-      RfqCashoutMessageZc {
-         network_domain: self.network_domain,
-         kind: self.kind,
-         user: self.user,
-         orig_bet_id: self.orig_bet_id.into(),
-         cashout_id: self.cashout_id.into(),
-         amount: self.amount.into(),
-         max_payment: self.max_payment.into(),
-         offer_expiry: self.offer_expiry.into(),
-         event_state_sequence: self.event_state_sequence.into(),
-         event_game_state: self.event_game_state.to_zc(),
-         mm_program_id: self.mm_program_id,
-      }
-   }
-
    #[inline(always)]
    pub fn write_wire(&self, out: &mut [u8]) -> Result<(), ProgramError> {
       if out.len() != RFQ_CASHOUT_MESSAGE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 }
 
-/// Parlay cashout RFQ prefix; trailing bytes are [`CashoutSnapshot`] × `num_legs`.
+/// Parlay cashout RFQ prefix; trailing bytes are [`ParlayLegQuoted`] × `num_legs`
+/// (ticket market/side/odds + live cashout snapshot event state).
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
 pub struct RfqCashoutParlayMessageHeader {
@@ -205,51 +207,64 @@ pub struct RfqCashoutParlayMessageHeader {
    pub amount: u64,
    pub max_payment: u64,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
+   pub filler_address: Address,
+   pub orig_amount: u64,
+   pub orig_payout: u64,
+   pub orig_timestamp: u32,
    pub mm_program_id: Address,
    pub num_legs: u8,
 }
 
+crate::assert_wire_fields!(RfqCashoutParlayMessageHeader;
+   network_domain: 1,
+   kind: 1,
+   user: ADDRESS_LEN,
+   orig_bet_id: 8,
+   cashout_id: 8,
+   amount: 8,
+   max_payment: 8,
+   offer_expiry: 4,
+   maker_salt: 8,
+   filler_address: ADDRESS_LEN,
+   orig_amount: 8,
+   orig_payout: 8,
+   orig_timestamp: 4,
+   mm_program_id: ADDRESS_LEN,
+   num_legs: 1,
+);
+
 pub const RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN: usize =
-   <RfqCashoutParlayMessageHeader as ZeroPodFixed>::SIZE;
+   match RfqCashoutParlayMessageHeader::SIZE {
+   Some(n) => n,
+   None => panic!("RfqCashoutParlayMessageHeader must be fixed-size"),
+};
 
 impl RfqCashoutParlayMessageHeader {
    #[inline(always)]
-   fn to_zc(&self) -> RfqCashoutParlayMessageHeaderZc {
-      RfqCashoutParlayMessageHeaderZc {
-         network_domain: self.network_domain,
-         kind: self.kind,
-         user: self.user,
-         orig_bet_id: self.orig_bet_id.into(),
-         cashout_id: self.cashout_id.into(),
-         amount: self.amount.into(),
-         max_payment: self.max_payment.into(),
-         offer_expiry: self.offer_expiry.into(),
-         mm_program_id: self.mm_program_id,
-         num_legs: self.num_legs,
+   pub fn write_header(&self, out: &mut [u8]) -> Result<(), ProgramError> {
+      if out.len() != RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN {
+         return Err(ProgramError::InvalidInstructionData);
       }
+      zeropod::write(self, out)?;
+      Ok(())
    }
 
    #[inline(always)]
-   pub fn write_wire(&self, out: &mut [u8], snapshots: &[CashoutSnapshot]) -> Result<(), ProgramError> {
+   pub fn write_wire(&self, out: &mut [u8], legs: &[ParlayLegQuoted]) -> Result<(), ProgramError> {
       let n = self.num_legs as usize;
       let expected = rfq_cashout_parlay_message_len(n);
-      if out.len() != expected || snapshots.len() != n {
+      if out.len() != expected || legs.len() != n {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
-      for i in 0..n {
-         snapshots[i].write_at(out, RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN + i * CASHOUT_SNAPSHOT_LEN)?;
-      }
-      Ok(())
+      self.write_header(&mut out[..RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN])?;
+      write_parlay_leg_quoted(&mut out[RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN..], legs)
    }
 }
 
 #[inline(always)]
 pub const fn rfq_cashout_parlay_message_len(num_legs: usize) -> usize {
-   RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN + num_legs * CASHOUT_SNAPSHOT_LEN
+   RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN + num_legs * PARLAY_LEG_QUOTED_LEN
 }
 
 pub const RFQ_CASHOUT_PARLAY_MESSAGE_LEN: usize =
@@ -268,6 +283,7 @@ pub fn build_rfq_bet_message(
    max_stake: u64,
    odds_scaled: u32,
    offer_expiry: u32,
+   maker_salt: u64,
    mm_program_id: &Address,
 ) -> Result<(), ProgramError> {
    RfqBetMessage {
@@ -282,6 +298,7 @@ pub fn build_rfq_bet_message(
       max_stake,
       odds_scaled,
       offer_expiry,
+      maker_salt,
       mm_program_id: *mm_program_id,
    }
    .write_wire(out)
@@ -298,6 +315,7 @@ pub fn build_rfq_parlay_message(
    max_stake: u64,
    odds_scaled: u32,
    offer_expiry: u32,
+   maker_salt: u64,
    mm_program_id: &Address,
 ) -> Result<(), ProgramError> {
    let n = num_legs as usize;
@@ -312,6 +330,7 @@ pub fn build_rfq_parlay_message(
       max_stake,
       odds_scaled,
       offer_expiry,
+      maker_salt,
       mm_program_id: *mm_program_id,
       num_legs,
    }
@@ -328,8 +347,14 @@ pub fn build_rfq_cashout_message(
    amount: u64,
    max_payment: u64,
    offer_expiry: u32,
+   maker_salt: u64,
    event_state_sequence: u16,
    event_game_state: &EventGameState,
+   market_id: &MarketId,
+   side: u8,
+   orig_amount: u64,
+   orig_payout: u64,
+   orig_timestamp: u32,
    mm_program_id: &Address,
 ) -> Result<(), ProgramError> {
    RfqCashoutMessage {
@@ -341,14 +366,23 @@ pub fn build_rfq_cashout_message(
       amount,
       max_payment,
       offer_expiry,
+      maker_salt,
       event_state_sequence,
       event_game_state: *event_game_state,
+      market_id: *market_id,
+      side,
+      orig_amount,
+      orig_payout,
+      orig_timestamp,
       mm_program_id: *mm_program_id,
    }
    .write_wire(out)
 }
 
 /// Build the canonical parlay cashout RFQ message.
+///
+/// `legs` must already merge ticket identity (`market_id` / `side` / `odds_scaled`) with the
+/// live cashout snapshots' event state fields.
 #[inline(never)]
 pub fn build_rfq_cashout_parlay_message(
    out: &mut [u8],
@@ -358,12 +392,17 @@ pub fn build_rfq_cashout_parlay_message(
    amount: u64,
    max_payment: u64,
    offer_expiry: u32,
+   maker_salt: u64,
+   filler_address: &Address,
+   orig_amount: u64,
+   orig_payout: u64,
+   orig_timestamp: u32,
    mm_program_id: &Address,
    num_legs: u8,
-   snapshots: &[CashoutSnapshot],
+   legs: &[ParlayLegQuoted],
 ) -> Result<(), ProgramError> {
    let n = num_legs as usize;
-   if n < 2 || n > MAX_RFQ_PARLAY_LEGS || snapshots.len() < n {
+   if n < 2 || n > MAX_RFQ_PARLAY_LEGS || legs.len() < n {
       return Err(ProgramError::InvalidInstructionData);
    }
    RfqCashoutParlayMessageHeader {
@@ -375,8 +414,13 @@ pub fn build_rfq_cashout_parlay_message(
       amount,
       max_payment,
       offer_expiry,
+      maker_salt,
+      filler_address: *filler_address,
+      orig_amount,
+      orig_payout,
+      orig_timestamp,
       mm_program_id: *mm_program_id,
       num_legs,
    }
-   .write_wire(out, &snapshots[..n])
+   .write_wire(out, &legs[..n])
 }

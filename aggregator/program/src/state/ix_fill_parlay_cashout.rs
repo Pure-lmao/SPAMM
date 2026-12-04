@@ -1,6 +1,6 @@
 use pinocchio::{error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
    constants::MAX_PARLAY_LEGS,
@@ -16,7 +16,15 @@ pub struct CashoutSnapshot {
    pub event_game_state: EventGameState,
 }
 
-pub const CASHOUT_SNAPSHOT_LEN: usize = <CashoutSnapshot as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(CashoutSnapshot;
+   event_state_sequence: 2,
+   event_game_state: 8,
+);
+
+pub const CASHOUT_SNAPSHOT_LEN: usize = match CashoutSnapshot::SIZE {
+   Some(n) => n,
+   None => panic!("CashoutSnapshot must be fixed-size"),
+};
 
 impl CashoutSnapshot {
    #[inline(always)]
@@ -33,12 +41,9 @@ impl CashoutSnapshot {
       if data.len() < end {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(&data[off..end])
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         event_state_sequence: zc.event_state_sequence.get(),
-         event_game_state: EventGameState::from_zc(&zc.event_game_state),
-      })
+      // SAFETY: slice length equals CASHOUT_SNAPSHOT_LEN.
+      let snapshot_view = unsafe { Self::view_unchecked(&data[off..end]) };
+      Ok(Self::own(snapshot_view))
    }
 
    #[inline(always)]
@@ -47,13 +52,7 @@ impl CashoutSnapshot {
       if out.len() < end {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = CashoutSnapshotZc {
-         event_state_sequence: self.event_state_sequence.into(),
-         event_game_state: self.event_game_state.to_zc(),
-      };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().add(off).cast(), zc);
-      }
+      zeropod::write(self, &mut out[off..end])?;
       Ok(())
    }
 }
@@ -68,7 +67,18 @@ pub struct FillParlayCashoutIxHeader {
    pub num_legs: u8,
 }
 
-pub const FILL_PARLAY_CASHOUT_IX_HEADER_LEN: usize = <FillParlayCashoutIxHeader as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(FillParlayCashoutIxHeader;
+   orig_bet_id: 8,
+   cashout_id: 8,
+   amount: 8,
+   min_payout: 8,
+   num_legs: 1,
+);
+
+pub const FILL_PARLAY_CASHOUT_IX_HEADER_LEN: usize = match FillParlayCashoutIxHeader::SIZE {
+   Some(n) => n,
+   None => panic!("FillParlayCashoutIxHeader must be fixed-size"),
+};
 
 pub struct FillParlayCashoutIxData {
    pub orig_bet_id: u64,
@@ -86,11 +96,12 @@ impl FillParlayCashoutIxData {
       if data.len() < FILL_PARLAY_CASHOUT_IX_HEADER_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <FillParlayCashoutIxHeader as ZeroPodFixed>::from_bytes(
-         &data[..FILL_PARLAY_CASHOUT_IX_HEADER_LEN],
-      )
-      .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let n = zc.num_legs as usize;
+      // SAFETY: header length checked.
+      let fill_parlay_cashout_view = unsafe {
+         FillParlayCashoutIxHeader::view_unchecked(&data[..FILL_PARLAY_CASHOUT_IX_HEADER_LEN])
+      };
+      let header = FillParlayCashoutIxHeader::own(fill_parlay_cashout_view);
+      let n = header.num_legs as usize;
       if unlikely(n < 2 || n > MAX_PARLAY_LEGS) {
          log!("fill_parlay_cashout: num_legs must be in 2..={}", MAX_PARLAY_LEGS);
          return Err(SpammError::InvalidParlayLegCount.into());
@@ -100,11 +111,11 @@ impl FillParlayCashoutIxData {
          return Err(ProgramError::InvalidInstructionData);
       }
       let mut parsed = Self {
-         orig_bet_id: zc.orig_bet_id.get(),
-         cashout_id: zc.cashout_id.get(),
-         amount: zc.amount.get(),
-         min_payout: zc.min_payout.get(),
-         num_legs: zc.num_legs,
+         orig_bet_id: header.orig_bet_id,
+         cashout_id: header.cashout_id,
+         amount: header.amount,
+         min_payout: header.min_payout,
+         num_legs: header.num_legs,
          snapshots: [CashoutSnapshot::zeroed(); MAX_PARLAY_LEGS],
       };
       for i in 0..n {
@@ -121,16 +132,14 @@ impl FillParlayCashoutIxData {
       if out.len() != expected {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = FillParlayCashoutIxHeaderZc {
-         orig_bet_id: self.orig_bet_id.into(),
-         cashout_id: self.cashout_id.into(),
-         amount: self.amount.into(),
-         min_payout: self.min_payout.into(),
+      let header = FillParlayCashoutIxHeader {
+         orig_bet_id: self.orig_bet_id,
+         cashout_id: self.cashout_id,
+         amount: self.amount,
+         min_payout: self.min_payout,
          num_legs: self.num_legs,
       };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(&header, &mut out[..FILL_PARLAY_CASHOUT_IX_HEADER_LEN])?;
       for i in 0..n {
          let off = FILL_PARLAY_CASHOUT_IX_HEADER_LEN + i * CASHOUT_SNAPSHOT_LEN;
          self.snapshots[i].write_at(out, off)?;

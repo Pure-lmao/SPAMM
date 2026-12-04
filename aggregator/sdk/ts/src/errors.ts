@@ -80,6 +80,14 @@ export enum SpammErrorCode {
    InvalidBoost = 31,
    /** Market `operator` is not on the boost `allowedOperators` list. */
    BoostOperatorNotAllowed = 32,
+   /** RFQ `makerSalt` is already recorded in the MM's RFQ register. */
+   RfqMakerIdAlreadyUsed = 33,
+   /** MM RFQ register has no free slots (all lines unexpired). */
+   RfqRegisterFull = 34,
+   /** MM is blacklisted on its `mm_info` PDA. */
+   MmBlacklisted = 35,
+   /** MM liability ATA balance is below encumbrance (netted win settled before opposing losers). */
+   LiabilityUnderwater = 36,
 }
 
 const MESSAGES: Record<SpammErrorCode, string> = {
@@ -116,6 +124,11 @@ const MESSAGES: Record<SpammErrorCode, string> = {
    [SpammErrorCode.BoostMmNotAllowed]: 'market maker is not on the boost allow list',
    [SpammErrorCode.InvalidBoost]: 'wrong boost settle path, or boost accounts do not match the ticket',
    [SpammErrorCode.BoostOperatorNotAllowed]: 'market operator is not on the boost allow list',
+   [SpammErrorCode.RfqMakerIdAlreadyUsed]: 'rfq makerSalt is already recorded in the mm register',
+   [SpammErrorCode.RfqRegisterFull]: 'mm rfq register has no free slots',
+   [SpammErrorCode.MmBlacklisted]: 'market maker is blacklisted',
+   [SpammErrorCode.LiabilityUnderwater]:
+      'liability balance is below encumbrance; wait for opposing netted tickets to settle',
 };
 
 export function isSpammErrorCode(code: number): code is SpammErrorCode {

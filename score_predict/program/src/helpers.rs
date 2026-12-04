@@ -36,7 +36,7 @@ pub fn verify_rent_sysvar(rent_acc: &AccountView) -> ProgramResult {
 }
 
 pub fn verify_program_owner(account: &AccountView) -> ProgramResult {
-   if unlikely(!address_eq(account.owner(), &ID)) {
+   if unlikely(!account.owned_by(&ID)) {
       log!("verify_program_owner: account not owned by program");
       return Err(ProgramError::InvalidAccountOwner);
    }

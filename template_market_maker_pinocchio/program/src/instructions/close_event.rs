@@ -1,6 +1,6 @@
 use pinocchio::{account::AccountView, address::address_eq, error::ProgramError, hint::unlikely, Address, ProgramResult};
 use pinocchio_log::log;
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 
 use crate::checks::admin_is;
 use spamm_aggregator::{
@@ -29,29 +29,29 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       log!("close_event: admin");
       return Err(ProgramError::IncorrectAuthority);
    }
-   if unlikely(!address_eq(event_state.owner(), program_id)) {
+   if unlikely(!event_state.owned_by(program_id)) {
       return Err(ProgramError::InvalidAccountOwner);
    }
    if unlikely(event_state.data_len() != EVENT_STATE_HEADER_LEN) {
       return Err(ProgramError::InvalidAccountData);
    }
    let body = event_state.try_borrow()?;
-   let zc = <EventStateData as ZeroPodFixed>::from_bytes(body.as_ref())
-      .map_err(|_| ProgramError::InvalidAccountData)?;
-   if unlikely(zc.discriminator != EVENT_STATE_DISCRIMINATOR) {
+   // SAFETY: length checked above.
+   let event_state_view = unsafe { EventStateData::view_unchecked(body.as_ref()) };
+   let state = EventStateData::own(event_state_view);
+   if unlikely(state.discriminator != EVENT_STATE_DISCRIMINATOR) {
       return Err(ProgramError::InvalidAccountData);
    }
    let wire = event_id.as_wire_bytes();
    let expected = Address::derive_address(
       &[EVENT_STATE_SEED, wire.as_slice()],
-      Some(zc.bump),
+      Some(state.bump),
       program_id,
    );
    if unlikely(!address_eq(event_state.address(), &expected)) {
       return Err(ProgramError::InvalidSeeds);
    }
-   let stored = EventId::from_zc(&zc.event_id).ok_or(ProgramError::InvalidAccountData)?;
-   if unlikely(stored.event != event_id.event || stored.league != event_id.league || stored.sport != event_id.sport) {
+   if unlikely(!state.event_id.eq(&event_id)) {
       return Err(ProgramError::InvalidAccountData);
    }
    drop(body);

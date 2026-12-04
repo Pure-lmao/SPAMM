@@ -1,11 +1,9 @@
 use pinocchio::{AccountView, Address, error::ProgramError};
-use zeropod::{ZeroPod, ZeroPodFixed};
-
-use core::mem::offset_of;
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
    constants::{ADDRESS_LEN, MAX_PARLAY_LEGS, U32_LEN, U64_LEN},
-   readers::{read_u32_le_unchecked, read_u64_le_unchecked},
+   readers::read_u32_le_unchecked,
    state::{EventGameState, MarketId},
 };
 
@@ -22,6 +20,8 @@ pub struct MMQuote<'a> {
    pub encumbrance_pda_index: usize,
    pub encumbrance_pda_bump: u8,
    pub mm_liability_token_account: &'a AccountView,
+   pub mm_info_pda: &'a AccountView,
+   pub mm_info_bump: u8,
 }
 
 #[derive(Copy, Clone, ZeroPod)]
@@ -38,76 +38,85 @@ pub struct MMQuoteBuffer {
    pub event_state_sequence: u16,
 }
 
+crate::assert_wire_fields!(MMQuoteBuffer;
+   discriminator: 1,
+   is_used: 1,
+   user_address: ADDRESS_LEN,
+   market_id: crate::state::MARKET_ID_LEN,
+   side: 1,
+   max_amount: 8,
+   odds_scaled: 4,
+   event_game_state: 8,
+   event_state_sequence: 2,
+);
+
 pub const MM_QUOTE_BUFFER_DISCRIMINATOR: u8 = 102;
 
-pub const MM_QUOTE_BUFFER_LEN: usize = <MMQuoteBuffer as ZeroPodFixed>::SIZE;
+pub const MM_QUOTE_BUFFER_LEN: usize = match MMQuoteBuffer::SIZE {
+   Some(n) => n,
+   None => panic!("MMQuoteBuffer must be fixed-size"),
+};
 
 impl MMQuoteBuffer {
-   pub const IS_USED_OFFSET: usize = offset_of!(MMQuoteBufferZc, is_used);
-
    #[inline(always)]
-   pub fn to_zc(&self) -> MMQuoteBufferZc {
-      MMQuoteBufferZc {
-         discriminator: self.discriminator,
-         is_used: self.is_used,
-         user_address: self.user_address,
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         max_amount: self.max_amount.into(),
-         odds_scaled: self.odds_scaled.into(),
-         event_game_state: self.event_game_state.to_zc(),
-         event_state_sequence: self.event_state_sequence.into(),
+   pub fn view(data: &[u8]) -> Result<&MMQuoteBufferView, ProgramError> {
+      if data.len() != MM_QUOTE_BUFFER_LEN || data[0] != MM_QUOTE_BUFFER_DISCRIMINATOR {
+         return Err(ProgramError::InvalidAccountData);
       }
+      // SAFETY: length and discriminator checked.
+      Ok(unsafe { Self::view_unchecked(data) })
    }
 
    #[inline(always)]
-   pub fn from_zc(zc: &MMQuoteBufferZc) -> Option<Self> {
-      Some(Self {
-         discriminator: zc.discriminator,
-         is_used: zc.is_used,
-         user_address: zc.user_address,
-         market_id: MarketId::from_zc(&zc.market_id)?,
-         side: zc.side,
-         max_amount: zc.max_amount.into(),
-         odds_scaled: zc.odds_scaled.into(),
-         event_game_state: EventGameState::from_zc(&zc.event_game_state),
-         event_state_sequence: zc.event_state_sequence.into(),
-      })
+   pub fn view_mut(data: &mut [u8]) -> Result<&mut MMQuoteBufferView, ProgramError> {
+      if data.len() != MM_QUOTE_BUFFER_LEN || data[0] != MM_QUOTE_BUFFER_DISCRIMINATOR {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length and discriminator checked.
+      Ok(unsafe { Self::view_unchecked_mut(data) })
    }
 
    pub fn decode(data: &[u8]) -> Result<Self, ProgramError> {
-      if data.len() != MM_QUOTE_BUFFER_LEN {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if data[0] != MM_QUOTE_BUFFER_DISCRIMINATOR {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data).map_err(|_| ProgramError::InvalidInstructionData)?;
-      Self::from_zc(zc).ok_or(ProgramError::InvalidAccountData)
+      Ok(Self::own(Self::view(data)?))
    }
 
    pub fn write_wire(&self, out: &mut [u8]) -> Result<(), ProgramError> {
       if out.len() != MM_QUOTE_BUFFER_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
+      zeropod::write(self, out)?;
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn mark_used(data: &mut [u8]) -> Result<(), ProgramError> {
+      if data.len() != MM_QUOTE_BUFFER_LEN {
+         return Err(ProgramError::InvalidAccountData);
       }
+      // SAFETY: length checked.
+      let mm_quote_view = unsafe { Self::view_unchecked_mut(data) };
+      mm_quote_view.set_is_used(1)?;
       Ok(())
    }
 }
 
+#[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
 pub struct QuoteData {
-   _max_amount: u64,
-   _odds_scaled: u32,
+   pub max_amount: u64,
+   pub odds_scaled: u32,
 }
 
-pub const QUOTE_DATA_MAX_AMOUNT_OFFSET: usize = offset_of!(QuoteData, _max_amount);
-pub const QUOTE_DATA_ODDS_SCALED_OFFSET: usize = offset_of!(QuoteData, _odds_scaled);
-/// Packed CPI return (`u64` + `u32`). `repr(C)` may pad the in-memory type past the wire size.
-pub const QUOTE_DATA_LEN: usize = QUOTE_DATA_ODDS_SCALED_OFFSET + U32_LEN;
+crate::assert_wire_fields!(QuoteData;
+   max_amount: 8,
+   odds_scaled: 4,
+);
+
+/// Packed CPI return (`u64` + `u32`).
+pub const QUOTE_DATA_LEN: usize = match QuoteData::SIZE {
+   Some(n) => n,
+   None => panic!("QuoteData must be fixed-size"),
+};
 
 impl QuoteData {
    /// Peek `max_amount` and `odds_scaled` from the packed MM `get_quote` return.
@@ -116,9 +125,9 @@ impl QuoteData {
       if data.len() != QUOTE_DATA_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let amt = unsafe { read_u64_le_unchecked(data.as_ptr(), QUOTE_DATA_MAX_AMOUNT_OFFSET) };
-      let odds = unsafe { read_u32_le_unchecked(data.as_ptr(), QUOTE_DATA_ODDS_SCALED_OFFSET) };
-      Ok((amt, odds))
+      // SAFETY: length checked for fixed wire size.
+      let quote_data_view = unsafe { Self::view_unchecked(data) };
+      Ok((quote_data_view.max_amount(), quote_data_view.odds_scaled()))
    }
 }
 
@@ -130,7 +139,16 @@ pub struct ProxyQuoteData {
    pub odds_scaled: u32,
 }
 
-pub const PROXY_QUOTE_DATA_LEN: usize = <ProxyQuoteData as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(ProxyQuoteData;
+   mm_address: ADDRESS_LEN,
+   max_amount: 8,
+   odds_scaled: 4,
+);
+
+pub const PROXY_QUOTE_DATA_LEN: usize = match ProxyQuoteData::SIZE {
+   Some(n) => n,
+   None => panic!("ProxyQuoteData must be fixed-size"),
+};
 
 /// Packed header for parlay quote return (no pad). Trailing `u32` leg odds follow.
 #[derive(Copy, Clone, ZeroPod)]
@@ -141,8 +159,17 @@ pub struct GetParlayQuoteReturnHeader {
    pub num_legs: u8,
 }
 
+crate::assert_wire_fields!(GetParlayQuoteReturnHeader;
+   max_amount: 8,
+   odds_scaled: 4,
+   num_legs: 1,
+);
+
 pub const PARLAY_QUOTE_RETURN_HEADER_LEN: usize =
-   <GetParlayQuoteReturnHeader as ZeroPodFixed>::SIZE;
+   match GetParlayQuoteReturnHeader::SIZE {
+   Some(n) => n,
+   None => panic!("GetParlayQuoteReturnHeader must be fixed-size"),
+};
 
 /// Parlay MM CPI / proxy return payload (`get_quote_parlay`).
 /// Wire: header + `leg_odds(u32) × num_legs` (no pad).
@@ -177,11 +204,12 @@ impl GetParlayQuoteReturnWire {
       if data.len() < PARLAY_QUOTE_RETURN_HEADER_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <GetParlayQuoteReturnHeader as ZeroPodFixed>::from_bytes(
-         &data[..PARLAY_QUOTE_RETURN_HEADER_LEN],
-      )
-      .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let num_legs = zc.num_legs as usize;
+      // SAFETY: header length checked.
+      let parlay_quote_return_view = unsafe {
+         GetParlayQuoteReturnHeader::view_unchecked(&data[..PARLAY_QUOTE_RETURN_HEADER_LEN])
+      };
+      let header = GetParlayQuoteReturnHeader::own(parlay_quote_return_view);
+      let num_legs = header.num_legs as usize;
       if num_legs > MAX_PARLAY_LEGS || odds_out.len() < num_legs {
          return Err(ProgramError::InvalidInstructionData);
       }
@@ -193,7 +221,7 @@ impl GetParlayQuoteReturnWire {
          let off = PARLAY_QUOTE_RETURN_HEADER_LEN + i * U32_LEN;
          odds_out[i] = unsafe { read_u32_le_unchecked(data.as_ptr(), off) };
       }
-      Ok((zc.max_amount.get(), zc.odds_scaled.get(), zc.num_legs))
+      Ok((header.max_amount, header.odds_scaled, header.num_legs))
    }
 
    pub fn decode(data: &[u8]) -> Result<Self, ProgramError> {
@@ -213,14 +241,12 @@ impl GetParlayQuoteReturnWire {
       if out.len() != expected || n > MAX_PARLAY_LEGS {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let hzc = GetParlayQuoteReturnHeaderZc {
-         max_amount: self.max_amount.into(),
-         odds_scaled: self.odds_scaled.into(),
+      let header = GetParlayQuoteReturnHeader {
+         max_amount: self.max_amount,
+         odds_scaled: self.odds_scaled,
          num_legs: self.num_legs,
       };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(&header, &mut out[..PARLAY_QUOTE_RETURN_HEADER_LEN])?;
       for i in 0..n {
          let off = PARLAY_QUOTE_RETURN_HEADER_LEN + i * U32_LEN;
          out[off..off + U32_LEN].copy_from_slice(&self.leg_odds[i].to_le_bytes());
@@ -282,7 +308,15 @@ impl ProxyParlayQuoteData {
 pub struct ProxyMarketSideOdds {
    pub odds_scaled: u32,
 }
-pub const PROXY_MARKET_SIDE_ODDS_WIRE_LEN: usize = <ProxyMarketSideOdds as ZeroPodFixed>::SIZE;
+
+crate::assert_wire_fields!(ProxyMarketSideOdds;
+   odds_scaled: 4,
+);
+
+pub const PROXY_MARKET_SIDE_ODDS_WIRE_LEN: usize = match ProxyMarketSideOdds::SIZE {
+   Some(n) => n,
+   None => panic!("ProxyMarketSideOdds must be fixed-size"),
+};
 
 pub const MARKET_QUOTES_PROXY_RETURN_MAX: usize = 1024;
 

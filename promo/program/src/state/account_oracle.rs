@@ -2,7 +2,7 @@
 use spamm_aggregator::readers::{read_u16_le_unchecked, read_u32_le_unchecked, read_u64_le_unchecked, read_u8_unchecked};
 use spamm_aggregator::state::MM_MARKET_DATA_PDA_DISCRIMINATOR;
 use spamm_aggregator::writers::{write_u16_le_unchecked, write_u32_le_unchecked, write_u8_unchecked};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::ZeroPod;
 
 pub const ORACLE_DISCRIMINATOR: u8 = MM_MARKET_DATA_PDA_DISCRIMINATOR;
 
@@ -34,7 +34,10 @@ pub struct OracleHeader {
    pub bettor_count: u16,
 }
 
-pub const ORACLE_HEADER_SIZE: usize = <OracleHeader as ZeroPodFixed>::SIZE;
+pub const ORACLE_HEADER_SIZE: usize = match OracleHeader::SIZE {
+   Some(n) => n,
+   None => panic!("OracleHeader must be fixed-size"),
+};
 pub const ORACLE_SIZE: u64 = (ORACLE_HEADER_SIZE + ALLOWED_BYTES + BETTORS_BYTES) as u64;
 
 /// Wire offsets for sequence and scaled odds (packed u32 LE).

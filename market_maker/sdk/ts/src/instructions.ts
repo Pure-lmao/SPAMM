@@ -2,7 +2,6 @@ import { AccountRole, type Instruction } from '@solana/instructions';
 import type { Address } from '@solana/kit';
 
 import {
-   AGGREGATOR_CONFIG_PDA,
    CLOCK_ID,
    CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR,
    SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -39,6 +38,7 @@ import {
    getEventStatePda,
    getMmConfigPda,
    getMmEncumbrancePda,
+   getMmInfoPda,
    getMmMarketDataPda,
    getMmParlayQuoteBufferPda,
    getMmQuoteBufferPda,
@@ -206,7 +206,7 @@ export async function getMmFillBetRfqIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(AGGREGATOR_CONFIG_PDA),
+         rs((await getMmInfoPda(mmProgram))[0]),
          rw(marketDataPda),
          rw(eventStatePda),
          rw(configPda),
@@ -238,7 +238,7 @@ export async function getMmFillParlayRfqIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(AGGREGATOR_CONFIG_PDA),
+         rs((await getMmInfoPda(mmProgram))[0]),
          rw(configPda),
          rw(mmTokenAta),
          rw(liabilityAta),
@@ -487,7 +487,7 @@ export async function getMmFillParlayQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(AGGREGATOR_CONFIG_PDA),
+         rs((await getMmInfoPda(mmProgram))[0]),
          rw(mmConfigPda),
          rw(mmParlayQuoteBufferPda),
          rw(mmTokenAta),
@@ -526,7 +526,7 @@ export async function getMmFillBetQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(AGGREGATOR_CONFIG_PDA),
+         rs((await getMmInfoPda(mmProgram))[0]),
          rw(marketDataPda),
          rw(eventStatePda),
          rw(mmConfigPda),
@@ -601,7 +601,7 @@ export async function getMmFillCashoutQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(AGGREGATOR_CONFIG_PDA),
+         rs((await getMmInfoPda(mmProgram))[0]),
          rw(marketDataPda),
          rw(eventStatePda),
          rw(mmConfigPda),
@@ -676,7 +676,7 @@ export async function getMmFillCashoutParlayQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(AGGREGATOR_CONFIG_PDA),
+         rs((await getMmInfoPda(mmProgram))[0]),
          rw(mmConfigPda),
          rw(mmParlayQuoteBufferPda),
          rw(mmTokenAta),
@@ -713,7 +713,7 @@ export async function getMmFillCashoutRfqIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(AGGREGATOR_CONFIG_PDA),
+         rs((await getMmInfoPda(mmProgram))[0]),
          rw(marketDataPda),
          rw(eventStatePda),
          rw(configPda),
@@ -748,7 +748,7 @@ export async function getMmFillCashoutParlayRfqIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(AGGREGATOR_CONFIG_PDA),
+         rs((await getMmInfoPda(mmProgram))[0]),
          rw(configPda),
          rw(mmTokenAta),
          rw(paymentDest),

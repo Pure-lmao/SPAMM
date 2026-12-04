@@ -1,5 +1,5 @@
 use pinocchio::error::ProgramError;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 /// `get_cashout_quote_parlay` header payload (bytes after the MM router discriminator), matching
 /// aggregator `GetCashoutQuoteParlayIxHeader` minus `instruction_discriminator`.
@@ -17,7 +17,10 @@ pub struct GetCashoutQuoteParlayIxHeaderPayload {
 }
 
 pub const GET_CASHOUT_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN: usize =
-   <GetCashoutQuoteParlayIxHeaderPayload as ZeroPodFixed>::SIZE;
+   match GetCashoutQuoteParlayIxHeaderPayload::SIZE {
+      Some(n) => n,
+      None => panic!("GetCashoutQuoteParlayIxHeaderPayload must be fixed-size"),
+   };
 
 impl GetCashoutQuoteParlayIxHeaderPayload {
    #[inline(always)]
@@ -25,13 +28,8 @@ impl GetCashoutQuoteParlayIxHeaderPayload {
       if data.len() != GET_CASHOUT_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         amount: zc.amount.get(),
-         payout: zc.payout.get(),
-         min_payout: zc.min_payout.get(),
-         num_legs: zc.num_legs,
-      })
+      // SAFETY: length matches fixed wire size.
+      let get_cashout_quote_parlay_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(get_cashout_quote_parlay_view))
    }
 }

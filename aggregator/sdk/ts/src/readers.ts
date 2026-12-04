@@ -22,6 +22,7 @@ import {
    decodeMmQuoteBuffer,
    decodeNettingAccountData,
    decodeParlayBetAccountDataStrict,
+   decodeMmInfoAccountData,
    getMarketIdEncoder,
 } from './codex.js';
 import {
@@ -43,6 +44,7 @@ import {
    getMmQuoteBufferPda,
    getNettingPda,
    getParlayBetPda,
+   getMmInfoPda,
 } from './helpers.js';
 import {
    BET_ACCOUNT_DISCRIMINATOR,
@@ -73,6 +75,7 @@ import {
    type MmQuoteBuffer,
    type NettingAccountData,
    type ParlayBetAccountData,
+   type MmInfoAccountData,
 } from './types.js';
 
 const addressEncoder = getAddressEncoder();
@@ -201,6 +204,7 @@ export const CASHOUT_ESCROW_WIRE_OFFSETS = packedOffsets((add) => ({
    owner: add(ADDRESS_LEN),
    feepayer: add(ADDRESS_LEN),
    origBetId: add(U64_LEN),
+   mint: add(ADDRESS_LEN),
    cashoutId: add(U64_LEN),
    timestamp: add(U32_LEN),
    amount: add(U64_LEN),
@@ -662,6 +666,7 @@ export type GetCashoutEscrowsDataFilters = Readonly<{
    owner?: Address;
    feepayer?: Address;
    origBetId?: bigint;
+   mint?: Address;
    cashoutId?: bigint;
    marketMaker?: Address;
    isParlay?: boolean;
@@ -690,6 +695,12 @@ export async function getCashoutEscrowsData(
    }
    if (optional?.origBetId !== undefined) {
       segments.push({ offset: CASHOUT_ESCROW_WIRE_OFFSETS.origBetId, bytes: u64Le(optional.origBetId) });
+   }
+   if (optional?.mint !== undefined) {
+      segments.push({
+         offset: CASHOUT_ESCROW_WIRE_OFFSETS.mint,
+         bytes: new Uint8Array(addressEncoder.encode(optional.mint)),
+      });
    }
    if (optional?.cashoutId !== undefined) {
       segments.push({ offset: CASHOUT_ESCROW_WIRE_OFFSETS.cashoutId, bytes: u64Le(optional.cashoutId) });
@@ -867,17 +878,32 @@ function isCashoutPdaKey(
 
 export async function getCashoutEscrowData(
    rpc: Rpc<SolanaRpcApi>,
-   key: Address | Readonly<{ user: Address; origBetId: bigint }>,
+   key: Address | Readonly<{ user: Address; origBetId: bigint; isParlay: boolean }>,
 ): Promise<CashoutEscrowAccountData> {
    const address =
       typeof key === 'object' && key !== null && 'user' in key
-         ? (await getCashoutEscrowPda(key.user, key.origBetId))[0]
+         ? (await getCashoutEscrowPda(key.user, key.origBetId, key.isParlay))[0]
          : key;
    const raw = await readAccountDataRaw(rpc, address);
    if (raw === null) {
       throw new Error(`Cashout escrow not found: ${String(address)}`);
    }
    return decodeCashoutEscrowAccountData(raw);
+}
+
+export async function getMmInfoData(
+   rpc: Rpc<SolanaRpcApi>,
+   key: Address | Readonly<{ mmProgram: Address }>,
+): Promise<MmInfoAccountData> {
+   const address =
+      typeof key === 'object' && key !== null && 'mmProgram' in key
+         ? (await getMmInfoPda(key.mmProgram))[0]
+         : key;
+   const raw = await readAccountDataRaw(rpc, address);
+   if (raw === null) {
+      throw new Error(`mm_info account not found: ${String(address)}`);
+   }
+   return decodeMmInfoAccountData(raw);
 }
 
 export async function getCashoutData(

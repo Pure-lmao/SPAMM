@@ -1,5 +1,13 @@
+//! No-op instruction whose payload is for off-chain indexing / messaging.
+//!
+//! Accounts (1):
+//! 0. `market_operator` (readonly signer)
+//!
+//! Data: arbitrary bytes (not read on-chain).
+
 use pinocchio::{AccountView, ProgramResult, error::ProgramError};
-use pinocchio_log::{log};
+use pinocchio_log::log;
+
 use crate::helpers::verify_signer;
 
 pub const MESSAGE_IX_DISCRIMINATOR: u8 = 220;

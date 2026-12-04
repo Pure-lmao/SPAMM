@@ -1,14 +1,14 @@
-//! Freebet RFQ single-bet fill (disc 22). Stake from issuer ATA.
+//! Freebet RFQ fill for a single bet (stake from issuer ATA).
 //!
-//! Accounts: **15** then **8** MM.
+//! Accounts: **15** fixed + **9** MM.
 //!
 //! **Fixed (15)**
-//! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 0. `feepayer` (writable signer)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `user` (readonly signer)
 //! 3. `issuer_pda` (readonly) — PDA signer for the stake transfer
-//! 4. `issuer_ata` (writable) — stake source (replaces `user_ata` on `fill_rfq_bet`)
-//! 5. `freebet_pda` (writable) — marked used after a successful fill
+//! 4. `issuer_ata` (writable) — stake source
+//! 5. `freebet_pda` (writable)
 //! 6. `bet_pda` (writable)
 //! 7. `bet_ata` (writable)
 //! 8. `config_pda` (readonly)
@@ -19,17 +19,18 @@
 //! 13. `system_program` (readonly)
 //! 14. `clock_sysvar` (readonly)
 //!
-//! **MM (8)**
+//! **MM (9)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
-//! 2. `mm_event_state_pda` (writable) — verified via `verify_event_state` before MM `fill_bet_rfq`
-//! 3. `mm_market_data_pda` (writable) — verified via `verify_mm_market_data_pda` before MM `fill_bet_rfq`
+//! 2. `mm_event_state_pda` (writable)
+//! 3. `mm_market_data_pda` (writable)
 //! 4. `mm_encumbrance_pda` (writable)
 //! 5. `mm_liability_token_account` (writable)
 //! 6. `mm_token_account` (writable)
-//! 7. `mm_netting_pda` (writable) — real netting PDA, or system program if none
+//! 7. `mm_netting_pda` (writable) — netting PDA or system program
+//! 8. `mm_rfq_register_pda` (writable)
 //!
-//! Data: `freebet_id: u32` then fill_rfq_bet body.
+//! Data: `freebet_id: u32` then [`FillRfqBetIxData`] + ed25519 signature.
 
 use pinocchio::{AccountView, ProgramResult, error::ProgramError};
 use pinocchio_log::log;

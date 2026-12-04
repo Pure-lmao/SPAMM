@@ -1,10 +1,10 @@
-//! Create a liability netting account for an event.
+//! Create a liability netting account for an event / operator / mint scope.
 //!
-//! Accounts **(6)**
-//! 0. `mm_admin` (writable signer) — must match authority in mm config pda
-//! 1. `mm_program` (readonly, executable)
-//! 2. `mm_config_pda` (readonly) — verified by `verify_mm_admin`
-//! 3. `netting_pda` (writable — uninitialized)
+//! Accounts (6):
+//! 0. `mm_admin` (writable signer)
+//! 1. `mm_program` (readonly)
+//! 2. `mm_config_pda` (readonly)
+//! 3. `netting_pda` (writable)
 //! 4. `rent_sysvar` (readonly)
 //! 5. `system_program` (readonly)
 //!
@@ -15,14 +15,15 @@ use pinocchio::{
    error::ProgramError, hint::unlikely,
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
-
 use crate::{
    ID,
-   helpers::{find_netting_pda, get_rent, verify_mm_admin, verify_mm_program_executable, verify_rent_sysvar, verify_signer, verify_system_program},
+   helpers::{
+      create_pda_account, ensure_pda_unused, find_netting_pda, get_rent, verify_mm_admin,
+      verify_mm_program_executable, verify_rent_sysvar, verify_signer, verify_system_program,
+   },
    state::{
-      NETTING_ACCOUNT_ALLOC_LEN, NETTING_PDA_DISCRIMINATOR, NETTING_PDA_SEED, NettingScopeIxData,
-      account_netting::NettingPdaDataHeaderZc,
+      NETTING_ACCOUNT_ALLOC_LEN, NETTING_HEADER_LEN, NETTING_PDA_DISCRIMINATOR, NETTING_PDA_SEED,
+      NettingPdaDataHeader, NettingScopeIxData,
    },
 };
 
@@ -50,14 +51,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let scope = NettingScopeIxData::decode(data)?;
    let event_id = scope.event_id;
 
-   if unlikely(
-      netting_pda.lamports() > 0 || netting_pda.data_len() != 0,
-   ) {
-      log!(
-         "create_netting_account: netting pda must have 0 lamports and 0 data"
-      );
-      return Err(ProgramError::InvalidAccountData);
-   }
+   ensure_pda_unused(netting_pda, "create_netting_account")?;
 
    let event_id_wire = event_id.as_wire_bytes();
    let (pda, bump) = find_netting_pda(
@@ -83,32 +77,27 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let signers = [Signer::from(&signer_seeds)];
 
    let space = NETTING_ACCOUNT_ALLOC_LEN as u64;
-   CreateAccount {
-      from: mm_admin,
-      to: netting_pda,
-      lamports: get_rent(rent_sysvar, space)?,
+   create_pda_account(
+      mm_admin,
+      netting_pda,
+      get_rent(rent_sysvar, space)?,
       space,
-      owner: &ID,
-   }
-   .invoke_signed(&signers)?;
+      &ID,
+      &signers,
+   )?;
 
-   let header = NettingPdaDataHeaderZc {
+   let header = NettingPdaDataHeader {
       discriminator: NETTING_PDA_DISCRIMINATOR,
       bump,
-      event_id: event_id.to_zc(),
-      open_home: 0u64.into(),
-      open_away: 0u64.into(),
-      open_draw: 0u64.into(),
+      event_id,
+      open_home: 0,
+      open_away: 0,
+      open_draw: 0,
       number_of_lines: 0,
    };
    {
       let mut acc_data = netting_pda.try_borrow_mut()?;
-      unsafe {
-         core::ptr::write(
-            acc_data.as_mut_ptr().cast::<NettingPdaDataHeaderZc>(),
-            header,
-         );
-      }
+      zeropod::write(&header, &mut acc_data[..NETTING_HEADER_LEN])?;
    }
 
    Ok(())

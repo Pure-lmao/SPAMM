@@ -17,7 +17,7 @@ use spl_token_interface::state::{Account as TokenAccount, AccountState, Mint};
 
 use spamm_aggregator::constants::{ADDRESS_LEN, U64_LEN};
 use spamm_aggregator::state::{EventId, EventStateData, MarketId, EVENT_STATE_HEADER_LEN};
-use zeropod::ZeroPodFixed;
+use zeropod::Layout;
 
 use super::fixtures::*;
 use super::ledger::record_cu;
@@ -232,7 +232,7 @@ impl Env {
    pub fn set_clock_unix_timestamp(&mut self, ts: i64) {
       let pk = clock_sysvar_pubkey();
       let mut acct = self.get_account(&pk).cloned().unwrap_or_else(|| {
-         let (_, a) = self.mollusk.sysvars.keyed_account_for_clock_sysvar();
+         let (_, a) = self.mollusk.sysvars().keyed_account_for_clock_sysvar();
          a
       });
       if acct.data.len() >= 5 * U64_LEN {
@@ -270,17 +270,14 @@ impl Env {
       if self.get_account(&adversarial_mm_program_id()).is_none() {
          self.upsert(adversarial_mm_program_id(), stub.clone());
       }
-      let (ix_sysvar_pk, ix_sysvar_acct) =
-         mollusk_svm::instructions_sysvar::keyed_account(core::iter::once(&ix));
-      self.upsert(ix_sysvar_pk, ix_sysvar_acct);
       let clock_pk = clock_sysvar_pubkey();
       if self.get_account(&clock_pk).is_none() {
-         let (_, clock_acct) = self.mollusk.sysvars.keyed_account_for_clock_sysvar();
+         let (_, clock_acct) = self.mollusk.sysvars().keyed_account_for_clock_sysvar();
          self.upsert(clock_pk, clock_acct);
       }
       let rent_pk = rent_sysvar_pubkey();
       if self.get_account(&rent_pk).is_none() {
-         let (_, rent_acct) = self.mollusk.sysvars.keyed_account_for_rent_sysvar();
+         let (_, rent_acct) = self.mollusk.sysvars().keyed_account_for_rent_sysvar();
          self.upsert(rent_pk, rent_acct);
       }
       for meta in &ix.accounts {
@@ -402,6 +399,7 @@ impl Env {
       self.upsert(mm_config_pda(), system_owned_empty());
       self.upsert(mm_quote_buffer_pda(), system_owned_empty());
       self.upsert(mm_parlay_quote_buffer_pda(), system_owned_empty());
+      self.upsert(mm_info_pda(), system_owned_empty());
       let mm_tok_ata = mm_collateral_ata();
       self.upsert(mm_tok_ata, system_owned_empty());
 
@@ -522,17 +520,42 @@ impl Env {
          AccountMeta::new_readonly(sys_pk, false),
          AccountMeta::new_readonly(mm_quote_buffer_pda(), false),
          AccountMeta::new_readonly(mm_parlay_quote_buffer_pda(), false),
+         AccountMeta::new(mm_info_pda(), false),
       ]
    }
 
-   /// Register the MM, then open the default-mint encumbrance vault.
+   /// Register the MM, un-blacklist it (agg admin), then open the default-mint encumbrance vault.
    pub fn register_mm_execute(&mut self) -> InstructionResult {
+      self.upsert(mm_info_pda(), system_owned_empty());
       let reg = self.agg_ix(2, vec![], Self::register_mm_metas());
       let rr = self.run_ix(reg);
       if rr.program_result.is_err() {
          return rr;
       }
+      let unbl = self.set_mm_blacklist_execute(mm_program_id(), false);
+      if unbl.program_result.is_err() {
+         return unbl;
+      }
       self.init_mm_mint_vault()
+   }
+
+   /// Aggregator admin sets `blacklisted` (`0` = active, `1` = blacklisted) on `mm_info` (disc 6).
+   pub fn set_mm_blacklist_execute(
+      &mut self,
+      mm_prog: Pubkey,
+      blacklisted: bool,
+   ) -> InstructionResult {
+      let ix = self.agg_ix(
+         6,
+         vec![u8::from(blacklisted)],
+         vec![
+            AccountMeta::new_readonly(admin(), true),
+            AccountMeta::new_readonly(config_pda(), false),
+            AccountMeta::new_readonly(mm_prog, false),
+            AccountMeta::new(mm_info_pda_for(&mm_prog), false),
+         ],
+      );
+      self.run_ix(ix)
    }
 
    pub fn init_mm_mint_vault(&mut self) -> InstructionResult {
@@ -555,6 +578,7 @@ impl Env {
             AccountMeta::new_readonly(associated_token::ID, false),
             AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
             AccountMeta::new_readonly(sys_pk, false),
+            AccountMeta::new(mm_info_pda(), false),
          ],
       );
       self.run_ix(ix)
@@ -629,10 +653,11 @@ impl Env {
          );
       }
       let header = &mut acct.data[..EVENT_STATE_HEADER_LEN];
-      let zc = <EventStateData as ZeroPodFixed>::from_bytes_mut(header).unwrap_or_else(
-         |e| panic!("patch_event_state_sequence: invalid event_state wire {e:?}"),
-      );
-      zc.sequence.set(sequence);
+      // SAFETY: header length checked above.
+      let event_state_view = unsafe { EventStateData::view_unchecked_mut(header) };
+      event_state_view
+         .set_sequence(sequence)
+         .unwrap_or_else(|e| panic!("patch_event_state_sequence: set_sequence failed {e:?}"));
       self.upsert(pk, acct);
    }
 
@@ -806,8 +831,8 @@ impl Env {
       keys: &MmKeys,
       markets: &[(MarketId, &[u8])],
    ) {
-      use spamm_aggregator::state::other::MM_MARKET_DATA_PDA_BUMP_OFFSET;
-      use spamm_aggregator::state::EVENT_STATE_BUMP_OFFSET;
+      use spamm_aggregator::state::{EventStateData, MmMarketDataPdaData};
+      use zeropod::Layout;
       let honest = MmKeys::default_mm();
       let mut seen = std::collections::HashSet::new();
       for (mid, oracle_body) in markets {
@@ -822,7 +847,9 @@ impl Env {
                .expect("bootstrap default MM before extra MM copies")
                .data
                .clone();
-            es_data[EVENT_STATE_BUMP_OFFSET] = es_bump;
+            // SAFETY: cloned from a valid event-state account.
+            let event_state_view = unsafe { EventStateData::view_unchecked_mut(&mut es_data) };
+            event_state_view.set_bump(es_bump).expect("set event bump");
             self.upsert(
                es_pk,
                Account {
@@ -844,7 +871,9 @@ impl Env {
             .expect("bootstrap default MM before extra MM copies")
             .data
             .clone();
-         md[MM_MARKET_DATA_PDA_BUMP_OFFSET] = md_bump;
+         // SAFETY: cloned from a valid market-data account.
+         let market_data_view = unsafe { MmMarketDataPdaData::view_unchecked_mut(&mut md) };
+         market_data_view.set_bump(md_bump).expect("set market bump");
          if md.len() >= 6 + oracle_body.len() {
             md[6..6 + oracle_body.len()].copy_from_slice(oracle_body);
          }
@@ -875,10 +904,11 @@ impl Env {
          );
       }
       let header = &mut acct.data[..EVENT_STATE_HEADER_LEN];
-      let zc = <EventStateData as ZeroPodFixed>::from_bytes_mut(header).unwrap_or_else(
-         |e| panic!("patch_event_state_sequence: invalid event_state wire {e:?}"),
-      );
-      zc.sequence.set(sequence);
+      // SAFETY: header length checked above.
+      let event_state_view = unsafe { EventStateData::view_unchecked_mut(header) };
+      event_state_view
+         .set_sequence(sequence)
+         .unwrap_or_else(|e| panic!("patch_event_state_sequence: set_sequence failed {e:?}"));
       self.upsert(pk, acct);
    }
 
@@ -894,19 +924,25 @@ impl Env {
          AccountMeta::new_readonly(sys_pk, false),
          AccountMeta::new_readonly(keys.quote_buf, false),
          AccountMeta::new_readonly(keys.parlay_buf, false),
+         AccountMeta::new(keys.mm_info(), false),
       ]
    }
 
    pub fn register_mm_execute_for(&mut self, keys: &MmKeys) -> InstructionResult {
+      self.upsert(keys.mm_info(), system_owned_empty());
       let reg = self.agg_ix(2, vec![], Self::register_mm_metas_for(keys));
       let rr = self.run_ix(reg);
       if rr.program_result.is_err() {
          return rr;
       }
+      let unbl = self.set_mm_blacklist_execute(keys.program_id, false);
+      if unbl.program_result.is_err() {
+         return unbl;
+      }
       let sys_pk = keyed_account_for_system_program().0;
       self.upsert(keys.encumbrance(), system_owned_empty());
       self.upsert(keys.liability_ata(), system_owned_empty());
-      let ix = self.agg_ix(
+      let vault = self.agg_ix(
          4,
          vec![],
          vec![
@@ -922,9 +958,10 @@ impl Env {
             AccountMeta::new_readonly(associated_token::ID, false),
             AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
             AccountMeta::new_readonly(sys_pk, false),
+            AccountMeta::new(keys.mm_info(), false),
          ],
       );
-      self.run_ix(ix)
+      self.run_ix(vault)
    }
 
    /// Init + register an extra copy of the example MM (aggregator already bootstrapped).
@@ -939,13 +976,13 @@ impl Env {
    /// Copies layout from the already-bootstrapped example MM (call `bootstrap_*` first).
    pub fn bootstrap_adversarial_mm(&mut self, markets: &[(MarketId, &[u8])]) {
       use spamm_aggregator::state::mm_account_config::{
-         MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_CONFIG_PDA_ADMIN_OFFSET, MM_CONFIG_PDA_BUMP_OFFSET,
+         MmAccountConfig, MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_CONFIG_PDA_HEADER_LEN,
       };
-      use spamm_aggregator::state::other::MM_MARKET_DATA_PDA_BUMP_OFFSET;
       use spamm_aggregator::state::{
-         MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR, MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR,
-         MM_QUOTE_BUFFER_LEN, EVENT_STATE_BUMP_OFFSET,
+         EventStateData, MmMarketDataPdaData, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR,
+         MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
       };
+      use zeropod::Layout;
       let keys = MmKeys::adversarial();
       let honest = MmKeys::default_mm();
       self.upsert(keys.admin, rich_signer_account());
@@ -957,9 +994,13 @@ impl Env {
          .data
          .clone();
       cfg_data[0] = MM_ACCOUNT_CONFIG_DISCRIMINATOR;
-      cfg_data[MM_CONFIG_PDA_BUMP_OFFSET] = cfg_bump;
-      let admin_off = MM_CONFIG_PDA_ADMIN_OFFSET;
-      cfg_data[admin_off..admin_off + 32].copy_from_slice(keys.admin.as_ref());
+      // SAFETY: cloned from a valid config account.
+      let mm_config_view =
+         unsafe { MmAccountConfig::view_unchecked_mut(&mut cfg_data[..MM_CONFIG_PDA_HEADER_LEN]) };
+      mm_config_view.set_bump(cfg_bump).expect("set config bump");
+      mm_config_view
+         .set_admin(pinocchio::Address::new_from_array(keys.admin.to_bytes()))
+         .expect("set config admin");
       self.upsert(
          keys.config,
          Account {
@@ -1019,7 +1060,9 @@ impl Env {
                .expect("honest event_state")
                .data
                .clone();
-            es_data[EVENT_STATE_BUMP_OFFSET] = es_bump;
+            // SAFETY: cloned from a valid event-state account.
+            let event_state_view = unsafe { EventStateData::view_unchecked_mut(&mut es_data) };
+            event_state_view.set_bump(es_bump).expect("set event bump");
             self.upsert(
                es_pk,
                Account {
@@ -1041,7 +1084,9 @@ impl Env {
             .expect("honest market_data")
             .data
             .clone();
-         md[MM_MARKET_DATA_PDA_BUMP_OFFSET] = md_bump;
+         // SAFETY: cloned from a valid market-data account.
+         let market_data_view = unsafe { MmMarketDataPdaData::view_unchecked_mut(&mut md) };
+         market_data_view.set_bump(md_bump).expect("set market bump");
          self.upsert(
             md_pk,
             Account {

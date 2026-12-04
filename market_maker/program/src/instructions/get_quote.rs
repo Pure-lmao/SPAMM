@@ -18,7 +18,7 @@
 
 use pinocchio::{AccountView, Address, hint::unlikely};
 use pinocchio_log::log;
-use zeropod::ZeroPodFixed;
+use zeropod::ZeroPod;
 
 use crate::{
    constants::MAX_QUOTE_STAKE_UNITS,
@@ -174,11 +174,11 @@ fn set_get_quote_return_data(max_amount: u64, odds_scaled: u32) -> QuoteResult {
       max_amount,
       odds_scaled,
    };
-   let zc = ret.to_zc();
-   let mut out = [0u8; <GetQuoteReturnWire as ZeroPodFixed>::SIZE];
-   unsafe {
-      core::ptr::write(out.as_mut_ptr().cast(), zc);
-   }
+   let mut out = [0u8; match GetQuoteReturnWire::SIZE {
+      Some(n) => n,
+      None => panic!("GetQuoteReturnWire must be fixed-size"),
+   }];
+   let _ = zeropod::write(&ret, &mut out);
    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
    unsafe {
       pinocchio::syscalls::sol_set_return_data(out.as_ptr(), out.len() as u64);

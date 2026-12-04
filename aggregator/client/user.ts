@@ -1,6 +1,6 @@
 import { loadKeypairSignerFromJsonFile } from "./utils.ts";
 import { createRpcClients, sendAndConfirmInstructions, simulateTransaction } from "./txSend.ts";
-import { decodeMmReturnData, getBetData, getBetPda, getFillBetIx, getFillParlayIx, getMmGetQuoteIx, getMmListData, getParlayBetPda, getParlayData, getSettleBetIx, getSettleParlayIx, getEventGameState, ODDS_SCALE, Sport, getGetQuoteProxyIx, decodeProxyQuoteReturnData, getGetMarketQuotesProxyIx, decodeMarketQuotesProxyReturnData, numSidesForMkt, type MarketId, getGetParlayQuoteProxyIx, decodeProxyParlayQuoteReturnData, getFillCashoutIx, getGetCashoutQuoteProxyIx, decodeGetCashoutQuoteIxData, decodeProxyCashoutQuoteReturnData, getFreebetFillBetIx, RFQ_NETWORK_DEVNET, getFillRfqBetIx, getFillRfqParlayIx, getFillParlayCashoutIx } from "spamm-aggregator-sdk";
+import { decodeMmReturnData, getBetData, getBetPda, getFillBetIx, getFillParlayIx, getMmGetQuoteIx, getMmListData, getParlayBetPda, getParlayData, getSettleBetIx, getSettleParlayIx, getEventGameState, ODDS_SCALE, Sport, getGetQuoteProxyIx, decodeProxyQuoteReturnData, getGetMarketQuotesProxyIx, decodeMarketQuotesProxyReturnData, numSidesForMkt, type MarketId, getGetParlayQuoteProxyIx, decodeProxyParlayQuoteReturnData, getFillCashoutIx, getGetCashoutQuoteProxyIx, decodeGetCashoutQuoteIxData, decodeProxyCashoutQuoteReturnData, getFreebetFillBetIx, RFQ_NETWORK_DOMAIN, getFillRfqBetIx, getFillRfqParlayIx, getFillParlayCashoutIx, newRfqMakerSalt, signedRfqBetToFillIxData, signedRfqParlayToFillIxData } from "spamm-aggregator-sdk";
 import type { Address, Base64EncodedDataResponse } from "@solana/kit";
 import { getBase64Encoder } from "@solana/kit";
 import path from "node:path";
@@ -141,7 +141,7 @@ async function getQuotesFromProxy() {
    const parsedReturnData = decodeProxyQuoteReturnData(Buffer.from(...returnData));
    return parsedReturnData;
 }
-getQuotesFromProxy().then(console.log).catch(console.error);
+// getQuotesFromProxy().then(console.log).catch(console.error);
 
 async function getQuote() {
    const quote = await getMmGetQuoteIx({
@@ -384,7 +384,7 @@ async function placeFreebet() {
 
 async function placeRfqBet() {
    const signedRfq = await signRfqBet({
-      networkDomain: RFQ_NETWORK_DEVNET,
+      networkDomain: RFQ_NETWORK_DOMAIN,
       user: USER_SIGNER.address,
       betId: 100006n,
       marketId: marketId,
@@ -394,14 +394,17 @@ async function placeRfqBet() {
       maxStake: amount,
       oddsScaled: minOddsScaled,
       offerExpiry: Math.floor(Date.now() / 1000) + 30,
+      makerSalt: newRfqMakerSalt(),
       mmProgramId: DumbMarketMaker,
-   })
+   });
 
-   const ix = await getFillRfqBetIx({
-      ...signedRfq.offer,
-      amount: amount,
-      signature: signedRfq.signature,
-   }, USER_SIGNER.address, USER_SIGNER.address, DumbMarketMaker, true);
+   const ix = await getFillRfqBetIx(
+      signedRfqBetToFillIxData(signedRfq, amount),
+      USER_SIGNER.address,
+      USER_SIGNER.address,
+      DumbMarketMaker,
+      true,
+   );
    const txResult = await sendAndConfirmInstructions([ix], [USER_SIGNER]);
    console.log(txResult);
 }
@@ -409,21 +412,23 @@ async function placeRfqBet() {
 
 async function placeRfqParlayBet() {
    const signedRfq = await signRfqParlayBet({
-      networkDomain: RFQ_NETWORK_DEVNET,
+      networkDomain: RFQ_NETWORK_DOMAIN,
       user: USER_SIGNER.address,
       betId: 100006n,
       maxStake: amount,
       oddsScaled: 8n*ODDS_SCALE,
       offerExpiry: Math.floor(Date.now() / 1000) + 30,
+      makerSalt: newRfqMakerSalt(),
       mmProgramId: DumbMarketMaker,
       numLegs: legs.length,
       legs,
-   })
-   const ix = await getFillRfqParlayIx({
-      ...signedRfq.offer,
-      amount: amount,
-      signature: signedRfq.signature,
-   }, USER_SIGNER.address, USER_SIGNER.address, DumbMarketMaker);
+   });
+   const ix = await getFillRfqParlayIx(
+      signedRfqParlayToFillIxData(signedRfq, amount),
+      USER_SIGNER.address,
+      USER_SIGNER.address,
+      DumbMarketMaker,
+   );
    const txResult = await sendAndConfirmInstructions([ix], [USER_SIGNER]);
    console.log(txResult);
 }

@@ -2,12 +2,11 @@
 //!
 //! PDA seeds: **`["promo_issuer", auth]`** (see [`PROMO_ISSUER_SEED`]).
 
-use core::mem::offset_of;
 
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
-use crate::writers::write_u32_le_unchecked;
+use crate::constants::ADDRESS_LEN;
 
 pub const PROMO_ISSUER_SEED: &[u8] = b"promo_issuer";
 pub const PROMO_ISSUER_DISCRIMINATOR: u8 = 10;
@@ -21,31 +20,40 @@ pub struct PromoIssuer {
    pub open_count: u32,
 }
 
-pub const PROMO_ISSUER_LEN: usize = <PromoIssuer as ZeroPodFixed>::SIZE;
-pub const PROMO_ISSUER_BUMP_OFFSET: usize =
-   offset_of!(PromoIssuerZc, bump);
-pub const PROMO_ISSUER_AUTH_OFFSET: usize =
-   offset_of!(PromoIssuerZc, auth);
-pub const PROMO_ISSUER_OPEN_COUNT_OFFSET: usize =
-   offset_of!(PromoIssuerZc, open_count);
+crate::assert_wire_fields!(PromoIssuer;
+   discriminator: 1,
+   bump: 1,
+   auth: ADDRESS_LEN,
+   open_count: 4,
+);
+
+pub const PROMO_ISSUER_LEN: usize = match PromoIssuer::SIZE {
+   Some(n) => n,
+   None => panic!("PromoIssuer must be fixed-size"),
+};
 
 impl PromoIssuer {
    #[inline(always)]
+   pub fn view(data: &[u8]) -> Result<&PromoIssuerView, ProgramError> {
+      if unlikely(data.len() != PROMO_ISSUER_LEN || data[0] != PROMO_ISSUER_DISCRIMINATOR) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length and discriminator checked.
+      Ok(unsafe { Self::view_unchecked(data) })
+   }
+
+   #[inline(always)]
+   pub fn view_mut(data: &mut [u8]) -> Result<&mut PromoIssuerView, ProgramError> {
+      if unlikely(data.len() != PROMO_ISSUER_LEN || data[0] != PROMO_ISSUER_DISCRIMINATOR) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length and discriminator checked.
+      Ok(unsafe { Self::view_unchecked_mut(data) })
+   }
+
+   #[inline(always)]
    pub fn decode(data: &[u8]) -> Result<Self, ProgramError> {
-      if unlikely(data.len() != PROMO_ISSUER_LEN) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data[0] != PROMO_ISSUER_DISCRIMINATOR) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      Ok(Self {
-         discriminator: zc.discriminator,
-         bump: zc.bump,
-         auth: zc.auth,
-         open_count: zc.open_count.get(),
-      })
+      Ok(Self::own(Self::view(data)?))
    }
 
    #[inline(always)]
@@ -53,15 +61,7 @@ impl PromoIssuer {
       if unlikely(out.len() != PROMO_ISSUER_LEN) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let zc = PromoIssuerZc {
-         discriminator: self.discriminator,
-         bump: self.bump,
-         auth: self.auth,
-         open_count: self.open_count.into(),
-      };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 
@@ -73,23 +73,52 @@ impl PromoIssuer {
       if unlikely(data[0] != PROMO_ISSUER_DISCRIMINATOR) {
          return Err(ProgramError::InvalidAccountData);
       }
-      unsafe {
-         write_u32_le_unchecked(data.as_mut_ptr(), PROMO_ISSUER_OPEN_COUNT_OFFSET, open_count);
-      }
+      // SAFETY: length and discriminator checked.
+      let promo_issuer_view = unsafe { Self::view_unchecked_mut(data) };
+      promo_issuer_view.set_open_count(open_count)?;
       Ok(())
+   }
+
+   #[inline(always)]
+   pub fn read_bump(data: &[u8]) -> Result<u8, ProgramError> {
+      if unlikely(data.len() != PROMO_ISSUER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length checked.
+      let promo_issuer_view = unsafe { Self::view_unchecked(data) };
+      Ok(promo_issuer_view.bump())
+   }
+
+   #[inline(always)]
+   pub fn read_auth(data: &[u8]) -> Result<Address, ProgramError> {
+      if unlikely(data.len() != PROMO_ISSUER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length checked.
+      let promo_issuer_view = unsafe { Self::view_unchecked(data) };
+      Ok(*promo_issuer_view.auth())
+   }
+
+   #[inline(always)]
+   pub fn read_open_count(data: &[u8]) -> Result<u32, ProgramError> {
+      if unlikely(data.len() != PROMO_ISSUER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length checked.
+      let promo_issuer_view = unsafe { Self::view_unchecked(data) };
+      Ok(promo_issuer_view.open_count())
    }
 }
 
 #[inline(always)]
 pub fn bump_open_count(data: &mut [u8], delta: i32) -> Result<u32, ProgramError> {
-   let issuer = PromoIssuer::decode(data)?;
+   let issuer_view = PromoIssuer::view_mut(data)?;
+   let cur = issuer_view.open_count();
    let next = if delta >= 0 {
-      issuer.open_count
-         .checked_add(delta as u32).ok_or(ProgramError::ArithmeticOverflow)?
+      cur.checked_add(delta as u32).ok_or(ProgramError::ArithmeticOverflow)?
    } else {
-      issuer.open_count
-         .checked_sub((-delta) as u32).ok_or(ProgramError::ArithmeticOverflow)?
+      cur.checked_sub((-delta) as u32).ok_or(ProgramError::ArithmeticOverflow)?
    };
-   PromoIssuer::patch_open_count(data, next)?;
+   issuer_view.set_open_count(next)?;
    Ok(next)
 }

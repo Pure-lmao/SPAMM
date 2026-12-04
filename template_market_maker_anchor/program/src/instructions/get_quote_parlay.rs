@@ -1,5 +1,5 @@
 use anchor_lang::prelude::*;
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 
 use crate::GetQuoteParlay;
 use crate::addr::to_pinocchio;
@@ -24,17 +24,16 @@ pub fn handler(ctx: Context<GetQuoteParlay>, rest: WireRest) -> Result<()> {
       set_parlay(0, 0, 0, &[]);
       return Ok(());
    }
-   let Ok(header_zc) = <GetQuoteParlayIxHeader as ZeroPodFixed>::from_bytes(
-      &full[..GET_QUOTE_PARLAY_IX_HEADER_LEN],
-   ) else {
-      set_parlay(0, 0, 0, &[]);
-      return Ok(());
+   // SAFETY: header length checked above.
+   let get_quote_parlay_view = unsafe {
+      GetQuoteParlayIxHeader::view_unchecked(&full[..GET_QUOTE_PARLAY_IX_HEADER_LEN])
    };
-   if header_zc.instruction_discriminator != GET_QUOTE_PARLAY_IX_DISCRIMINATOR {
+   let header = GetQuoteParlayIxHeader::own(get_quote_parlay_view);
+   if header.instruction_discriminator != GET_QUOTE_PARLAY_IX_DISCRIMINATOR {
       set_parlay(0, 0, 0, &[]);
       return Ok(());
    }
-   let num_legs = header_zc.num_legs;
+   let num_legs = header.num_legs;
    let n = num_legs as usize;
    if n < 2 || n > MAX_PARLAY_LEGS || leg_accounts.len() != 2 * n {
       msg!("get_quote_parlay: legs");
@@ -58,14 +57,9 @@ pub fn handler(ctx: Context<GetQuoteParlay>, rest: WireRest) -> Result<()> {
    for i in 0..n {
       let off = GET_QUOTE_PARLAY_IX_HEADER_LEN + i * PARLAY_LEG_SEL_LEN;
       let slot = &full[off..off + PARLAY_LEG_SEL_LEN];
-      let Ok(zc) = <ParlayLegSel as ZeroPodFixed>::from_bytes(slot) else {
-         set_parlay(0, 0, 0, &[]);
-         return Ok(());
-      };
-      let Some(leg) = ParlayLegSel::from_zc(zc) else {
-         set_parlay(0, 0, 0, &[]);
-         return Ok(());
-      };
+      // SAFETY: slot length matches fixed wire size.
+      let parlay_leg_view = unsafe { ParlayLegSel::view_unchecked(slot) };
+      let leg = ParlayLegSel::own(parlay_leg_view);
       let market = &leg_accounts[i * 2];
       let event_state = &leg_accounts[i * 2 + 1];
       if !market_ok(market, program_id, &leg.market_id)

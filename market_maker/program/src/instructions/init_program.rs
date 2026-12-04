@@ -34,7 +34,7 @@ use spamm_aggregator::{
       get_rent, verify_rent_sysvar, verify_signer, verify_system_program,
    },
    state::{
-      MmAccountConfigZc, MM_CONFIG_PDA_HEADER_LEN, MM_ACCOUNT_CONFIG_SEED,
+      MmAccountConfig, MM_CONFIG_PDA_HEADER_LEN, MM_ACCOUNT_CONFIG_SEED,
       MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR,
       MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
    },
@@ -118,15 +118,13 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
 
    {
       let mut data = config_pda.try_borrow_mut()?;
-      let initial = MmAccountConfigZc {
-         discriminator: MM_ACCOUNT_CONFIG_DISCRIMINATOR.into(),
-         bump: config_bump.into(),
-         admin: parsed.admin.into(),
-         rfq_signer: parsed.rfq_signer.into(),
+      let initial = MmAccountConfig {
+         discriminator: MM_ACCOUNT_CONFIG_DISCRIMINATOR,
+         bump: config_bump,
+         admin: parsed.admin,
+         rfq_signer: parsed.rfq_signer,
       };
-      unsafe {
-         core::ptr::write(data.as_mut_ptr().cast::<MmAccountConfigZc>(), initial);
-      }
+      zeropod::write(&initial, &mut data[..MM_CONFIG_PDA_HEADER_LEN])?;
    }
 
    {

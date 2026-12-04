@@ -522,7 +522,7 @@ async function prepareSingleCashout(
    }
    const escrowAddress = accountAt(ix.accounts, 9);
    const delayed = escrowAddress != null && escrowAddress !== SYSTEM_PROGRAM_ID;
-   const escrow = await loadEscrow(rpc, escrowAddress, userOwner, cashoutAccount.origBetId, cashoutAccount.cashoutId, false, ctx);
+   const escrow = await loadEscrow(rpc, escrowAddress, userOwner, cashoutAccount.origBetId, cashoutAccount.cashoutId, mint, false, ctx);
    const payment = escrow?.fromChain
       ? Number(escrow.account.payment)
       : delayed
@@ -621,7 +621,7 @@ async function prepareParlayCashout(
    const market = marketOperatorAndMint(selections);
    const escrowAddress = accountAt(ix.accounts, 9);
    const delayed = escrowAddress != null && escrowAddress !== SYSTEM_PROGRAM_ID;
-   const escrow = await loadEscrow(rpc, escrowAddress, userOwner, cashoutParlayAccount.origBetId, cashoutParlayAccount.cashoutId, true, ctx);
+   const escrow = await loadEscrow(rpc, escrowAddress, userOwner, cashoutParlayAccount.origBetId, cashoutParlayAccount.cashoutId, mint, true, ctx);
    const payment = escrow?.fromChain
       ? Number(escrow.account.payment)
       : delayed
@@ -664,6 +664,7 @@ async function loadEscrow(
    owner: Address,
    origBetId: bigint,
    cashoutId: bigint,
+   mint: Address,
    isParlay: boolean,
    ctx: IndexedTxContext,
 ): Promise<{ account: CashoutEscrowAccountData; fromChain: boolean } | null> {
@@ -686,6 +687,7 @@ async function loadEscrow(
          owner,
          feepayer: SYSTEM_PROGRAM_ID,
          origBetId,
+         mint,
          cashoutId,
          timestamp: ctx.blockTime,
          amount: 0n,

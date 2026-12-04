@@ -1,10 +1,10 @@
-//! Freebet auction fill for a single bet (disc 20). Stake from issuer ATA.
+//! Freebet auction fill for a single bet. Stake from issuer ATA.
 //!
 //! Accounts: **15** then **9 × N** (`N` = number of market makers).
 //!
 //! **Fixed (15)**
 //! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `user` (readonly signer)
 //! 3. `issuer_pda` (readonly) — PDA signer for the stake transfer
 //! 4. `issuer_ata` (writable) — stake source (replaces `user_ata` on `fill_bet`)

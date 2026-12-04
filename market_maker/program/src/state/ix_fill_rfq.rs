@@ -1,5 +1,5 @@
 use pinocchio::error::ProgramError;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 /// CPI payload for `fill_bet_rfq` / `fill_parlay_rfq` (bytes after the router
 /// discriminator), matching `FillRfqIxData` minus `instruction_discriminator`.
@@ -9,7 +9,10 @@ pub struct FillRfqIxPayload {
    pub amount_to_send: u64,
 }
 
-pub const FILL_RFQ_IX_PAYLOAD_LEN: usize = <FillRfqIxPayload as ZeroPodFixed>::SIZE;
+pub const FILL_RFQ_IX_PAYLOAD_LEN: usize = match FillRfqIxPayload::SIZE {
+   Some(n) => n,
+   None => panic!("FillRfqIxPayload must be fixed-size"),
+};
 
 impl FillRfqIxPayload {
    #[inline(always)]
@@ -17,10 +20,8 @@ impl FillRfqIxPayload {
       if data.len() != FILL_RFQ_IX_PAYLOAD_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         amount_to_send: zc.amount_to_send.get(),
-      })
+      // SAFETY: length matches fixed wire size.
+      let fill_rfq_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(fill_rfq_view))
    }
 }

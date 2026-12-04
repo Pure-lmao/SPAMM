@@ -9,6 +9,7 @@ use crate::errors::SpammError;
 /// Ticket promo tag. `None` is a vanilla bet, and only that tag stores a default `promo_account`.
 #[repr(u8)]
 #[derive(Copy, Clone, ZeroPod, PartialEq, Eq, Debug)]
+#[borsh(use_discriminant = true)]
 pub enum PromoType {
    None = 0,
    Freebet = 1,
@@ -30,6 +31,7 @@ impl PromoType {
 /// Freebet and boost voucher lifecycle.
 #[repr(u8)]
 #[derive(Copy, Clone, ZeroPod, PartialEq, Eq, Debug)]
+#[borsh(use_discriminant = true)]
 pub enum PromoState {
    Available = 0,
    Used = 1,

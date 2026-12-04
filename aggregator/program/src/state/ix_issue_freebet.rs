@@ -1,6 +1,6 @@
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
    constants::{ADDRESS_LEN, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS},
@@ -20,7 +20,21 @@ pub struct IssueFreebetIxHeader {
    pub num_operators: u8,
 }
 
-pub const ISSUE_FREEBET_IX_HEADER_LEN: usize = <IssueFreebetIxHeader as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(IssueFreebetIxHeader;
+   freebet_id: 4,
+   expiry: 4,
+   amount: 8,
+   min_odds_scaled: 4,
+   max_odds_scaled: 4,
+   min_legs: 1,
+   num_mms: 1,
+   num_operators: 1,
+);
+
+pub const ISSUE_FREEBET_IX_HEADER_LEN: usize = match IssueFreebetIxHeader::SIZE {
+   Some(n) => n,
+   None => panic!("IssueFreebetIxHeader must be fixed-size"),
+};
 
 #[derive(Copy, Clone)]
 pub struct IssueFreebetIxData {
@@ -42,10 +56,12 @@ impl IssueFreebetIxData {
       if unlikely(data.len() < ISSUE_FREEBET_IX_HEADER_LEN) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <IssueFreebetIxHeader as ZeroPodFixed>::from_bytes(&data[..ISSUE_FREEBET_IX_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let num_mms = zc.num_mms as usize;
-      let num_operators = zc.num_operators as usize;
+      // SAFETY: header length checked.
+      let issue_freebet_view =
+         unsafe { IssueFreebetIxHeader::view_unchecked(&data[..ISSUE_FREEBET_IX_HEADER_LEN]) };
+      let header = IssueFreebetIxHeader::own(issue_freebet_view);
+      let num_mms = header.num_mms as usize;
+      let num_operators = header.num_operators as usize;
       if unlikely(num_mms > MAX_PROMO_ALLOWED_MMS || num_operators > MAX_PROMO_ALLOWED_OPERATORS)
       {
          return Err(ProgramError::InvalidInstructionData);
@@ -54,14 +70,10 @@ impl IssueFreebetIxData {
       if unlikely(data.len() != expected_len) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let amount = zc.amount.get();
-      let min_odds_scaled = zc.min_odds_scaled.get();
-      let max_odds_scaled = zc.max_odds_scaled.get();
-      let freebet_id = zc.freebet_id.get();
-      if unlikely(amount == 0 || max_odds_scaled < min_odds_scaled || min_odds_scaled == 0) {
+      if unlikely(header.amount == 0 || header.max_odds_scaled < header.min_odds_scaled || header.min_odds_scaled == 0) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      if unlikely(freebet_id == 0) {
+      if unlikely(header.freebet_id == 0) {
          log!("issue_freebet: freebet_id 0 reserved");
          return Err(ProgramError::InvalidInstructionData);
       }
@@ -79,14 +91,14 @@ impl IssueFreebetIxData {
          };
       }
       Ok(Self {
-         freebet_id,
-         expiry: zc.expiry.get(),
-         amount,
-         min_odds_scaled,
-         max_odds_scaled,
-         min_legs: zc.min_legs,
-         num_mms: zc.num_mms,
-         num_operators: zc.num_operators,
+         freebet_id: header.freebet_id,
+         expiry: header.expiry,
+         amount: header.amount,
+         min_odds_scaled: header.min_odds_scaled,
+         max_odds_scaled: header.max_odds_scaled,
+         min_legs: header.min_legs,
+         num_mms: header.num_mms,
+         num_operators: header.num_operators,
          allowed_mms,
          allowed_operators,
       })
@@ -100,19 +112,17 @@ impl IssueFreebetIxData {
       if unlikely(out.len() != expected) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let hzc = IssueFreebetIxHeaderZc {
-         freebet_id: self.freebet_id.into(),
-         expiry: self.expiry.into(),
-         amount: self.amount.into(),
-         min_odds_scaled: self.min_odds_scaled.into(),
-         max_odds_scaled: self.max_odds_scaled.into(),
+      let header = IssueFreebetIxHeader {
+         freebet_id: self.freebet_id,
+         expiry: self.expiry,
+         amount: self.amount,
+         min_odds_scaled: self.min_odds_scaled,
+         max_odds_scaled: self.max_odds_scaled,
          min_legs: self.min_legs,
          num_mms: self.num_mms,
          num_operators: self.num_operators,
       };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(&header, &mut out[..ISSUE_FREEBET_IX_HEADER_LEN])?;
       for i in 0..n_mms {
          let off = ISSUE_FREEBET_IX_HEADER_LEN + i * ADDRESS_LEN;
          out[off..off + ADDRESS_LEN].copy_from_slice(self.allowed_mms[i].as_ref());

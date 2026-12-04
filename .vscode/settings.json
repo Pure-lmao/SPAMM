@@ -10,7 +10,9 @@
   "rust-analyzer.cargo.cfgs": [
     "target_os=\"solana\""
   ],
-  "rust-analyzer.cargo.features": ["bpf-entrypoint"],
+  "rust-analyzer.cargo.features": [
+    "bpf-entrypoint"
+  ],
   "cSpell.words": [
     "cashout",
     "cashouts",
@@ -18,6 +20,8 @@
     "freebets",
     "orderbooks",
     "pregame",
-    "SPAMM"
-  ]
+    "SPAMM",
+    "sysvar"
+  ],
+  "antigravity.enableInlineDiff": false
 }

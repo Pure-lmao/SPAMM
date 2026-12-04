@@ -1,14 +1,14 @@
-//! Freebet RFQ parlay fill (disc 23). Stake from issuer ATA.
+//! Freebet RFQ fill for a parlay (stake from issuer ATA).
 //!
-//! Accounts: **15** then **5** MM (no per-leg PDAs).
+//! Accounts: **15** fixed + **6** MM.
 //!
 //! **Fixed (15)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `user` (readonly signer)
 //! 3. `issuer_pda` (readonly) — PDA signer for the stake transfer
-//! 4. `issuer_ata` (writable) — stake source (replaces `user_ata` on `fill_rfq_parlay`)
-//! 5. `freebet_pda` (writable) — marked used after a successful fill
+//! 4. `issuer_ata` (writable) — stake source
+//! 5. `freebet_pda` (writable)
 //! 6. `bet_pda` (writable)
 //! 7. `bet_ata` (writable)
 //! 8. `config_pda` (readonly)
@@ -19,14 +19,15 @@
 //! 13. `system_program` (readonly)
 //! 14. `clock_sysvar` (readonly)
 //!
-//! **MM (5)**
+//! **MM (6)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
 //! 2. `mm_encumbrance_pda` (writable)
 //! 3. `mm_liability_token_account` (writable)
 //! 4. `mm_token_account` (writable)
+//! 5. `mm_rfq_register_pda` (writable)
 //!
-//! Data: `freebet_id: u32` then fill_rfq_parlay body.
+//! Data: `freebet_id: u32` then RFQ parlay body + ed25519 signature.
 
 use pinocchio::{AccountView, ProgramResult, error::ProgramError};
 use pinocchio_log::log;

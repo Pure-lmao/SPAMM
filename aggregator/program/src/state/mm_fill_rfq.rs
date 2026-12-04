@@ -1,7 +1,7 @@
 //! MM CPI payload for `fill_bet_rfq` / `fill_parlay_rfq` (aggregator → market maker).
 
 use pinocchio::error::ProgramError;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 /// Single-bet RFQ collateral CPI (`fill_bet_rfq`).
 pub const FILL_BET_RFQ_IX_DISCRIMINATOR: u8 = 130;
@@ -19,8 +19,16 @@ pub struct FillRfqIxData {
    pub amount_to_send: u64,
 }
 
+crate::assert_wire_fields!(FillRfqIxData;
+   instruction_discriminator: 1,
+   amount_to_send: 8,
+);
+
 impl FillRfqIxData {
-   pub const WIRE_LEN: usize = <Self as ZeroPodFixed>::SIZE;
+   pub const WIRE_LEN: usize = match Self::SIZE {
+      Some(n) => n,
+      None => panic!("FillRfqIxData must be fixed-size"),
+   };
 
    #[inline(always)]
    pub fn decode(data: &[u8]) -> Result<Self, ProgramError> {
@@ -34,11 +42,9 @@ impl FillRfqIxData {
       {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let z = <Self as ZeroPodFixed>::from_bytes(data).map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         instruction_discriminator: z.instruction_discriminator,
-         amount_to_send: z.amount_to_send.get(),
-      })
+      // SAFETY: length and discriminator checked.
+      let fill_rfq_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(fill_rfq_view))
    }
 
    #[inline(always)]
@@ -46,13 +52,7 @@ impl FillRfqIxData {
       if out.len() != Self::WIRE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = FillRfqIxDataZc {
-         instruction_discriminator: self.instruction_discriminator,
-         amount_to_send: self.amount_to_send.into(),
-      };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 }

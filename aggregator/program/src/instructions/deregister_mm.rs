@@ -1,44 +1,33 @@
-//! Admin-controlled teardown of an MM registration (inverse of `register_mm`).
+//! Remove an MM from `mm_list_pda` and close its `mm_info_pda`
+//! (mint vaults must be closed first via `close_mm_mint_vault`).
 //!
-//! Accounts (16):
-//! 0. `aggregator_admin` (writable signer) — must match aggregator config authority
-//! 1. `mm_admin` (writable) — receives ATA + encumbrance rent; must match MM config admin
+//! Accounts (10):
+//! 0. `aggregator_admin` (writable; signer for aggregator-authority path)
+//! 1. `mm_admin` (writable; signer for self-deregister path) — receives shrunk `mm_list_pda` + `mm_info_pda` rent
 //! 2. `mm_program` (readonly)
 //! 3. `mm_config_pda` (readonly)
-//! 4. `mm_encumbrance_pda` (writable)
-//! 5. `mm_liability_token_account` (writable)
-//! 6. `our_config_pda` (readonly)
-//! 7. `mm_list_pda` (writable)
-//! 8. `mint` (readonly)
-//! 9. `token_program` (readonly)
-//! 10. `associated_token_program` (readonly)
-//! 11. `rent_sysvar` (readonly)
-//! 12. `system_program` (readonly)
-//! 13. `mm_token_account` (writable)
-//! 14. `mm_quote_buffer` (readonly)
-//! 15. `mm_parlay_quote_buffer` (readonly)
+//! 4. `our_config_pda` (readonly)
+//! 5. `mm_list_pda` (writable)
+//! 6. `rent_sysvar` (readonly)
+//! 7. `system_program` (readonly)
+//! 8. `mm_info_pda` (writable)
+//! 9. `clock_sysvar` (readonly)
 //!
-//! Instruction data: empty.
+//! Data: none.
 
-use pinocchio::{
-   AccountView, ProgramResult, Resize, cpi::{Seed, Signer},
-   error::ProgramError, hint::unlikely,
-};
+use pinocchio::{error::ProgramError, hint::unlikely, AccountView, ProgramResult, Resize};
 use pinocchio_log::log;
 
 use crate::{
    helpers::{
-      close_pda_return_rent, find_mm_program_in_list, get_rent, safe_close_ata,
-      verify_associated_token_program, verify_authority, verify_config_pda, verify_mint,
-      verify_mm_admin, verify_mm_encumbrance_pda, verify_mm_list_pda, verify_mm_program_executable,
-      verify_parlay_quote_buffer, verify_quote_buffer, verify_rent_sysvar, verify_signer,
-      verify_system_program, verify_token_account, verify_token_program, get_encumbrance, get_open_cashout_tickets,
+      clock_unix_timestamp_u32, close_pda_return_rent, find_mm_program_in_list, get_open_vaults, get_rent, verify_authority, verify_clock_sysvar, verify_config_pda,
+      verify_mm_admin, verify_mm_info_pda, verify_mm_list_pda, verify_mm_program_executable,
+      verify_rent_sysvar, verify_system_program,
    },
    state::{
-      MM_LIST_HEADER_LEN,
-      other::{MM_ENCUMBRANCE_PDA_SEED, MM_LIST_ENTRY_LEN, MM_LIST_PDA_NUMBER_OF_MMS_OFFSET},
+      other::{MmListPdaData, MM_LIST_ENTRY_LEN},
+      MmInfo, MmInfoHeader, MM_LIST_HEADER_LEN,
    },
-   writers::write_u16_le_unchecked,
 };
 
 pub const DEREGISTER_MM_IX_DISCRIMINATOR: u8 = 3;
@@ -55,27 +44,31 @@ fn remove_mm_from_list(
       return Err(ProgramError::InvalidAccountData);
    }
 
-   let ptr = mm_list_pda.data_mut_ptr();
-   if idx + 1 < number_of_mms {
-      let last_off = MM_LIST_HEADER_LEN + (number_of_mms - 1) * MM_LIST_ENTRY_LEN;
-      let idx_off = MM_LIST_HEADER_LEN + idx * MM_LIST_ENTRY_LEN;
-      // Byte copy only: entries sit at header_len (3), so pubkeys are never Address-aligned.
-      unsafe {
-         core::ptr::copy_nonoverlapping(
-            ptr.add(last_off),
-            ptr.add(idx_off),
-            MM_LIST_ENTRY_LEN,
-         );
-      }
-   }
-
    let new_count = number_of_mms - 1;
-   unsafe {
-      write_u16_le_unchecked(ptr, MM_LIST_PDA_NUMBER_OF_MMS_OFFSET, new_count as u16);
+   {
+      let mut list_data = mm_list_pda.try_borrow_mut()?;
+      if idx + 1 < number_of_mms {
+         let last_off = MM_LIST_HEADER_LEN + (number_of_mms - 1) * MM_LIST_ENTRY_LEN;
+         let idx_off = MM_LIST_HEADER_LEN + idx * MM_LIST_ENTRY_LEN;
+         let ptr = list_data.as_mut_ptr();
+         unsafe {
+            core::ptr::copy_nonoverlapping(
+               ptr.add(last_off),
+               ptr.add(idx_off),
+               MM_LIST_ENTRY_LEN,
+            );
+         }
+      }
+      MmListPdaData::write_number_of_mms(list_data.as_mut(), new_count as u16)?;
    }
 
    let new_len = MM_LIST_HEADER_LEN
-      .checked_add(new_count.checked_mul(MM_LIST_ENTRY_LEN).ok_or(ProgramError::ArithmeticOverflow)?).ok_or(ProgramError::ArithmeticOverflow)?;
+      .checked_add(
+         new_count
+            .checked_mul(MM_LIST_ENTRY_LEN)
+            .ok_or(ProgramError::ArithmeticOverflow)?,
+      )
+      .ok_or(ProgramError::ArithmeticOverflow)?;
    let new_rent = get_rent(rent_sysvar, new_len as u64)?;
    let cur_lamports = mm_list_pda.lamports();
    if cur_lamports > new_rent {
@@ -95,19 +88,14 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       mm_admin,
       mm_program,
       mm_config_pda,
-      mm_encumbrance_pda,
-      mm_liability_token_account,
       our_config_pda,
       mm_list_pda,
-      mint,
-      token_program,
-      associated_token_program,
       rent_sysvar,
       system_program,
-      mm_token_account,
-      mm_quote_buffer,
-      mm_parlay_quote_buffer,
-   ] = accounts else {
+      mm_info_pda,
+      clock_sysvar,
+   ] = accounts
+   else {
       log!("deregister_mm: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
@@ -117,77 +105,46 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::InvalidInstructionData);
    }
 
-   verify_signer(aggregator_admin)?;
    verify_config_pda(our_config_pda, false)?;
-   verify_authority(aggregator_admin, our_config_pda)?;
    verify_mm_program_executable(mm_program)?;
    verify_mm_admin(mm_admin, mm_program, mm_config_pda)?;
+   let agg_signed = aggregator_admin.is_signer();
+   let mm_signed = mm_admin.is_signer();
+   if agg_signed {
+      verify_authority(aggregator_admin, our_config_pda)?;
+   }
+   if unlikely(!agg_signed && !mm_signed) {
+      log!("deregister_mm: aggregator admin or mm admin must sign");
+      return Err(ProgramError::MissingRequiredSignature);
+   }
    verify_rent_sysvar(rent_sysvar)?;
    verify_system_program(system_program)?;
-   verify_token_program(token_program)?;
-   verify_associated_token_program(associated_token_program)?;
-   verify_mint(mint, mint.address())?;
+   verify_clock_sysvar(clock_sysvar)?;
    verify_mm_list_pda(mm_list_pda)?;
-   verify_token_account(
-      true,
-      mm_liability_token_account,
-      mm_encumbrance_pda,
-      mint,
-      token_program,
-      true,
-   )?;
-   verify_token_account(
-      true,
-      mm_token_account,
-      mm_config_pda,
-      mint,
-      token_program,
-      true,
-   )?;
+   verify_mm_info_pda(mm_info_pda, mm_program, false)?;
 
-   if unlikely(!verify_quote_buffer(mm_quote_buffer, mm_program)) {
-      log!("deregister_mm: quote buffer is invalid");
+   let open_vaults = get_open_vaults(mm_info_pda)?;
+   if unlikely(open_vaults != 0) {
+      log!("deregister_mm: open_vaults must be zero");
       return Err(ProgramError::InvalidAccountData);
    }
-   if unlikely(!verify_parlay_quote_buffer(mm_parlay_quote_buffer, mm_program)) {
-      log!("deregister_mm: parlay quote buffer is invalid");
-      return Err(ProgramError::InvalidAccountData);
+
+   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   {
+      let info_data = mm_info_pda.try_borrow()?;
+      if unlikely(!agg_signed && MmInfoHeader::read_blacklisted(info_data.as_ref())? != 0) {
+         log!("deregister_mm: blacklisted mm requires aggregator authority");
+         return Err(ProgramError::IncorrectAuthority);
+      }
+      if unlikely(MmInfo::has_active_lines_in_account(info_data.as_ref(), now)?) {
+         log!("deregister_mm: active rfq maker_salts remain");
+         return Err(ProgramError::InvalidAccountData);
+      }
    }
 
    let (idx, number_of_mms) = find_mm_program_in_list(mm_list_pda, mm_program.address())?;
-
-   let Some(encumbrance_bump) = verify_mm_encumbrance_pda(mm_encumbrance_pda, mm_program, mint.address()) else {
-      log!("deregister_mm: invalid mm encumbrance pda");
-      return Err(ProgramError::InvalidAccountOwner);
-   };
-
-   let encumbrance = get_encumbrance(mm_encumbrance_pda)?;
-   let open_cashouts = get_open_cashout_tickets(mm_encumbrance_pda)?;
-   if unlikely(encumbrance != 0 || open_cashouts != 0) {
-      log!("deregister_mm: encumbrance and open cashouts must be zero");
-      return Err(ProgramError::InvalidAccountData);
-   }
-
-   let encumbrance_bump_seed = [encumbrance_bump];
-   let encumbrance_pda_seeds = [
-      Seed::from(MM_ENCUMBRANCE_PDA_SEED),
-      Seed::from(mm_program.address().as_ref()),
-      Seed::from(mint.address().as_ref()),
-      Seed::from(&encumbrance_bump_seed),
-   ];
-   let encumbrance_pda_signer = Signer::from(&encumbrance_pda_seeds);
-
-   safe_close_ata(
-      mm_liability_token_account,
-      mm_admin,
-      mm_token_account,
-      mm_encumbrance_pda,
-      &[encumbrance_pda_signer],
-   )?;
-
-   close_pda_return_rent(mm_encumbrance_pda, mm_admin)?;
-
    remove_mm_from_list(mm_list_pda, mm_admin, rent_sysvar, idx, number_of_mms)?;
+   close_pda_return_rent(mm_info_pda, mm_admin)?;
 
    Ok(())
 }

@@ -11,7 +11,7 @@ The **aggregator** is responsible for filling user bets with offers from the int
 
 Each market carries a **market operator** address on its `MarketId`; that operator (or the aggregator config `authority` when the operator is delinquent) grades outcomes via `grade_bets` / `grade_parlay`. Funds are transferred to the winners by calling `settle_bet` / `settle_parlay` on a graded bet.
 
-In addition to the competitive, onchain `get_quote` / `fill_bet_quote` auction, a SPAMM can fill via **RFQ**: an off-chain ed25519-signed quote (keyed by the MM’s `rfq_signer`) that the user submits through `fill_rfq_bet` / `fill_rfq_parlay`.
+In addition to the competitive, onchain `get_quote` / `fill_bet_quote` auction, a SPAMM can fill via **RFQ**: an off-chain ed25519-signed quote (keyed by the MM’s `rfq_signer`) that the user submits through `fill_rfq_bet` / `fill_rfq_parlay`. Each signed quote carries a `maker_salt`; the aggregator consumes it into the per-MM **`mm_info`** PDA so the same salt cannot be filled twice before `offer_expiry`.
 
 The aggregator also supports **cashout** for bets and parlays. For single bets, an onchain auction takes place between the 5 best offchain quotes and the bet is purchased by the highest bidding SPAMM. For parlays, the frontend gets the best quote and the cashout is purchased by that SPAMM. An RFQ path is also available for cashout.
 
@@ -98,7 +98,7 @@ The function **MUST** take the following accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing; not required to sign when invoked via CPI |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | Clock sysvar | readonly | |
 | 3 | MM Market Data PDA | readonly | Quote CPIs MUST NOT write this account |
 | 4 | MM Event State PDA | readonly | Quote CPIs MUST NOT write this account |
@@ -167,7 +167,7 @@ The function **MUST** take the following accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | Aggregator config PDA | readonly, signer | |
+| 1 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]`; verifies CPI is via aggregator for this MM |
 | 2 | MM Market Data PDA | writable | |
 | 3 | MM Event State PDA | writable | |
 | 4 | MM Config PDA | writable | |
@@ -213,7 +213,7 @@ The function **MUST** take the following accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing; not required to sign when invoked via CPI |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | Clock sysvar | readonly | |
 | 3 | MM Config PDA | readonly | |
 | 4 | MM Parlay Quote Buffer | writable | |
@@ -275,7 +275,7 @@ The function **MUST** take these accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | Aggregator config PDA | readonly, signer | |
+| 1 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]`; verifies CPI is via aggregator for this MM |
 | 2 | MM Config PDA | writable | |
 | 3 | MM Parlay Quote Buffer | writable | |
 | 4 | MM Token Account | writable | MM collateral source |
@@ -289,7 +289,7 @@ The MM should decode the parlay quote buffer, verify it matches the instruction 
 
 Discriminator: **101**
 
-The `set_rfq_signer` function updates the `rfq_signer` pubkey on the MM config PDA. That key signs off-chain RFQ quote messages; the aggregator verifies the signature against the on-chain config when filling `fill_rfq_bet` / `fill_rfq_parlay`.
+The `set_rfq_signer` function updates the `rfq_signer` pubkey on the MM config PDA. That key signs off-chain RFQ quote messages; the aggregator verifies the signature against the on-chain config when filling `fill_rfq_bet` / `fill_rfq_parlay`, and records `maker_salt`s in the aggregator-owned `mm_info` PDA created during `register_mm`.
 
 Data: `None`
 
@@ -323,8 +323,8 @@ Accounts **(10)**:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
-| 2 | Aggregator config PDA | readonly, signer | |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 2 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]` |
 | 3 | MM Market Data PDA | writable | reserved for MM market updates |
 | 4 | MM Event State PDA | writable | reserved for MM event updates |
 | 5 | MM Config PDA | writable | |
@@ -355,8 +355,8 @@ Accounts **(8)** — omits **both** `mm_market_data_pda` and `mm_event_state_pda
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
-| 2 | Aggregator config PDA | readonly, signer | |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 2 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]` |
 | 3 | MM Config PDA | writable | |
 | 4 | MM Token Account | writable | |
 | 5 | MM Liability Token Account | writable | |
@@ -389,7 +389,7 @@ The function **MUST** take the following accounts (same six-account layout as `g
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing; not required to sign when invoked via CPI |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | Clock sysvar | readonly | |
 | 3 | MM Market Data PDA | readonly | Quote CPIs MUST NOT write this account |
 | 4 | MM Event State PDA | readonly | Quote CPIs MUST NOT write this account |
@@ -450,7 +450,7 @@ The function **MUST** take the following accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | Aggregator config PDA | readonly, signer | |
+| 1 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]`; verifies CPI is via aggregator for this MM |
 | 2 | MM Market Data PDA | writable | |
 | 3 | MM Event State PDA | writable | Unverified; MM may write the account tail on fill |
 | 4 | MM Config PDA | writable | |
@@ -471,7 +471,7 @@ During this function, you can change your Config PDA, Market Data PDA, and Event
 
 Discriminator: **144**
 
-The `fill_cashout_rfq` function is the MM CPI entry for a single-market RFQ cashout fill. It is invoked by the aggregator under parent instruction `fill_rfq_cashout` (disc **72**). There is **no quote buffer**; authenticity comes from the ed25519 signature checked by the aggregator before CPI. The aggregator may already have paid free liability into the payment dest; this CPI transfers `amount_to_send` (remainder, may be **0**) from the MM token ATA.
+The `fill_cashout_rfq` function is the MM CPI entry for a single-market RFQ cashout fill. It is invoked by the aggregator under parent instruction `fill_rfq_cashout` (disc **92**). There is **no quote buffer**; authenticity comes from the ed25519 signature checked by the aggregator before CPI. The aggregator may already have paid free liability into the payment dest; this CPI transfers `amount_to_send` (remainder, may be **0**) from the MM token ATA.
 
 Data:
 
@@ -487,8 +487,8 @@ Accounts **(10)**:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
-| 2 | Aggregator config PDA | readonly, signer | |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 2 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]` |
 | 3 | MM Market Data PDA | writable | reserved for MM market updates |
 | 4 | MM Event State PDA | writable | Unverified; MM may write the account tail on fill |
 | 5 | MM Config PDA | writable | |
@@ -523,7 +523,7 @@ Accounts **(5 + 2×L)** where `L` is `num_legs` (2..=20):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | Clock sysvar | readonly | |
 | 3 | MM Config PDA | readonly | |
 | 4 | MM Parlay Quote Buffer | writable | Written by this quote |
@@ -553,7 +553,7 @@ Accounts **(8)**:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | Aggregator config PDA | readonly, signer | |
+| 1 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]`; verifies CPI is via aggregator for this MM |
 | 2 | MM Config PDA | writable | |
 | 3 | MM Parlay Quote Buffer | writable | |
 | 4 | MM Token Account | writable | |
@@ -565,7 +565,7 @@ Accounts **(8)**:
 
 Discriminator: **145**
 
-MM CPI entry for a multi-leg RFQ cashout fill under parent `fill_rfq_parlay_cashout` (disc **73**). No quote buffer; authenticity from the ed25519 signature checked by the aggregator before CPI.
+MM CPI entry for a multi-leg RFQ cashout fill under parent `fill_rfq_parlay_cashout` (disc **93**). No quote buffer; authenticity from the ed25519 signature checked by the aggregator before CPI.
 
 Data:
 
@@ -581,13 +581,27 @@ Accounts **(8)**:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
-| 2 | Aggregator config PDA | readonly, signer | |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 2 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]` |
 | 3 | MM Config PDA | writable | |
 | 4 | MM Token Account | writable | |
 | 5 | Payment dest | writable | |
 | 6 | Mint | readonly | |
 | 7 | Token Program | readonly | |
+
+## Signal signer
+
+Account index 1 on quote / RFQ fill CPIs is `signal_signer`. On the **outer** aggregator instruction it is either:
+
+- the Solana system program (`11111111111111111111111111111111`) — meaning “no signal”, or
+- a real account that **signed** that outer transaction.
+
+The aggregator verifies the account actually signed the outer transaction before CPI. On the **CPI into the SPAMM**, `signal_signer` is always passed **without** the signer bit set. The SPAMM therefore **MUST NOT** require `is_signer` on this account.
+
+How a SPAMM should use it:
+
+1. If `signal_signer` is the system program → treat as no signal (anonymous / default pricing).
+2. If it is some other pubkey → treat it as a signal identity the aggregator already authenticated on the outer tx. Compare it to allowlists / profiles in your Config (or other) PDA if you offer signal-specific odds. This could be used by frontends or apps to signal the bet originated on their platform.
 
 ## Config PDA
 
@@ -805,6 +819,7 @@ MM accounts owned by the aggregator:
 | --- | --- | --- | --- |
 | MM Encumbrance PDA | 5 | ["encumbrance", mm_program_address, mint] | one per mint; `init_mm_mint_vault`; `encumbrance` plus `open_cashout_tickets` |
 | MM Liability Token Account | n/a | ATA(encumbrance_pda, mint) | authority is the MM Encumbrance PDA; created with the vault |
+| MM Info PDA | 13 | ["mm_info", mm_program_address] | created in `register_mm`; `blacklisted`, `open_vaults`, 20-slot RFQ salt register, and per-MM CPI signer |
 
 ## MM program instruction discriminators (router)
 
@@ -843,17 +858,18 @@ The first byte of instruction data routes the MM program (oracle hot-path **0** 
 1. Write your SPAMM program and ensure that account structs/headers match as expected and you have implemented `get_quote` / `fill_bet_quote` and, if you support parlays, `get_quote_parlay` / `fill_parlay_quote` correctly. If you support RFQ, implement `fill_bet_rfq` / `fill_parlay_rfq` and set an `rfq_signer`. If you support cashout, implement `get_cashout_quote` / `fill_cashout_quote`, `get_cashout_quote_parlay` / `fill_cashout_parlay_quote`, and for RFQ cashout `fill_cashout_rfq` / `fill_cashout_parlay_rfq`.
 2. Deploy the SPAMM program.
 3. Init the required SPAMM-owned accounts.
-4. Register the SPAMM with the aggregator by calling register_mm.
-5. Connect to an operator API to get events and markets. For RFQ, connect to the market-maker WebSocket (`/ws/mm`) with a signed `mm.hello`.
-6. Create event state PDAs for events you wish to quote.
-7. Create market data PDAs for markets you wish to quote.
-8. If you want to net liabilities on a market, create a liability netting PDA for the event by calling `create_netting_account` and add lines to the netting account by calling `add_line_to_netting_account` (passing `period` and `mkt` for each spread/total line you want reserved). The main win market (FT in soccer, ML in non-soccer) is added by default.
-9. Update the Event State PDA (`game_state` and `sequence`) as the event progresses, at least to sequence 1 for pre-game (accounts are initialized to sequence 0 to signal preparation stage).
-10. Update the Market Data PDA as the market odds change.
-11. Clients can now call the get_quote function of your SPAMM to get quotes for markets you are quoting. You should verify accounts that are passed and calculate the odds you want to offer based on the Market Data PDA and any data you have stored in your Config PDA and Event State PDA. For RFQ, clients POST `/api/rfq` and your MM replies with a signed quote over the WebSocket.
-12. If your quote is in the top 5, the client will build a tx to attempt to fill the user bet. The aggregator will call the `get_quote` function again to get the best execution-time offers and then the `fill_bet_quote` function if you are still offering the best odds. You can update the Config PDA, Market Data PDA, and Event State PDA tail here if you wish. RFQ fills use `fill_rfq_bet` /`fill_rfq_parlay` instead (one MM, signed quote, no quote buffer).
-13. You can close the netting account by calling close_netting_account once an event is over.
-14. You can manage your own Event State and Market Data PDAs as needed.
+4. Register the SPAMM with the aggregator by calling `register_mm`. This creates the aggregator-owned `mm_info` PDA (`blacklisted = 1` initially).
+5. Have the aggregator authority enable the SPAMM via `set_mm_blacklist` (`blacklisted = 0`), and open a mint vault per mint via `init_mm_mint_vault`.
+6. Connect to an operator API to get events and markets. For RFQ, connect to the market-maker WebSocket (`/ws/mm`) with a signed `mm.hello`.
+7. Create event state PDAs for events you wish to quote.
+8. Create market data PDAs for markets you wish to quote.
+9. If you want to net liabilities on a market, create a liability netting PDA for the event by calling `create_netting_account` and add lines to the netting account by calling `add_line_to_netting_account` (passing `period` and `mkt` for each spread/total line you want reserved). The main win market (FT in soccer, ML in non-soccer) is added by default.
+10. Update the Event State PDA (`game_state` and `sequence`) as the event progresses, at least to sequence 1 for pre-game (accounts are initialized to sequence 0 to signal preparation stage).
+11. Update the Market Data PDA as the market odds change.
+12. Clients can now call the get_quote function of your SPAMM to get quotes for markets you are quoting. You should verify accounts that are passed and calculate the odds you want to offer based on the Market Data PDA and any data you have stored in your Config PDA and Event State PDA. For RFQ, clients POST `/api/rfq` and your MM replies with a signed quote over the WebSocket (include a fresh `maker_salt` per offer).
+13. If your quote is in the top 5, the client will build a tx to attempt to fill the user bet. The aggregator will call the `get_quote` function again to get the best execution-time offers and then the `fill_bet_quote` function if you are still offering the best odds. You can update the Config PDA, Market Data PDA, and Event State PDA tail here if you wish. RFQ fills use `fill_rfq_bet` / `fill_rfq_parlay` instead (one MM, signed quote, no quote buffer; salt consumed into `mm_info`).
+14. You can close the netting account by calling `close_netting_account` once an event is over. To fully leave the aggregator, close all mint vaults (`close_mm_mint_vault`) and then call `deregister_mm` once no active (unexpired) RFQ salts remain.
+15. You can manage your own Event State and Market Data PDAs as needed.
 
 ---
 
@@ -929,11 +945,11 @@ The **user bet flow** is as follows (single-leg `fill_bet`; parlay `fill_parlay`
 
 RFQ is an alternate fill path for a **single MM** that has already signed a firm quote off-chain:
 
-1. The MM sets `rfq_signer` on its config (`init_program` or `set_rfq_signer`) and connects to the aggregator RFQ WebSocket with a signed `mm.hello`.
+1. The MM sets `rfq_signer` on its config (`init_program` or `set_rfq_signer`), registers via `register_mm` (creating `mm_info`), is enabled via `set_mm_blacklist`, and connects to the aggregator RFQ WebSocket with a signed `mm.hello`.
 2. The user (or UI) POSTs an RFQ request to `/api/rfq` with selections.
-3. The hub fans the request to connected MMs; each MM may reply with a signed quote (`maxStake`, `oddsScaled`, `offerExpiry`, signature, and for parlays `legOddsScaled`).
+3. The hub fans the request to connected MMs; each MM may reply with a signed quote (`maxStake`, `oddsScaled`, `offerExpiry`, `makerSalt`, signature, and for parlays `legOddsScaled`).
 4. The client picks a quote and builds `fill_rfq_bet` or `fill_rfq_parlay` (amount ≤ `maxStake`, before `offerExpiry`).
-5. The aggregator verifies the ed25519 signature over the canonical RFQ message against the MM’s on-chain `rfq_signer`, CPIs `fill_bet_rfq` / `fill_parlay_rfq` for collateral, then opens the bet PDA (one filler). Netting on single-bet RFQ follows the same rules as `fill_bet`. `fill_rfq_parlay` does **not** pass or re-check market-data / event-state PDAs — the signed message (including each leg’s `market_id`, `event_game_state`, and `event_state_sequence`) is the source of truth at fill.
+5. The aggregator verifies `!blacklisted` on `mm_info`, verifies the ed25519 signature over the canonical RFQ message against the MM’s on-chain `rfq_signer`, consumes `maker_salt` into `mm_info` (rejects duplicates / full register), CPIs `fill_bet_rfq` / `fill_parlay_rfq` (signed by `mm_info`) for collateral, then opens the bet PDA (one filler). Netting on single-bet RFQ follows the same rules as `fill_bet`. `fill_rfq_parlay` does **not** pass or re-check market-data / event-state PDAs — the signed message (including each leg’s `market_id`, `event_game_state`, and `event_state_sequence`) is the source of truth at fill.
 
 ### Freebet flow
 
@@ -987,9 +1003,11 @@ The API hosts an RFQ collect path for signed-quote fills:
 - `POST /api/rfq` — fan-out the request to connected MMs, wait up to **2 seconds** (`RFQ_COLLECT_TIMEOUT_MS`), return `{ requestId, quotes, timedOut, mmCount }`.
 - `WS /ws/mm` — market-maker sockets. On connect, send signed `mm.hello` (`mmProgramId`, `rfqSigner`, `timestamp`); the hub checks the MM is on the aggregator `mm_list`, that on-chain `rfq_signer` matches, and that the ed25519 hello signature verifies (`|Δt| ≤ 60s`). Ack: `mm.hello.ack`. Quotes arrive as `rfq.quote` replies to hub `rfq.request` messages.
 
-Request body shape: `{ user, betId, amount, selections[] }` — each selection carries `marketId`, `side`, `eventStateSequence`, `eventGameState`. Quote shape: `{ mmProgramId, maxStake, oddsScaled, offerExpiry, signature (base64), legOddsScaled[] }` (parlay quotes must supply one scaled odds per leg).
+Request body shape: `{ user, betId, amount, selections[] }` — each selection carries `marketId`, `side`, `eventStateSequence`, `eventGameState`. Quote shape: `{ mmProgramId, maxStake, oddsScaled, offerExpiry, makerSalt, signature (base64), legOddsScaled[] }` (parlay quotes must supply one scaled odds per leg).
 
-Offer expiry is the number of seconds from the current time that the offer is valid for and must be set only a short time in the future to avoid quote replays. A quote cannot be replayed while the bet account is open, so the expiry must be no further in the future than the bet settling. In practice, you should be setting an expiry about 10-60 seconds in the future - enough time for the UI to display the offer and the user to sign the transaction. Too long and you risk a quote being held by the user until the odds move in their favour. Too short and you risk a quote being rejected because the user was not fast enough to sign the transaction.
+`maker_salt` is a per-offer unique `u64` chosen by the MM and included in the signed message. On fill, the aggregator records `(offer_expiry, maker_salt)` in the MM’s `mm_info` PDA (`["mm_info", mm_program]`, **20** slots). Duplicate salts fail with `RfqMakerIdAlreadyUsed`; a full register with no expired slots fails with `RfqRegisterFull`. Expired lines are pruned on consume, so keep `offer_expiry` short.
+
+Offer expiry is unix seconds; the tx must land before it. In practice set it about 10–60 seconds ahead — enough for the UI to show the offer and the user to sign. Too long and a held quote can be filled after odds move; too short and slow signers miss the window.
 
 | `RFQ_NETWORK_DOMAIN` | Cluster |
 | --- | --- |
@@ -1022,6 +1040,7 @@ Offer expiry is the number of seconds from the current time that the offer is va
 | Promo Issuer PDA | 10 | ["promo_issuer", auth] | promo fund authority; `open_count` of in-flight freebets and boosts |
 | Freebet PDA | 11 | ["freebet", auth, mint, freebet_id] | Available/Used voucher; trailing MM whitelist (`num_mms == 0` = any MM) then operator whitelist (`num_operators == 0` = any operator) |
 | Boost PDA | 12 | ["boost", auth, mint, boost_id] | Same voucher shape as a freebet, plus `boost_bps` |
+| MM Info PDA | 13 | ["mm_info", mm_program_address] | created in `register_mm`; `blacklisted`, `open_vaults`, 20 lines of `(expiry, maker_salt)`, and per-MM CPI signer |
 | Issuer Token Account | n/a | ATA(promo_issuer_pda, mint) | one per mint; funds freebet stake at fill and boost profit at settle |
 
 ## Aggregator Instructions
@@ -1036,6 +1055,7 @@ The first byte of aggregator instruction `data` selects the handler.
 | 3 | `deregister_mm` |
 | 4 | `init_mm_mint_vault` |
 | 5 | `close_mm_mint_vault` |
+| 6 | `set_mm_blacklist` |
 | 10 | `fill_bet` |
 | 11 | `fill_parlay` |
 | 12 | `fill_rfq_bet` |
@@ -1082,6 +1102,7 @@ The first byte of aggregator instruction `data` selects the handler.
 | 203 | `get_cashout_quote_proxy` |
 | 204 | `get_parlay_cashout_quote_proxy` |
 | 220 | `message` |
+| 253 | `create_mm_auth` |
 | 254 | `write_arbitrary_data` |
 | 255 | `force_close_pda` |
 
@@ -1129,15 +1150,15 @@ Accounts:
 
 Discriminator: **2**
 
-This is called by a SPAMM admin to register the SPAMM with the aggregator. Registration **verifies** the signer matches the MM config `admin`; it does **not** set or change that field. It does **not** open a mint vault — call `init_mm_mint_vault` once per mint.
+This is called by a SPAMM admin to register the SPAMM with the aggregator. Registration **verifies** the signer matches the MM config `admin`; it does **not** set or change that field. It creates the aggregator-owned `mm_info` PDA (`blacklisted = 1`, `open_vaults = 0`, 20 empty RFQ salt slots). The aggregator authority must call `set_mm_blacklist` (`0`) before the MM can fill bets. It does **not** open a mint vault — call `init_mm_mint_vault` once per mint.
 
 Data: `None`
 
-Accounts:
+Accounts (**10**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
-| 0 | mm admin | writable, signer | Pays list resize rent; must match MM config `admin` |
+| 0 | mm admin | writable, signer | Pays list resize and `mm_info` rent; must match MM config `admin` |
 | 1 | mm program | readonly | Must be executable (a program) |
 | 2 | mm config pda | readonly | Must be **initialized**; signer verified as MM config `admin` |
 | 3 | aggregator config pda | readonly | Must be the Aggregator Config PDA |
@@ -1146,45 +1167,40 @@ Accounts:
 | 6 | system program | readonly | Must be the system program |
 | 7 | mm quote buffer | readonly | |
 | 8 | mm parlay quote buffer | readonly | |
+| 9 | mm info pda | writable | Must be uninitialized; seeds `["mm_info", mm_program]` |
 
 ### deregister_mm
 
 Discriminator: **3**
 
-Called by the aggregator admin after off-chain checks that the MM has no open bets. Closes the remaining mint vault (sweep liability tokens to the MM collateral ATA, close the liability ATA and encumbrance PDA, rent to `mm_admin`) and removes the MM program id from `mm_list`. Close every other mint first with `close_mm_mint_vault`.
+Removes an MM program id from `mm_list` and closes its `mm_info` PDA (rent to `mm_admin`). All mint vaults must be closed first via `close_mm_mint_vault` (`open_vaults == 0`) and no active (unexpired) RFQ salts may remain. Callable by `aggregator_authority` or by `mm_admin` (when the MM is not blacklisted).
 
 Data: `None`
 
-Accounts:
+Accounts (**10**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
-| 0 | aggregator authority | writable, signer | Must match `authority` in aggregator config PDA |
-| 1 | mm admin | writable | Receives rent from closed encumbrance PDA and liability ATA; must match MM config admin |
+| 0 | aggregator authority | writable | Signer for aggregator-authority path; must match `authority` in aggregator config PDA if signing |
+| 1 | mm admin | writable | Signer for self-deregister path; receives shrunk `mm_list` and closed `mm_info` rent; must match MM config `admin` |
 | 2 | mm program | readonly | Must be executable |
 | 3 | mm config pda | readonly | |
-| 4 | mm encumbrance pda | writable | Must exist; `encumbrance` and `open_cashout_tickets` must be **0** |
-| 5 | mm liability token account | writable | Closed after transferring tokens to MM collateral ATA |
-| 6 | aggregator config pda | readonly | |
-| 7 | mm list pda | writable | MM program id removed from list |
-| 8 | mint | readonly | |
-| 9 | token program | readonly | |
-| 10 | associated token program | readonly | |
-| 11 | rent sysvar | readonly | |
-| 12 | system program | readonly | |
-| 13 | mm token account | writable | Receives liability ATA token balance |
-| 14 | mm quote buffer | readonly | |
-| 15 | mm parlay quote buffer | readonly | |
+| 4 | aggregator config pda | readonly | |
+| 5 | mm list pda | writable | MM program id removed from list |
+| 6 | rent sysvar | readonly | |
+| 7 | system program | readonly | |
+| 8 | mm info pda | writable | `open_vaults` must be 0 and no active RFQ salts; closed on success |
+| 9 | clock sysvar | readonly | Used to check active RFQ salts |
 
 ### init_mm_mint_vault
 
 Discriminator: **4**
 
-Called by the MM admin, once per mint, after `register_mm`. The MM config ATA for that mint must already exist (`create_token_account`). Opens the encumbrance PDA and its liability ATA.
+Called by the MM admin, once per mint, after `register_mm`. The MM config ATA for that mint must already exist (`create_token_account`). Opens the encumbrance PDA and its liability ATA, and increments `open_vaults` on `mm_info`.
 
 Data: `None`
 
-Accounts:
+Accounts (**13**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -1200,29 +1216,59 @@ Accounts:
 | 9 | associated token program | readonly | |
 | 10 | rent sysvar | readonly | |
 | 11 | system program | readonly | |
+| 12 | mm info pda | writable | Increments `open_vaults` |
 
 ### close_mm_mint_vault
 
 Discriminator: **5**
 
-Called by the MM admin to close one mint vault without removing the MM from the list. `encumbrance` and `open_cashout_tickets` must be **0**.
+Called by the MM admin or aggregator authority to close one mint vault without removing the MM from the list. `encumbrance` and `open_cashout_tickets` on the encumbrance PDA must be **0**. Decrements `open_vaults` on `mm_info`.
 
 Data: `None`
 
-Accounts:
+Accounts (**13**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
-| 0 | mm admin | writable, signer | Receives ATA dust and PDA rent |
-| 1 | mm program | readonly | |
-| 2 | mm config pda | readonly | |
-| 3 | mm encumbrance pda | writable | |
-| 4 | mm liability token account | writable | Closed after the token balance moves to the config ATA |
-| 5 | mm token account | writable | Config ATA; receives leftover tokens |
-| 6 | mint | readonly | |
-| 7 | token program | readonly | |
-| 8 | associated token program | readonly | |
-| 9 | system program | readonly | |
+| 0 | authority | signer | MM config `admin` or aggregator config `authority` |
+| 1 | mm admin | writable | Receives ATA dust and PDA rent; must match MM config `admin` |
+| 2 | mm program | readonly | |
+| 3 | mm config pda | readonly | |
+| 4 | aggregator config pda | readonly | |
+| 5 | mm encumbrance pda | writable | `encumbrance` and `open_cashout_tickets` must be 0 |
+| 6 | mm liability token account | writable | Closed after the token balance moves to the config ATA |
+| 7 | mm token account | writable | Config ATA; receives leftover tokens |
+| 8 | mint | readonly | |
+| 9 | token program | readonly | |
+| 10 | associated token program | readonly | |
+| 11 | system program | readonly | |
+| 12 | mm info pda | writable | Decrements `open_vaults` |
+
+### set_mm_blacklist
+
+Discriminator: **6**
+
+Called by the aggregator authority to set `blacklisted` (`0` = active, `1` = blacklisted) on an MM’s `mm_info` PDA. Blacklisted MMs cannot fill new bets or cashouts (`MmBlacklisted`).
+
+Data (1 byte):
+
+```rust
+struct SetMmBlacklistIxData {
+   discriminator: u8, // 6
+   blacklisted: u8,   // 0 = active, 1 = blacklisted
+}
+```
+
+Accounts (**4**):
+
+| Index | Account | Role | Notes |
+| --- | --- | --- | --- |
+| 0 | aggregator authority | signer | Must match `authority` in aggregator config PDA |
+| 1 | aggregator config pda | readonly | |
+| 2 | mm program | readonly | Must be executable |
+| 3 | mm info pda | writable | Seeds `["mm_info", mm_program]` |
+
+`mm_info` layout (244 bytes): discriminator **13**, `bump: u8`, `blacklisted: u8`, `open_vaults: u8`, then **20** lines of packed `(expiry: u32, maker_salt: u64)`. Empty RFQ salt slots use `expiry == 0`.
 
 ### init_freebet_issuer
 
@@ -1469,7 +1515,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for bet PDA / ATA and extra netting-line rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | user | readonly, signer | Must match user ATA owner |
 | 3 | user ata | writable | |
 | 4 | bet pda | writable | Must be uninitialized |
@@ -1495,6 +1541,7 @@ Then for each MM:
 | 6 | mm liability token account | writable | |
 | 7 | mm token account | writable | |
 | 8 | mm netting pda | writable | Must match expected but can be uninitialized |
+| 9 | mm info pda | readonly | Seeds `["mm_info", mm_program]`; checked `!blacklisted` and signs fill CPI |
 
 ### fill_parlay
 
@@ -1522,7 +1569,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for parlay bet PDA / ATA |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | user | readonly, signer | Must match user ATA owner |
 | 3 | user ata | writable | Stake source |
 | 4 | bet pda | writable | Must be uninitialized |
@@ -1545,6 +1592,7 @@ Then the MM:
 | 3 | mm encumbrance pda | writable | |
 | 4 | mm liability token account | writable | |
 | 5 | mm token account | writable | |
+| 6 | mm info pda | readonly | Seeds `["mm_info", mm_program]`; checked `!blacklisted` and signs fill CPI |
 
 Then for each leg:
 
@@ -1557,7 +1605,7 @@ Then for each leg:
 
 Discriminator: **12**
 
-Signed-quote single-market fill against **one** MM (no quote buffer, no competitive auction). The aggregator verifies an ed25519 signature over the canonical RFQ message using the MM config’s `rfq_signer`, CPIs MM `fill_bet_rfq`, then opens the bet PDA with that MM as the sole filler. Netting uses the same rules as `fill_bet`.
+Signed-quote single-market fill against **one** MM (no quote buffer, no competitive auction). The aggregator verifies `!blacklisted` on `mm_info`, verifies an ed25519 signature over the canonical RFQ message using the MM config’s `rfq_signer`, consumes `maker_salt` into `mm_info`, CPIs MM `fill_bet_rfq` (signed by `mm_info`), then opens the bet PDA with that MM as the sole filler. Netting uses the same rules as `fill_bet`.
 
 Data:
 
@@ -1573,13 +1621,14 @@ struct FillRfqBetIxData {
    event_game_state: EventGameState,
    max_stake: u64,        // signed amount offered by the mm; max offered by the mm
    offer_expiry: u32,        // unix seconds; tx must execute before this
+   maker_salt: u64,          // unique per offer; consumed into mm_info
    signature: [u8; 64],
 }
 ```
 
 Canonical signed message
 
-`domain | kind=1 | user_address | bet_id | market_id | event_game_state | event_state_sequence | side | max_stake | odds_scaled | offer_expiry | mm_program_id`
+`domain | kind=1 | user_address | bet_id | market_id | event_game_state | event_state_sequence | side | max_stake | odds_scaled | offer_expiry | maker_salt | mm_program_id`
 
 Note: fill `amount` is **not** in the signed message — only `max_stake`.
 
@@ -1588,7 +1637,7 @@ Accounts (**13** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for bet PDA / ATA and extra netting-line rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | user | readonly, signer | Must match user ATA owner |
 | 3 | user ata | writable | |
 | 4 | bet pda | writable | Must be uninitialized |
@@ -1601,7 +1650,7 @@ Accounts (**13** fixed):
 | 11 | system program | readonly | |
 | 12 | Clock sysvar | readonly | Offer expiry check; passed through to MM CPI |
 
-Then the MM:
+Then the MM (**9**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -1613,12 +1662,13 @@ Then the MM:
 | 5 | mm liability token account | writable | |
 | 6 | mm token account | writable | |
 | 7 | mm netting pda | writable | Real netting PDA, or system program if none |
+| 8 | mm info pda | writable | Seeds `["mm_info", mm_program]`; checked `!blacklisted`, consumes `maker_salt`, signs fill CPI |
 
 ### fill_rfq_parlay
 
 Discriminator: **13**
 
-Signed-quote multi-leg fill against **one** MM. Verifies ed25519 over the parlay RFQ message, CPIs MM `fill_parlay_rfq`, opens a parlay bet PDA. No netting. `num_legs` must be **2..=MAX_RFQ_PARLAY_LEGS (40)**; product of per-leg `odds_scaled` must match the ticket `odds_scaled`.
+Signed-quote multi-leg fill against **one** MM. Verifies ed25519 over the parlay RFQ message, consumes `maker_salt`, CPIs MM `fill_parlay_rfq`, opens a parlay bet PDA. No netting. `num_legs` must be **2..=MAX_RFQ_PARLAY_LEGS (40)**; product of per-leg `odds_scaled` must match the ticket `odds_scaled`.
 
 **No** per-leg market-data or event-state accounts — those values are assumed to be verified offchain by the mm before signature.
 
@@ -1631,6 +1681,7 @@ struct FillRfqParlayIxHeader {
    odds_scaled: u32,
    max_stake: u64,
    offer_expiry: u32,
+   maker_salt: u64,
    num_legs: u8,
    legs: [ParlayLegQuoted; num_legs],
    signature: [u8; 64],
@@ -1639,14 +1690,14 @@ struct FillRfqParlayIxHeader {
 
 Canonical signed message (real legs only — **not** padded; kind **2**):
 
-`domain | kind=2 | user | bet_id | max_stake | odds_scaled | offer_expiry | mm_program_id | num_legs | ParlayLegQuoted×num_legs`
+`domain | kind=2 | user | bet_id | max_stake | odds_scaled | offer_expiry | maker_salt | mm_program_id | num_legs | (market_id | side | event_state_sequence | event_game_state | odds_scaled)×num_legs`
 
 Accounts (**13** fixed — no quote buffer, netting, or per-leg PDAs):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for parlay bet PDA / ATA |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | user | readonly, signer | Must match user ATA owner |
 | 3 | user ata | writable | Stake source |
 | 4 | bet pda | writable | Must be uninitialized |
@@ -1659,7 +1710,7 @@ Accounts (**13** fixed — no quote buffer, netting, or per-leg PDAs):
 | 11 | system program | readonly | |
 | 12 | Clock sysvar | readonly | Offer expiry check; passed through to MM CPI |
 
-Then the MM:
+Then the MM (**6**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -1668,6 +1719,7 @@ Then the MM:
 | 2 | mm encumbrance pda | writable | |
 | 3 | mm liability token account | writable | |
 | 4 | mm token account | writable | |
+| 5 | mm info pda | writable | Seeds `["mm_info", mm_program]`; checked `!blacklisted`, consumes `maker_salt`, signs fill CPI |
 
 ### fill_cashout
 
@@ -1692,12 +1744,12 @@ struct FillCashoutIxData {
 }
 ```
 
-Accounts (**18** fixed, then **8 × N** MM blocks; `N` ≤ `MAX_NUMBER_OF_MMS` **(5)**):
+Accounts (**18** fixed, then **9 × N** MM blocks; `N` ≤ `MAX_NUMBER_OF_MMS` **(5)**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
 | 3 | user | readonly, signer | Ticket owner |
 | 4 | user ata | writable | Receives payment pregame |
@@ -1727,6 +1779,7 @@ Then for each MM:
 | 5 | mm encumbrance pda | writable | |
 | 6 | mm liability token account | writable | |
 | 7 | mm token account | writable | |
+| 8 | mm info pda | readonly | Seeds `["mm_info", mm_program]`; checked `!blacklisted` and signs fill CPI |
 
 ### fill_parlay_cashout
 
@@ -1757,7 +1810,7 @@ Accounts (**18** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
 | 3 | user | readonly, signer | Ticket owner |
 | 4 | user ata | writable | Receives payment pregame |
@@ -1785,6 +1838,7 @@ Then the MM:
 | 3 | mm encumbrance pda | writable | |
 | 4 | mm liability token account | writable | |
 | 5 | mm token account | writable | |
+| 6 | mm info pda | readonly | Seeds `["mm_info", mm_program]`; checked `!blacklisted` and signs fill CPI |
 
 Then for each leg:
 
@@ -1797,9 +1851,13 @@ Then for each leg:
 
 Discriminator: **92**
 
-Signed RFQ cashout of a single bet against one MM. Verifies ed25519 over the cashout RFQ message (signed `max_payment` is the **full** cash). The aggregator spends free liability first, then CPIs MM `fill_cashout_rfq` (disc **144**) with `amount_to_send` = remainder.
+Signed RFQ cashout of a single bet against one MM. Verifies ed25519 over the cashout RFQ message (signed `max_payment` is the **full** cash), consumes `maker_salt`, then spends free liability first and CPIs MM `fill_cashout_rfq` (disc **144**) with `amount_to_send` = remainder.
 
-Canonical message: `domain | kind=3 | user | orig_bet_id | cashout_id | amount | max_payment | offer_expiry | event_state_sequence | event_game_state | mm_program_id`.
+Canonical signed message:
+
+`domain | kind=3 | user | orig_bet_id | cashout_id | amount | max_payment | offer_expiry | maker_salt | event_state_sequence | event_game_state | market_id | side | orig_amount | orig_payout | orig_timestamp | mm_program_id`
+
+`market_id`, `side`, `orig_amount`, `orig_payout`, and `orig_timestamp` are taken from the original ticket header (not from ix data).
 
 Data:
 
@@ -1811,6 +1869,7 @@ struct FillRfqCashoutIxData {
    min_payout: u64,
    max_payment: u64,   // signed full cash; payment dest must rise by this
    offer_expiry: u32,
+   maker_salt: u64,
    event_state_sequence: u16,
    event_game_state: EventGameState,
    signature: [u8; 64],
@@ -1822,7 +1881,7 @@ Accounts (**18** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
 | 3 | user | readonly, signer | Ticket owner |
 | 4 | user ata | writable | Receives payment pregame |
@@ -1840,7 +1899,7 @@ Accounts (**18** fixed):
 | 16 | system program | readonly | |
 | 17 | clock sysvar | readonly | |
 
-Then the MM:
+Then the MM (**8**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -1851,14 +1910,19 @@ Then the MM:
 | 4 | mm encumbrance pda | writable | |
 | 5 | mm liability token account | writable | |
 | 6 | mm token account | writable | |
+| 7 | mm info pda | writable | Seeds `["mm_info", mm_program]`; checked `!blacklisted`, consumes `maker_salt`, signs fill CPI |
 
 ### fill_rfq_parlay_cashout
 
 Discriminator: **93**
 
-Signed RFQ cashout of a parlay. CPIs MM `fill_cashout_parlay_rfq` with `amount_to_send` remainder after free liability. Signed `max_payment` is the full cash.
+Signed RFQ cashout of a parlay. Consumes `maker_salt`, then CPIs MM `fill_cashout_parlay_rfq` with `amount_to_send` remainder after free liability. Signed `max_payment` is the full cash.
 
-Canonical message: `domain | kind=4 | user | orig_bet_id | cashout_id | amount | max_payment | offer_expiry | mm_program_id | num_legs | CashoutSnapshot×num_legs`.
+Canonical signed message (real legs only — **not** padded; kind **4**):
+
+`domain | kind=4 | user | orig_bet_id | cashout_id | amount | max_payment | offer_expiry | maker_salt | filler_address | orig_amount | orig_payout | orig_timestamp | mm_program_id | num_legs | (market_id | side | event_state_sequence | event_game_state | odds_scaled)×num_legs`
+
+`filler_address`, `orig_amount`, `orig_payout`, and `orig_timestamp` come from the original parlay ticket. Per-leg `market_id`, `side`, and `odds_scaled` come from the ticket legs; per-leg `event_state_sequence` and `event_game_state` come from the ix `CashoutSnapshot`s.
 
 Data:
 
@@ -1870,6 +1934,7 @@ struct FillRfqParlayCashoutIxData {
    min_payout: u64,
    max_payment: u64,
    offer_expiry: u32,
+   maker_salt: u64,
    num_legs: u8,      // 2..=MAX_RFQ_PARLAY_LEGS (40)
    snapshots: [CashoutSnapshot; num_legs],
    signature: [u8; 64],
@@ -1881,7 +1946,7 @@ Accounts (**18** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
 | 3 | user | readonly, signer | Ticket owner |
 | 4 | user ata | writable | Receives payment pregame |
@@ -1899,7 +1964,7 @@ Accounts (**18** fixed):
 | 16 | system program | readonly | |
 | 17 | clock sysvar | readonly | |
 
-Then the MM (**5** — no per-leg PDAs):
+Then the MM (**6** — no per-leg PDAs):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -1908,6 +1973,7 @@ Then the MM (**5** — no per-leg PDAs):
 | 2 | mm encumbrance pda | writable | |
 | 3 | mm liability token account | writable | |
 | 4 | mm token account | writable | |
+| 5 | mm info pda | writable | Seeds `["mm_info", mm_program]`; checked `!blacklisted`, consumes `maker_salt`, signs fill CPI |
 
 ### claim_cashout_escrow
 
@@ -1993,7 +2059,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | Passed to each MM `get_quote` CPI |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | Clock sysvar | readonly | Passed to each MM `get_quote` CPI |
 
 Then for each MM:
@@ -2043,7 +2109,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | Passed to each MM `get_quote` CPI |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | Clock sysvar | readonly | Passed to each MM `get_quote` CPI |
 
 Then for each MM:
@@ -2092,7 +2158,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | Clock sysvar | readonly | |
 
 Then for each MM:
@@ -2146,7 +2212,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | Clock sysvar | readonly | |
 | 3 | original bet pda | readonly | |
 
@@ -2193,7 +2259,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | Clock sysvar | readonly | |
 | 3 | original parlay pda | readonly | |
 
@@ -2506,7 +2572,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | user | readonly, signer | |
 | 3 | issuer pda | readonly | PDA signer for the stake transfer |
 | 4 | issuer ata | writable | Stake source |
@@ -2534,6 +2600,7 @@ Then for each MM:
 | 6 | mm liability token account | writable | |
 | 7 | mm token account | writable | |
 | 8 | mm netting pda | writable | Must match expected but can be uninitialized |
+| 9 | mm info pda | readonly | Seeds `["mm_info", mm_program]`; checked `!blacklisted` and signs fill CPI |
 
 ### freebet_fill_parlay
 
@@ -2559,7 +2626,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | user | readonly, signer | |
 | 3 | issuer pda | readonly | PDA signer for the stake transfer |
 | 4 | issuer ata | writable | Stake source |
@@ -2584,6 +2651,7 @@ Then the MM:
 | 3 | mm encumbrance pda | writable | |
 | 4 | mm liability token account | writable | |
 | 5 | mm token account | writable | |
+| 6 | mm info pda | readonly | Seeds `["mm_info", mm_program]`; checked `!blacklisted` and signs fill CPI |
 
 Then for each leg:
 
@@ -2612,6 +2680,7 @@ struct FreebetFillRfqBetIxData {
    event_game_state: EventGameState,
    max_stake: u64,
    offer_expiry: u32,
+   maker_salt: u64,
    signature: [u8; 64],
 }
 ```
@@ -2621,7 +2690,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | user | readonly, signer | |
 | 3 | issuer pda | readonly | PDA signer for the stake transfer |
 | 4 | issuer ata | writable | Stake source |
@@ -2636,7 +2705,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | 13 | system program | readonly | |
 | 14 | clock sysvar | readonly | |
 
-Then the MM:
+Then the MM (**9**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -2648,6 +2717,7 @@ Then the MM:
 | 5 | mm liability token account | writable | |
 | 6 | mm token account | writable | |
 | 7 | mm netting pda | writable | Real netting PDA, or system program if none |
+| 8 | mm info pda | writable | Seeds `["mm_info", mm_program]`; checked `!blacklisted`, consumes `maker_salt`, signs fill CPI |
 
 ### freebet_fill_rfq_parlay
 
@@ -2665,6 +2735,7 @@ struct FreebetFillRfqParlayIxData {
    odds_scaled: u32,
    max_stake: u64,
    offer_expiry: u32,
+   maker_salt: u64,
    num_legs: u8,
    legs: [ParlayLegQuoted; num_legs],
    signature: [u8; 64],
@@ -2676,7 +2747,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | user | readonly, signer | |
 | 3 | issuer pda | readonly | PDA signer for the stake transfer |
 | 4 | issuer ata | writable | Stake source |
@@ -2691,7 +2762,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | 13 | system program | readonly | |
 | 14 | clock sysvar | readonly | |
 
-Then the MM (**5** — no per-leg PDAs):
+Then the MM (**6**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -2700,6 +2771,7 @@ Then the MM (**5** — no per-leg PDAs):
 | 2 | mm encumbrance pda | writable | |
 | 3 | mm liability token account | writable | |
 | 4 | mm token account | writable | |
+| 5 | mm info pda | writable | Seeds `["mm_info", mm_program]`; checked `!blacklisted`, consumes `maker_salt`, signs fill CPI |
 
 ### boosted_fill_bet
 
@@ -2727,7 +2799,7 @@ Accounts (**15** fixed — `fill_bet`'s 12 with issuer + boost accounts after `u
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | Signer unless the account is the system program |
+| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
 | 2 | user | readonly, signer | |
 | 3 | user ata | writable | Stake source |
 | 4 | issuer pda | readonly | |
@@ -2743,25 +2815,25 @@ Accounts (**15** fixed — `fill_bet`'s 12 with issuer + boost accounts after `u
 | 14 | system program | readonly | |
 | 15 | clock sysvar | readonly | |
 
-Per MM accounts match `fill_bet` (**9** each).
+Per MM accounts match `fill_bet` (**10** each).
 
 ### boosted_fill_parlay
 
 Discriminator: **31**
 
-Same fixed accounts as `boosted_fill_bet`. Per-MM accounts match `fill_parlay` (**6 + 2 × L**). Data is `boost_id: u32` then `FillParlayIxData`.
+Same fixed accounts as `boosted_fill_bet`. Per-MM accounts match `fill_parlay` (**7 + 2 × L**). Data is `boost_id: u32` then `FillParlayIxData`.
 
 ### boosted_fill_rfq_bet
 
 Discriminator: **32**
 
-Same fixed accounts as `boosted_fill_bet`. The MM tail matches `fill_rfq_bet` (**8**). Data is `boost_id: u32` then the RFQ fill body. The ed25519 signature stays over the unprefixed message.
+Same fixed accounts as `boosted_fill_bet`. The MM tail matches `fill_rfq_bet` (**9**, including `mm_info`). Data is `boost_id: u32` then the RFQ fill body. The ed25519 signature stays over the unprefixed message.
 
 ### boosted_fill_rfq_parlay
 
 Discriminator: **33**
 
-Same fixed accounts as `boosted_fill_bet`. The MM tail matches `fill_rfq_parlay` (**5**, no per-leg PDAs). Data is `boost_id: u32` then the RFQ parlay fill body.
+Same fixed accounts as `boosted_fill_bet`. The MM tail matches `fill_rfq_parlay` (**6**, including `mm_info`; no per-leg PDAs). Data is `boost_id: u32` then the RFQ parlay fill body.
 
 ### create_netting_account
 
@@ -2928,6 +3000,36 @@ Accounts:
 | --- | --- | --- | --- |
 | 0 | market operator | readonly, signer | Any signer; not checked against a market or the config PDA |
 
+### create_mm_auth
+
+Discriminator: **253**
+
+Temporary migration instruction for existing registered MMs. Creates `mm_info` (`["mm_info", mm_program]`), sets `blacklisted` and `open_vaults` (verified from the passed `(mint, mm_encumbrance_pda)` pairs), copies any RFQ salt lines from a legacy `["rfq_register", mm_program]` PDA, and closes that legacy PDA if present.
+
+Data (1 byte):
+
+```rust
+struct CreateMmAuthIxData {
+   discriminator: u8, // 253
+   blacklisted: u8,   // 0 = active, 1 = blacklisted
+}
+```
+
+Accounts (**8** fixed + **2 × M** `(mint, mm_encumbrance_pda)` pairs):
+
+| Index | Account | Role | Notes |
+| --- | --- | --- | --- |
+| 0 | aggregator authority | writable, signer | Must match `authority` in aggregator config PDA; pays `mm_info` rent |
+| 1 | mm program | readonly | Must be executable and on `mm_list` |
+| 2 | aggregator config pda | readonly | |
+| 3 | mm list pda | readonly | |
+| 4 | mm info pda | writable | Must be uninitialized; seeds `["mm_info", mm_program]` |
+| 5 | legacy rfq register pda | writable | Existing `["rfq_register", mm_program]` PDA, or system program if none |
+| 6 | rent sysvar | readonly | |
+| 7 | system program | readonly | |
+| 8 + 2i | mint | readonly | Distinct mint per open vault |
+| 9 + 2i | mm encumbrance pda | readonly | Verified `["encumbrance", mm_program, mint]` |
+
 ### write_arbitrary_data
 
 Discriminator: **254**
@@ -3006,6 +3108,10 @@ Failures a client is expected to branch on return `ProgramError::Custom(code)`. 
 | 30 | `BoostMmNotAllowed` | Filling MM is not on the boost allow list |
 | 31 | `InvalidBoost` | Wrong settle path, or boost accounts mismatch |
 | 32 | `BoostOperatorNotAllowed` | Market operator is not on the boost allow list |
+| 33 | `RfqMakerIdAlreadyUsed` | RFQ `maker_salt` is already recorded in `mm_info` |
+| 34 | `RfqRegisterFull` | `mm_info` RFQ salt register has no free/expired slots for a new salt |
+| 35 | `MmBlacklisted` | MM `mm_info` PDA has `blacklisted != 0` |
+| 36 | `LiabilityUnderwater` | Liability ATA balance is below encumbrance (`withdraw_from_liability_account`) |
 
 ## Tests
 
@@ -3016,11 +3122,11 @@ Mollusk SBF integration tests live under `aggregator/program/tests/spamm_mollusk
 **Build both artifacts** (from repo root; re-run after changing aggregator or example MM):
 
 ```powershell
-cargo build-sbf --arch v3 --manifest-path aggregator/program/Cargo.toml --features devnet,fast-sha512
+cargo build-sbf --arch v3 --manifest-path aggregator/program/Cargo.toml --features devnet
 cargo build-sbf --arch v3 --manifest-path market_maker/program/Cargo.toml
 ```
 
-`fast-sha512` is needed because Mollusk has no `sol_sha512` syscall. Devnet deploys use `--features devnet` only. For mainnet deploys: `--no-default-features --features bpf-entrypoint,mainnet`.
+Devnet is the default (`--features devnet`). For mainnet deploys: `--no-default-features --features bpf-entrypoint,mainnet`.
 
 **Run** (from `aggregator/program`; `--features test-sbf` is required):
 
@@ -3030,7 +3136,7 @@ cargo test -p spamm_aggregator --features test-sbf --test spamm_mollusk -- --tes
 
 On Windows use `--test-threads=1` to avoid file-lock errors while the harness copies `spamm_market_maker.so` into `aggregator/program/target/deploy/`. The harness prefers the MM artifact at `market_maker/program/target/deploy/spamm_market_maker.so` — rebuild the MM crate after MM changes, not only the aggregator.
 
-Coverage is decent for fill/settle/RFQ/cashout/freebet/boost paths via the example SPAMM; routing across multiple real MM programs is not exercised. See also `.cursor/rules/mollusk-tests.mdc` and `SYSTEM_OVERVIEW.md` §22.
+Coverage is decent for fill/settle/RFQ/cashout/freebet/boost paths via the example SPAMM; routing across multiple real MM programs is not exercised. See also `.agents/rules/mollusk-tests.md` and `SYSTEM_OVERVIEW.md`.
 
 ## Token
 

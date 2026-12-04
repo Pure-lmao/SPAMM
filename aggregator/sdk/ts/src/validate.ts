@@ -407,6 +407,7 @@ export function validateFillRfqBetIxData(
       `${label}.offerExpiry`,
       nowUnixSecs ?? Math.floor(Date.now() / 1000),
    );
+   validateU64(data.makerSalt, `${label}.makerSalt`);
    validateU16(data.eventStateSequence, `${label}.eventStateSequence`);
    if (data.eventStateSequence === 0) {
       throw new RangeError(`${label}.eventStateSequence must be greater than 0`);
@@ -444,6 +445,7 @@ export function validateFillRfqParlayIxData(
       `${label}.offerExpiry`,
       nowUnixSecs ?? Math.floor(Date.now() / 1000),
    );
+   validateU64(data.makerSalt, `${label}.makerSalt`);
    validateU8(data.numLegs, `${label}.numLegs`);
    if (data.numLegs < 2 || data.numLegs > MAX_RFQ_PARLAY_LEGS) {
       throw new RangeError(`${label}.numLegs must be in [2, ${MAX_RFQ_PARLAY_LEGS}]`);
@@ -724,6 +726,7 @@ export function validateFillRfqCashoutIxData(
       `${label}.offerExpiry`,
       nowUnixSecs ?? Math.floor(Date.now() / 1000),
    );
+   validateU64(data.makerSalt, `${label}.makerSalt`);
    if (data.signature.length !== RFQ_SIGNATURE_LEN) {
       throw new RangeError(`${label}.signature must be ${RFQ_SIGNATURE_LEN} bytes`);
    }
@@ -751,6 +754,7 @@ export function validateFillRfqParlayCashoutIxData(
       `${label}.offerExpiry`,
       nowUnixSecs ?? Math.floor(Date.now() / 1000),
    );
+   validateU64(data.makerSalt, `${label}.makerSalt`);
    if (data.signature.length !== RFQ_SIGNATURE_LEN) {
       throw new RangeError(`${label}.signature must be ${RFQ_SIGNATURE_LEN} bytes`);
    }

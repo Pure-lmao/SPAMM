@@ -4,13 +4,12 @@ use pinocchio::{
 };
 use pinocchio_log::log;
 use pinocchio_system::instructions::CreateAccount;
-use zeropod::ZeroPodFixed;
 
 use crate::checks::admin_is;
 use spamm_aggregator::{
    helpers::{get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
    state::{
-      EventGameState, EventId, EventStateData, EventStateDataZc, EVENT_STATE_DISCRIMINATOR,
+      EventGameState, EventId, EventStateData, EVENT_STATE_DISCRIMINATOR,
       EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED,
    },
 };
@@ -65,14 +64,13 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    .invoke_signed(&signers)?;
 
    let mut body = event_state.try_borrow_mut()?;
-   let header = <EventStateData as ZeroPodFixed>::from_bytes_mut(&mut body)
-      .map_err(|_| ProgramError::InvalidAccountData)?;
-   *header = EventStateDataZc {
+   let initial = EventStateData {
       discriminator: EVENT_STATE_DISCRIMINATOR,
       bump,
-      event_id: event_id.to_zc(),
-      sequence: 0u16.into(),
-      game_state: EventGameState::zeroed().to_zc(),
+      event_id,
+      sequence: 0,
+      game_state: EventGameState::zeroed(),
    };
+   zeropod::write(&initial, &mut body[..EVENT_STATE_HEADER_LEN])?;
    Ok(())
 }

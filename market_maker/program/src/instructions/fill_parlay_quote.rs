@@ -23,10 +23,7 @@ use crate::{
 };
 use spamm_aggregator::{
    helpers::verify_invoked_via_aggregator,
-   writers::write_u8_unchecked,
-   state::{
-      MMParlayQuoteBuffer, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR, MM_PARLAY_QUOTE_BUFFER_LEN,
-   },
+   state::MMParlayQuoteBuffer,
 };
 
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
@@ -44,7 +41,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
-   verify_invoked_via_aggregator(config_pda)?;
+   verify_invoked_via_aggregator(config_pda, program_id)?;
 
    if unlikely(!mm_config_address_ok(mm_config_pda, program_id)) {
       log!("fill_parlay_quote: mm config pda invalid");
@@ -56,35 +53,24 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Err(ProgramError::InvalidAccountData);
    }
 
-   if unlikely(mm_parlay_quote_buffer.data_len() != MM_PARLAY_QUOTE_BUFFER_LEN) {
-      log!("fill_parlay_quote: quote buffer len mismatch");
-      return Err(ProgramError::InvalidAccountData);
-   }
-
    let ix_data = FillParlayQuoteIxPayload::decode(data)?;
 
-   let quote = {
-      let quote_buf = mm_parlay_quote_buffer.try_borrow()?;
-      MMParlayQuoteBuffer::decode(quote_buf.as_ref())?
-   };
+   let mut buf = mm_parlay_quote_buffer.try_borrow_mut()?;
+   let quote = MMParlayQuoteBuffer::view_mut(buf.as_mut())?;
 
-   if unlikely(quote.discriminator != MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR) {
-      log!("fill_parlay_quote: buffer discriminator invalid");
-      return Err(ProgramError::InvalidAccountData);
-   }
-   if unlikely(quote.is_used != 0) {
+   if unlikely(quote.is_used() != 0) {
       log!("fill_parlay_quote: buffer already used");
       return Err(ProgramError::InvalidAccountData);
    }
-   if unlikely(!address_eq(&quote.user_address, user.address())) {
+   if unlikely(!address_eq(quote.user_address(), user.address())) {
       log!("fill_parlay_quote: user mismatch");
       return Err(ProgramError::InvalidAccountData);
    }
-   if unlikely(quote.odds_scaled != ix_data.odds_scaled) {
+   if unlikely(quote.odds_scaled() != ix_data.odds_scaled) {
       log!("fill_parlay_quote: odds_scaled mismatch vs buffer");
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(ix_data.amount_to_fill > quote.max_amount) {
+   if unlikely(ix_data.amount_to_fill > quote.max_amount()) {
       log!("fill_parlay_quote: amount_to_fill exceeds quoted max");
       return Err(ProgramError::InvalidInstructionData);
    }
@@ -98,9 +84,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       )?;
    }
 
-   unsafe {
-      write_u8_unchecked(mm_parlay_quote_buffer.data_mut_ptr(), MMParlayQuoteBuffer::IS_USED_OFFSET, 1);
-   }
+   quote.set_is_used(1)?;
 
    Ok(())
 }

@@ -25,7 +25,7 @@ pub fn process(
    };
    let [
       user,         // copied into the quote buffer
-      _signal_signer, // frontend signal signer, or the system program
+      _signal_signer, // system program = no signal; else identity (CPI: never is_signer)
       clock,        // `verify_clock_sysvar`
       market,       // `market_ok`
       event_state,  // `event_ok`

@@ -14,9 +14,9 @@
 //! discriminator). Legs are decoded per-slot straight into the quoted-leg buffer —
 //! no staging array — to keep the BPF stack frame within the 4 KiB limit.
 
-use pinocchio::{error::ProgramError, AccountView, Address, hint::unlikely};
+use pinocchio::{AccountView, Address, hint::unlikely};
 use pinocchio_log::log;
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
    constants::MAX_QUOTE_STAKE_UNITS,
@@ -105,16 +105,14 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       // Decode leg `i` directly from the instruction body (single slot, no staging buffer).
       let off = GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN + i * PARLAY_LEG_SEL_LEN;
       let slot = &data[off..off + PARLAY_LEG_SEL_LEN];
-      let leg = match <ParlayLegSel as ZeroPodFixed>::from_bytes(slot)
-         .map_err(|_| ProgramError::InvalidInstructionData)
-         .and_then(|zc| ParlayLegSel::from_zc(zc).ok_or(ProgramError::InvalidInstructionData))
-      {
-         Ok(l) => l,
-         Err(_) => {
-            log!("get_quote_parlay: leg index out of bounds");
-            set_get_parlay_quote_return_data(0, 0, 0, [0; MAX_PARLAY_LEGS])?;
-            return Ok(());
-         }
+      let leg = if slot.len() == PARLAY_LEG_SEL_LEN {
+         // SAFETY: slot length matches fixed wire size.
+         let parlay_leg_view = unsafe { ParlayLegSel::view_unchecked(slot) };
+         ParlayLegSel::own(parlay_leg_view)
+      } else {
+         log!("get_quote_parlay: leg index out of bounds");
+         set_get_parlay_quote_return_data(0, 0, 0, [0; MAX_PARLAY_LEGS])?;
+         return Ok(());
       };
       if unlikely(validate_quote_leg_context(&leg.market_id, leg.side, leg.event_state_sequence).is_err()) {
          log!("get_quote_parlay: invalid leg context");

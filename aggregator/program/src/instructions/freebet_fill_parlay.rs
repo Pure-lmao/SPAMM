@@ -1,10 +1,10 @@
-//! Freebet auction fill for a parlay (disc 21). Stake from issuer ATA.
+//! Freebet auction fill for a parlay. Stake from issuer ATA.
 //!
 //! Accounts: **15** then **6 + 2 × L** (`L` = `num_legs`).
 //!
 //! **Fixed (15)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `user` (readonly signer)
 //! 3. `issuer_pda` (readonly) — PDA signer for the stake transfer
 //! 4. `issuer_ata` (writable) — stake source (replaces `user_ata` on `fill_parlay`)

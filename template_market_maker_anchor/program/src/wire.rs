@@ -7,7 +7,7 @@ use anchor_lang::{AnchorDeserialize, AnchorSerialize};
 use spamm_aggregator::state::{
    ids::MARKET_ID_BODY_WIRE_LEN, EventGameState, EventId, MarketId, MARKET_ID_LEN,
 };
-use zeropod::ZeroPodFixed;
+use zeropod::ZeroPod;
 
 #[derive(Clone, Copy)]
 pub struct EventIdArg {
@@ -72,21 +72,25 @@ pub struct EventGameStateArg(pub EventGameState);
 
 impl AnchorDeserialize for EventGameStateArg {
    fn deserialize_reader<R: Read>(reader: &mut R) -> std::io::Result<Self> {
-      let mut buf = [0u8; <EventGameState as ZeroPodFixed>::SIZE];
+      let mut buf = [0u8; match EventGameState::SIZE {
+   Some(n) => n,
+   None => panic!("EventGameState must be fixed-size"),
+}];
       reader.read_exact(&mut buf)?;
-      let zc = <EventGameState as ZeroPodFixed>::from_bytes(&buf)
-         .map_err(|_| Error::new(ErrorKind::InvalidData, "event_game_state"))?;
-      Ok(Self(EventGameState::from_zc(zc)))
+      EventGameState::decode(&buf)
+         .map(Self)
+         .map_err(|_| Error::new(ErrorKind::InvalidData, "event_game_state"))
    }
 }
 
 impl AnchorSerialize for EventGameStateArg {
    fn serialize<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
-      let zc = self.0.to_zc();
-      let mut out = [0u8; <EventGameState as ZeroPodFixed>::SIZE];
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      let mut out = [0u8; match EventGameState::SIZE {
+         Some(n) => n,
+         None => panic!("EventGameState must be fixed-size"),
+      }];
+      zeropod::write(&self.0, &mut out)
+         .map_err(|_| Error::new(ErrorKind::InvalidData, "event_game_state"))?;
       writer.write_all(&out)
    }
 }

@@ -11,7 +11,34 @@ import {
 import { isPromoMarket, uiMarketDisplayCtx } from "./eventMarketsDisplay";
 import { lineRawForSpreadOrTotal } from "./lineFromMarket";
 import { decimalOddsFromDb, orderOneX2WireToDisplay, parseOdds } from "./oddsFormat";
-import type { UiGroupedEvent, UiGroupedSport, UiMarket } from "./types";
+import type { UiGroupedEvent, UiGroupedLeague, UiGroupedSport, UiMarket } from "./types";
+
+/** Soccer sport id. Pinned leagues stay first; the rest keep the API order. */
+const SOCCER_SPORT_ID = 1;
+/** England Premier League, UEFA Champions League, UEFA Europa League. */
+const SOCCER_LEAGUE_PIN_ORDER = [11827, 11901, 21901] as const;
+
+function soccerLeagueRank(leagueId: number): number {
+   const pin = (SOCCER_LEAGUE_PIN_ORDER as readonly number[]).indexOf(leagueId);
+   return pin === -1 ? SOCCER_LEAGUE_PIN_ORDER.length : pin;
+}
+
+function orderLeaguesForHome(sportId: number, leagues: UiGroupedLeague[]): UiGroupedLeague[] {
+   if (sportId !== SOCCER_SPORT_ID) {
+      return leagues;
+   }
+   return leagues
+      .map((league, index) => ({ league, index }))
+      .sort((a, b) => {
+         const rankA = soccerLeagueRank(a.league.id);
+         const rankB = soccerLeagueRank(b.league.id);
+         if (rankA !== rankB) {
+            return rankA - rankB;
+         }
+         return a.index - b.index;
+      })
+      .map((row) => row.league);
+}
 
 export type EventMarketSectionKind =
    | "money"
@@ -355,12 +382,15 @@ export function filterGroupedSportsForHome(tree: readonly UiGroupedSport[]): UiG
    return tree
       .map((sport) => ({
          ...sport,
-         leagues: sport.leagues
-            .map((league) => ({
-               ...league,
-               events: league.events.filter(eventHasAnyNonZeroOdd),
-            }))
-            .filter((league) => league.events.length > 0),
+         leagues: orderLeaguesForHome(
+            sport.id,
+            sport.leagues
+               .map((league) => ({
+                  ...league,
+                  events: league.events.filter(eventHasAnyNonZeroOdd),
+               }))
+               .filter((league) => league.events.length > 0),
+         ),
       }))
       .filter((sport) => sport.leagues.length > 0);
 }

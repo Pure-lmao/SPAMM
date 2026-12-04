@@ -53,7 +53,7 @@ fn fill_live_full_cashout(env: &mut Env, bet_id: u64, cashout_id: u64, stake: u6
       .is_ok());
 
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let escrow = cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
    upsert_cashout_accounts(env, co, escrow);
    env.set_clock_unix_timestamp(1_000);
    let data = FillCashoutIxData {
@@ -100,7 +100,7 @@ fn claim_cashout_escrow_after_delay_closes_original() {
    fill_live_full_cashout(&mut env, bet_id, cashout_id, 4_000_000);
    let bet = bet_pda_for(&user(), bet_id);
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let escrow = cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
    env.set_clock_unix_timestamp((1_000 + LIVE_CASHOUT_DELAY + 1) as i64);
    let bat = bet_token_ata(&bet);
    let r = env.run_ix(claim_cashout_escrow_instruction(
@@ -124,7 +124,7 @@ fn claim_cashout_escrow_delay_not_elapsed() {
    fill_live_full_cashout(&mut env, bet_id, cashout_id, 4_000_000);
    let bet = bet_pda_for(&user(), bet_id);
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let escrow = cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
    // Timestamp on escrow was ~1000; leave clock at 1000 → delay not elapsed.
    env.set_clock_unix_timestamp(1_000);
    let r = env.run_ix(claim_cashout_escrow_instruction(
@@ -148,7 +148,7 @@ fn claim_blocked_when_rolled_back_then_revert_restores() {
    let bat = bet_token_ata(&bet);
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    let co_ata = bet_token_ata(&co);
-   let escrow = cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
    let escrow_ata = bet_token_ata(&escrow);
 
    grade_cashout(&mut env, co, BetResult::RolledBack as u8);
@@ -184,7 +184,7 @@ fn revert_full_delay_after_orig_rolled_back_restores_once() {
    let bat = bet_token_ata(&bet);
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    let co_ata = bet_token_ata(&co);
-   let escrow = cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
    let escrow_ata = bet_token_ata(&escrow);
 
    let metas = vec![

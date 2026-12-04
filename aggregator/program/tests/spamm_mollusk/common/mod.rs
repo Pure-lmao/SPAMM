@@ -35,7 +35,8 @@ pub use fixtures::*;
 pub use freebet::*;
 pub use proxy::*;
 pub use rfq::{
-   sign_rfq_bet_quote, sign_rfq_bet_quote_for_mm, sign_rfq_bet_quote_other_mm, sign_rfq_bet_quote_wrong_domain,
-   sign_rfq_cashout_quote, sign_rfq_cashout_parlay_quote, sign_rfq_parlay_quote, RFQ_OFFER_EXPIRY,
+   cashout_parlay_quote_legs, sign_rfq_bet_quote, sign_rfq_bet_quote_for_mm, sign_rfq_bet_quote_other_mm,
+   sign_rfq_bet_quote_wrong_domain, sign_rfq_cashout_quote, sign_rfq_cashout_parlay_quote,
+   sign_rfq_parlay_quote, RFQ_MAKER_SALT, RFQ_OFFER_EXPIRY,
 };
 pub use settle::*;

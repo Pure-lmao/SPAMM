@@ -16,7 +16,7 @@ use crate::constants::find_config_pda;
 use crate::constants::find_quote_buffer_pda;
 use crate::constants::{PROMO_MKT, PROMO_SIDE};
 use crate::state::GetQuoteReturnWire;
-use zeropod::ZeroPodFixed;
+use zeropod::ZeroPod;
 use spamm_aggregator::state::mm_quote::MM_QUOTE_BUFFER_DISCRIMINATOR;
 use spamm_aggregator::state::{GetQuoteIxData, MM_QUOTE_BUFFER_LEN, MMQuoteBuffer};
 pub use spamm_aggregator::state::GET_QUOTE_IX_DISCRIMINATOR;
@@ -252,11 +252,11 @@ fn set_get_quote_return_data(max_amount: u64, odds_scaled: u32) -> ProgramResult
       max_amount,
       odds_scaled,
    };
-   let zc = ret.to_zc();
-   let mut out = [0u8; <GetQuoteReturnWire as ZeroPodFixed>::SIZE];
-   unsafe {
-      core::ptr::write(out.as_mut_ptr().cast(), zc);
-   }
+   let mut out = [0u8; match GetQuoteReturnWire::SIZE {
+      Some(n) => n,
+      None => panic!("GetQuoteReturnWire must be fixed-size"),
+   }];
+   let _ = zeropod::write(&ret, &mut out);
    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
    unsafe {
       pinocchio::syscalls::sol_set_return_data(out.as_ptr(), out.len() as u64);

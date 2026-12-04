@@ -12,9 +12,13 @@ fn system_program_id() -> Pubkey {
    solana_sdk_ids::system_program::ID
 }
 
-fn settle_escrow_and_dest(owner: &Pubkey, ticket_id: u64) -> (AccountMeta, AccountMeta) {
+fn settle_escrow_and_dest(
+   owner: &Pubkey,
+   ticket_id: u64,
+   is_parlay: bool,
+) -> (AccountMeta, AccountMeta) {
    (
-      AccountMeta::new_readonly(cashout_escrow_pda_for(owner, ticket_id), false),
+      AccountMeta::new_readonly(cashout_escrow_pda_for(owner, ticket_id, is_parlay), false),
       AccountMeta::new_readonly(user(), false),
    )
 }
@@ -39,7 +43,7 @@ pub fn settle_bet_metas_with_netting(
    } else {
       AccountMeta::new(netting_pda, false)
    };
-   let (escrow, dest_enc) = settle_escrow_and_dest(&user(), ticket_id);
+   let (escrow, dest_enc) = settle_escrow_and_dest(&user(), ticket_id, false);
    vec![
       AccountMeta::new(user(), true),
       AccountMeta::new(bet_pda, false),
@@ -78,7 +82,7 @@ pub fn settle_bet_instruction_mms(
 ) -> Instruction {
    let sys = system_program_id();
    let tok = token::ID;
-   let (escrow, dest_enc) = settle_escrow_and_dest(&user_pk, ticket_id);
+   let (escrow, dest_enc) = settle_escrow_and_dest(&user_pk, ticket_id, false);
    let mut metas = vec![
       AccountMeta::new(user_pk, true),
       AccountMeta::new(bet_pda, false),
@@ -125,7 +129,7 @@ pub fn settle_bet_instruction_with_netting(
 pub fn settle_parlay_metas(bet_pda: Pubkey, bet_ata: Pubkey, ticket_id: u64) -> Vec<AccountMeta> {
    let tok = token::ID;
    let mm = mm_program_id();
-   let (escrow, dest_enc) = settle_escrow_and_dest(&user(), ticket_id);
+   let (escrow, dest_enc) = settle_escrow_and_dest(&user(), ticket_id, true);
    vec![
       AccountMeta::new(user(), true),
       AccountMeta::new(bet_pda, false),
@@ -173,7 +177,7 @@ pub fn settle_cashout_metas(
       AccountMeta::new_readonly(config_pda(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(tok, false),
-      AccountMeta::new_readonly(cashout_escrow_pda_for(&user(), orig_bet_id), false),
+      AccountMeta::new_readonly(cashout_escrow_pda_for(&user(), orig_bet_id, false), false),
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new_readonly(mm, false),
       AccountMeta::new_readonly(mm_config_pda(), false),

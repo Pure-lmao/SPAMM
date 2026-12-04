@@ -1,10 +1,10 @@
 //! RFQ cashout of a single bet.
 //!
-//! Accounts: **18** then **7** MM accounts.
+//! Accounts: **18** fixed + **8** MM.
 //!
 //! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
 //! 3. `user` (readonly signer)
 //! 4. `user_ata` (writable)
@@ -22,35 +22,33 @@
 //! 16. `system_program` (readonly)
 //! 17. `clock_sysvar` (readonly)
 //!
-//! **MM (7)**
+//! **MM (8)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
-//! 2. `mm_event_state` (writable) — verified via `verify_event_state` before MM `fill_cashout_rfq`
-//! 3. `mm_market_data` (writable) — verified via `verify_mm_market_data_pda` before MM `fill_cashout_rfq`
+//! 2. `mm_event_state` (writable)
+//! 3. `mm_market_data` (writable)
 //! 4. `mm_encumbrance_pda` (writable)
 //! 5. `mm_liability_token_account` (writable)
 //! 6. `mm_token_account` (writable)
+//! 7. `mm_info_pda` (writable)
+//!
+//! Data: [`FillRfqCashoutIxData`] + ed25519 signature.
 
 use core::mem::MaybeUninit;
 
 use pinocchio::{
-   AccountView, ProgramResult, address::address_eq, cpi::{Signer, invoke_signed},
+   AccountView, ProgramResult, address::address_eq, cpi::{Seed, Signer, invoke_signed},
    error::ProgramError, hint::unlikely, instruction::{InstructionAccount, InstructionView},
 };
 use pinocchio_log::log;
 
 use crate::{
-   constants::MAX_NUMBER_OF_MMS,
-   errors::SpammError, helpers::{
-      clock_unix_timestamp_u32, get_token_account_balance, signal_signer_is_real, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_token_account,
+   constants::MAX_NUMBER_OF_MMS, errors::SpammError, helpers::{
       cashout_helpers::{
-         accept_cashout_payment, cashout_payment_dest, cashout_requires_delay, finish_cashout_single, FinishCashoutSingle, maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow, pay_cashout_from_free_liability, require_cashout_sequence_at_least, split_fillers,
-         validate_cashout_size, verify_cashout_fill_preamble, CashoutFillPreamble, verify_cashout_mm_encumbrance,
-         verify_ticket_feepayer,
-      },
-      freebet_helpers::require_not_promo, verify_bet_pda,
-   }, readers::read_address_ref_unchecked, rfq_verify::verify_rfq_ed25519_signature, state::{
-      BetAccountData, FILL_CASHOUT_RFQ_IX_DISCRIMINATOR, FillRfqCashoutIxData, FillRfqIxData, MM_CONFIG_PDA_RFQ_SIGNER_OFFSET, RFQ_CASHOUT_MESSAGE_LEN, account_bet::{BetFiller, BetResult}, build_rfq_cashout_message, other::config_signer_seeds,
+         CashoutFillPreamble, FinishCashoutSingle, OpenLiveCashoutEscrow, accept_cashout_payment, cashout_payment_dest, cashout_requires_delay, finish_cashout_single, maybe_open_live_cashout_escrow, pay_cashout_from_free_liability, require_cashout_sequence_at_least, split_fillers, validate_cashout_size, verify_cashout_fill_preamble, verify_cashout_mm_encumbrance, verify_ticket_feepayer,
+      }, clock_unix_timestamp_u32, freebet_helpers::require_not_promo, get_token_account_balance, verify_bet_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_info_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_token_account,
+   }, rfq_verify::verify_rfq_ed25519_signature, state::{
+      BetAccountData, BetAccountHeader, FILL_CASHOUT_RFQ_IX_DISCRIMINATOR, FillRfqCashoutIxData, FillRfqIxData, MM_INFO_SEED, MmAccountConfig, RFQ_CASHOUT_MESSAGE_LEN, account_bet::{BetFiller, BetResult}, account_mm_info::consume_rfq_maker_salt, build_rfq_cashout_message,
    },
 };
 
@@ -84,6 +82,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       mm_encumbrance_pda,
       mm_liability_token_account,
       mm_token_account,
+      mm_info_pda,
    ] = accounts else {
       log!("fill_rfq_cashout: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -127,10 +126,11 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    require_cashout_sequence_at_least(parsed.event_state_sequence, orig.event_state_sequence)?;
    verify_bet_pda(bet_pda, user.address(), orig.bet_id, orig.bump)?;
    verify_token_account(true, bet_ata, bet_pda, mint, token_program, true)?;
+   verify_mm_program_executable(mm_program)?;
    if !verify_mm_config_pda(mm_config, mm_program) {
       return Err(SpammError::MmNotRegistered.into());
    }
-   verify_mm_program_executable(mm_program)?;
+   let mm_info_bump = verify_mm_info_pda(mm_info_pda, mm_program, true)?;
    if !verify_mm_market_data_pda(mm_market, mm_program, &orig.market_id.as_bytes()) {
       return Err(ProgramError::InvalidAccountData);
    }
@@ -160,7 +160,6 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    if parsed.offer_expiry < now {
       return Err(SpammError::QuoteExpired.into());
    }
-   verify_rfq_cashout_sig(user.address(), mm_program.address(), mm_config, &parsed, &sig)?;
 
    let num = orig.num_fillers as usize;
    let orig_fillers = unsafe {
@@ -185,6 +184,13 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    if !accept_cashout_payment(parsed.max_payment, parsed.min_payout, payout_removed) {
       return Err(SpammError::SlippageExceeded.into());
    }
+   verify_rfq_cashout_sig(user.address(), mm_program.address(), mm_config, &parsed, &orig, &sig)?;
+   consume_rfq_maker_salt(
+      mm_info_pda,
+      now,
+      parsed.offer_expiry,
+      parsed.maker_salt,
+   )?;
    let delay = cashout_requires_delay(
       orig.market_id.is_pregame(),
       orig.event_state_sequence,
@@ -192,7 +198,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    );
    let filling_mm = *mm_program.address();
    maybe_open_live_cashout_escrow(&mut OpenLiveCashoutEscrow {
-      delay: delay,
+      delay,
       feepayer,
       user,
       escrow_pda,
@@ -228,11 +234,10 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       };
       let mut cpi_buf = [0u8; FillRfqIxData::WIRE_LEN];
       cpi.write_wire(&mut cpi_buf)?;
-      let signal_is_signer = signal_signer_is_real(signal_signer);
       let metas = [
          InstructionAccount::new(user.address(), false, false),
-         InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
-         InstructionAccount::new(config_pda.address(), false, true),
+         InstructionAccount::new(signal_signer.address(), false, false),
+         InstructionAccount::new(mm_info_pda.address(), false, true),
          InstructionAccount::new(mm_market.address(), true, false),
          InstructionAccount::new(mm_event.address(), true, false),
          InstructionAccount::new(mm_config.address(), false, false),
@@ -241,7 +246,12 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          InstructionAccount::new(mint.address(), false, false),
          InstructionAccount::new(token_program.address(), false, false),
       ];
-      let seeds = config_signer_seeds();
+      let mm_info_bump_seed = [mm_info_bump];
+      let seeds = [
+         Seed::from(MM_INFO_SEED),
+         Seed::from(mm_program.address().as_ref()),
+         Seed::from(&mm_info_bump_seed),
+      ];
       invoke_signed(
          &InstructionView {
             program_id: mm_program.address(),
@@ -251,7 +261,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          &[
             user.as_ref(),
             signal_signer.as_ref(),
-            config_pda.as_ref(),
+            mm_info_pda.as_ref(),
             mm_market.as_ref(),
             mm_event.as_ref(),
             mm_config.as_ref(),
@@ -275,7 +285,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          token_program,
          rent_sysvar,
          system_program,
-         filling_encumbrance: mm_encumbrance_pda,
+         filling_mm_encumbrance: mm_encumbrance_pda,
          filling_mm: &filling_mm,
          orig: &orig,
          cashout_id: parsed.cashout_id,
@@ -290,6 +300,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          escrow_ata,
          payment_before,
          payment: parsed.max_payment,
+         payment_verified: false,
       })?;
    }
    Ok(())
@@ -301,6 +312,7 @@ fn verify_rfq_cashout_sig(
    mm_program: &pinocchio::Address,
    mm_config: &AccountView,
    parsed: &FillRfqCashoutIxData,
+   orig: &BetAccountHeader,
    sig: &[u8; 64],
 ) -> ProgramResult {
    let mut msg = [0u8; RFQ_CASHOUT_MESSAGE_LEN];
@@ -312,10 +324,16 @@ fn verify_rfq_cashout_sig(
       parsed.amount,
       parsed.max_payment,
       parsed.offer_expiry,
+      parsed.maker_salt,
       parsed.event_state_sequence,
       &parsed.event_game_state,
+      &orig.market_id,
+      orig.side,
+      orig.amount,
+      orig.payout,
+      orig.timestamp,
       mm_program,
    )?;
-   let rfq_signer = unsafe { read_address_ref_unchecked(mm_config.data_ptr(), MM_CONFIG_PDA_RFQ_SIGNER_OFFSET) };
-   verify_rfq_ed25519_signature(rfq_signer, sig, &msg)
+   let rfq_signer = MmAccountConfig::read_rfq_signer(mm_config.try_borrow()?.as_ref())?;
+   verify_rfq_ed25519_signature(&rfq_signer, sig, &msg)
 }

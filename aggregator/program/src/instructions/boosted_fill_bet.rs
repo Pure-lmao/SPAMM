@@ -1,11 +1,11 @@
-//! Boosted auction fill (disc 30). The user pays the stake. Issuer tokens move only at settle.
+//! Boosted auction fill for a single bet (user pays stake; issuer settles later).
 //!
 //! Accounts: **16** then **9 × N** (`N` = number of market makers).
 //! `fill_bet`'s 13, with `issuer_pda`, `issuer_ata`, and `boost_pda` inserted after `user_ata`.
 //!
 //! **Fixed (16)**
 //! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable) — stake source
 //! 4. `issuer_pda` (readonly)
@@ -24,8 +24,8 @@
 //! **Per MM (9 each)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
-//! 2. `mm_event_state_pda` (writable on fill) — verified before quote CPI; readonly on quote CPI
-//! 3. `mm_market_data_pda` (writable on fill) — verified before quote CPI; readonly on quote CPI
+//! 2. `mm_event_state_pda` (writable on fill)
+//! 3. `mm_market_data_pda` (writable on fill)
 //! 4. `mm_quote_buffer` (writable)
 //! 5. `mm_encumbrance_pda` (writable)
 //! 6. `mm_liability_token_account` (writable)
@@ -41,7 +41,7 @@ use crate::{
    state::PromoType,
    helpers::{
       assert_boost_single_fillers, clock_unix_timestamp_u32, decode_and_verify_boost, mark_boost_used,
-      verify_boost_before_fill, verify_token_account,
+      verify_boost_before_fill, verify_clock_sysvar, verify_token_account, verify_token_program,
    },
    instructions::fill_bet::{FillBetStake, run_fill_bet},
    errors::SpammError,
@@ -77,18 +77,19 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    let (boost_id, ix_body) = split_promo_id_prefix(data, SpammError::InvalidBoost)?;
    let parsed = FillBetIxData::decode(ix_body)?;
+   verify_token_program(token_program)?;
+   verify_clock_sysvar(clock_sysvar)?;
    let boost = decode_and_verify_boost(
       boost_pda,
       issuer_pda,
       boost_id,
       mint.address(),
    )?;
-   verify_token_account(false, issuer_ata, issuer_pda, mint, token_program, true)?;
+   verify_token_account(true, issuer_ata, issuer_pda, mint, token_program, true)?;
    let now = clock_unix_timestamp_u32(clock_sysvar)?;
    verify_boost_before_fill(
       &boost,
       user.address(),
-      mint.address(),
       parsed.amount,
       1,
       &[parsed.market_id.operator],

@@ -12,7 +12,7 @@ use pinocchio::{AccountView, ProgramResult, error::ProgramError, hint::unlikely}
 use pinocchio_log::log;
 
 use crate::{helpers::{
-   verify_authority, verify_config_pda, verify_signer}, state::other::CONFIG_PDA_STATUS_OFFSET, writers::write_u8_unchecked};
+   verify_authority, verify_config_pda, verify_signer}, state::other::ConfigPdaData};
 
 
 pub const CHANGE_CONFIG_STATUS_IX_DISCRIMINATOR: u8 = 1;
@@ -39,10 +39,11 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       log!("change_config_status: new status must be 0 or 1");
       return Err(ProgramError::InvalidInstructionData);
    }
-   
-   unsafe { 
-      write_u8_unchecked(config_pda.data_mut_ptr(), CONFIG_PDA_STATUS_OFFSET, data[0]) 
-   };
+
+   {
+      let mut config_data = config_pda.try_borrow_mut()?;
+      ConfigPdaData::write_status(config_data.as_mut(), data[0])?;
+   }
 
    Ok(())
 }

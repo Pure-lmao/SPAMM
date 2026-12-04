@@ -8,15 +8,15 @@ use anchor_lang::{
       pubkey::PUBKEY_BYTES,
    },
 };
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 
-use crate::constants::{AGGREGATOR_CONFIG_PDA, CONFIG_PDA, PARLAY_QUOTE_BUFFER_PDA, QUOTE_BUFFER_PDA};
+use crate::constants::{AGGREGATOR_ID, CONFIG_PDA, ID, PARLAY_QUOTE_BUFFER_PDA, QUOTE_BUFFER_PDA};
 use spamm_aggregator::state::{
-   market_id_pda_seed_parts,
-   other::{MM_MARKET_DATA_PDA_BUMP_OFFSET, MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED},
-   EventGameState, EventId, EventStateData, MarketId, EVENT_STATE_DISCRIMINATOR,
-   EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, MM_ACCOUNT_CONFIG_DISCRIMINATOR,
-   MM_CONFIG_PDA_HEADER_LEN, MM_MARKET_DATA_PDA_DISCRIMINATOR, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR,
+   MM_INFO_DISCRIMINATOR, MM_INFO_LEN, MM_INFO_SEED,
+   market_id_pda_seed_parts, EventGameState, EventId, EventStateData, MarketId,
+   MmMarketDataPdaData, EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED,
+   MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_CONFIG_PDA_HEADER_LEN, MM_MARKET_DATA_PDA_DISCRIMINATOR,
+   MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR,
    MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
 };
 
@@ -71,7 +71,9 @@ pub fn market_ok(market: &AccountInfo, program_id: &Pubkey, market_id: &MarketId
    if data[0] != MM_MARKET_DATA_PDA_DISCRIMINATOR {
       return false;
    }
-   let bump = data[MM_MARKET_DATA_PDA_BUMP_OFFSET];
+   let Ok(bump) = MmMarketDataPdaData::read_bump(&data) else {
+      return false;
+   };
    let wire = market_id.as_bytes();
    let (body, operator, mint) = market_id_pda_seed_parts(&wire);
    let Ok(expected) = Pubkey::create_program_address(
@@ -100,15 +102,16 @@ pub fn event_ok(
    let Ok(data) = event_state.try_borrow_data() else {
       return false;
    };
-   let Ok(zc) = <EventStateData as ZeroPodFixed>::from_bytes(&data[..EVENT_STATE_HEADER_LEN]) else {
-      return false;
-   };
-   if zc.discriminator != EVENT_STATE_DISCRIMINATOR {
+   // SAFETY: header length checked above.
+   let event_state_view =
+      unsafe { EventStateData::view_unchecked(&data[..EVENT_STATE_HEADER_LEN]) };
+   let state = EventStateData::own(event_state_view);
+   if state.discriminator != EVENT_STATE_DISCRIMINATOR {
       return false;
    }
    let wire = event_id.as_wire_bytes();
    let Ok(expected) = Pubkey::create_program_address(
-      &[EVENT_STATE_SEED, wire.as_slice(), &[zc.bump]],
+      &[EVENT_STATE_SEED, wire.as_slice(), &[state.bump]],
       program_id,
    ) else {
       return false;
@@ -116,25 +119,34 @@ pub fn event_ok(
    if !keys_eq(event_state.key, &expected) {
       return false;
    }
-   let Some(stored_id) = EventId::from_zc(&zc.event_id) else {
-      return false;
-   };
-   if stored_id.event != event_id.event
-      || stored_id.league != event_id.league
-      || stored_id.sport != event_id.sport
-   {
+   if !state.event_id.eq(event_id) {
       return false;
    }
-   if zc.sequence.get() != sequence {
+   if state.sequence != sequence {
       return false;
    }
-   EventGameState::from_zc(&zc.game_state) == *game_state
+   state.game_state == *game_state
 }
 
 #[inline(always)]
-pub fn invoked_via_aggregator(config_pda: &AccountInfo) -> Result<(), ProgramError> {
-   if !keys_eq(config_pda.key, &AGGREGATOR_CONFIG_PDA) || !config_pda.is_signer {
+pub fn invoked_via_aggregator(mm_info: &AccountInfo) -> Result<(), ProgramError> {
+   if !mm_info.is_signer {
+      return Err(ProgramError::MissingRequiredSignature);
+   }
+   if !keys_eq(mm_info.owner, &AGGREGATOR_ID) {
       return Err(ProgramError::InvalidAccountOwner);
+   }
+   let data = mm_info.try_borrow_data()?;
+   if data.len() != MM_INFO_LEN || data[0] != MM_INFO_DISCRIMINATOR {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   let expected = Pubkey::create_program_address(
+      &[MM_INFO_SEED, ID.as_ref(), &[data[1]]],
+      &AGGREGATOR_ID,
+   )
+   .map_err(|_| ProgramError::InvalidSeeds)?;
+   if !keys_eq(mm_info.key, &expected) {
+      return Err(ProgramError::InvalidSeeds);
    }
    Ok(())
 }

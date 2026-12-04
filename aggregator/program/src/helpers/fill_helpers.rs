@@ -10,24 +10,23 @@ use pinocchio::{
 };
 use pinocchio_associated_token_account::instructions::CreateIdempotent;
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
 use pinocchio_token::instructions::Transfer;
 
 use super::derive_pdas::{find_bet_pda, find_parlay_pda};
 use super::freebet_helpers::transfer_stake;
-use super::{signal_signer_is_real, verify_event_state, verify_mm_market_data_pda};
+use super::{verify_event_state, verify_mm_market_data_pda};
 use crate::{
    ID,
    constants::{MAX_PARLAY_LEGS, MAX_PARLAY_QUOTE_CPI_ACCOUNTS, MAX_RFQ_PARLAY_LEGS},
    errors::SpammError,
-   helpers::{get_rent, get_token_account_balance, verify_token_account},
+   helpers::{create_pda_account, get_rent, get_token_account_balance},
    state::{
       account_bet::BetResult, bet_account_len, other::MM_ENCUMBRANCE_PDA_SEED, parlay_bet_account_len,
       BET_ACCOUNT_SEED, BetAccountData, BetAccountHeader, BetFiller,
       PARLAY_BET_ACCOUNT_DISCRIMINATOR, PARLAY_BET_ACCOUNT_SEED, PromoType,
       ParlayBetAccountData, ParlayBetAccountHeader, ParlayLegWire,
       GET_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_QUOTE_PARLAY_IX_HEADER_LEN,
-      GetQuoteParlayIxData, GetQuoteParlayIxHeaderZc, ParlayLegSel,
+      GetQuoteParlayIxData, GetQuoteParlayIxHeader, ParlayLegSel,
       mm_parlay_quote::decode_packed_leg, PARLAY_LEG_SEL_LEN,
       mm_quote::{GetParlayQuoteReturnWire, QuoteData},
    },
@@ -71,16 +70,18 @@ pub fn parse_parlay_quote_return_for_mm(
 
 /// Liability ATA vs encumbrance. `delta` is Δpeak (netted) or gross profit (unnetted):
 /// it drives both `amount_to_send` and the encumbrance PDA.
+///
+/// Free balance uses saturating sub: after a netted win settles before opposing losers,
+/// `liability_ata` can briefly sit below peak encumbrance (loser stakes still in bet ATAs).
+/// Treat that as zero free collateral so fills still work (full `delta` deposit) instead of
+/// underflowing. Withdrawals keep a strict checked sub.
 #[inline(always)]
 pub fn compute_liability_shortfall(
    liability_balance: u64,
    outstanding_liability: u64,
    delta: u64,
 ) -> Result<(u64, u64), ProgramError> {
-   let free = liability_balance.checked_sub(outstanding_liability).ok_or_else(|| {
-      log!("fill_helpers: free-liability underflow");
-      ProgramError::ArithmeticOverflow
-   })?;
+   let free = liability_balance.saturating_sub(outstanding_liability);
    let amount_to_send = delta
       .checked_sub(core::cmp::min(delta, free))
       .ok_or(ProgramError::ArithmeticOverflow)?;
@@ -217,14 +218,14 @@ pub fn invoke_mm_get_quote_parlay(
    let wire_len = GetQuoteParlayIxData::wire_len(num_legs);
    let mut get_quote_ix_buf = [0u8; GetQuoteParlayIxData::WIRE_LEN];
    {
-      let hzc = GetQuoteParlayIxHeaderZc {
+      let header = GetQuoteParlayIxHeader {
          instruction_discriminator: GET_QUOTE_PARLAY_IX_DISCRIMINATOR,
-         amount: amount.into(),
-         odds_scaled: min_odds_scaled.into(),
+         amount,
+         odds_scaled: min_odds_scaled,
          num_legs: num_legs as u8,
       };
-      unsafe {
-         core::ptr::write(get_quote_ix_buf.as_mut_ptr().cast(), hzc);
+      if zeropod::write(&header, &mut get_quote_ix_buf[..GET_QUOTE_PARLAY_IX_HEADER_LEN]).is_err() {
+         return false;
       }
       get_quote_ix_buf[GET_QUOTE_PARLAY_IX_HEADER_LEN..wire_len]
          .copy_from_slice(&leg_bytes[..legs_len]);
@@ -232,9 +233,8 @@ pub fn invoke_mm_get_quote_parlay(
 
    let mut maybe_metas: [MaybeUninit<InstructionAccount>; MAX_PARLAY_QUOTE_CPI_ACCOUNTS] =
       [const { MaybeUninit::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
-   let signal_is_signer = signal_signer_is_real(signal_signer);
    maybe_metas[0].write(InstructionAccount::new(user.address(), false, false));
-   maybe_metas[1].write(InstructionAccount::new(signal_signer.address(), false, signal_is_signer));
+   maybe_metas[1].write(InstructionAccount::new(signal_signer.address(), false, false));
    maybe_metas[2].write(InstructionAccount::new(clock_sysvar.address(), false, false));
    maybe_metas[3].write(InstructionAccount::new(mm_config_pda.address(), false, false));
    maybe_metas[4].write(InstructionAccount::new(mm_parlay_quote_buffer.address(), true, false));
@@ -385,14 +385,14 @@ where
    };
 
    let space = parlay_bet_account_len(num_legs) as u64;
-   CreateAccount {
-      from: feepayer,
-      to: bet_pda,
-      lamports: get_rent(rent_sysvar, space)?,
+   create_pda_account(
+      feepayer,
+      bet_pda,
+      get_rent(rent_sysvar, space)?,
       space,
-      owner: &ID,
-   }
-   .invoke_signed(&bet_pda_signers)?;
+      &ID,
+      &bet_pda_signers,
+   )?;
 
    {
       let mut bet_pda_data = bet_pda.try_borrow_mut()?;
@@ -409,7 +409,6 @@ where
    }
    .invoke()?;
 
-   verify_token_account(true, bet_ata, bet_pda, mint, token_program, true)?;
    transfer_stake(stake_from, bet_ata, stake_authority, amount, issuer_sign)?;
    Ok(())
 }
@@ -452,14 +451,14 @@ pub fn create_single_bet_account(
    ];
    let bet_pda_signers = [Signer::from(&bet_pda_signer_seed)];
    let space = bet_account_len(n) as u64;
-   CreateAccount {
-      from: feepayer,
-      to: bet_pda,
-      lamports: get_rent(rent_sysvar, space)?,
+   create_pda_account(
+      feepayer,
+      bet_pda,
+      get_rent(rent_sysvar, space)?,
       space,
-      owner: &ID,
-   }
-   .invoke_signed(&bet_pda_signers)?;
+      &ID,
+      &bet_pda_signers,
+   )?;
 
    {
       let mut bet_pda_data = bet_pda.try_borrow_mut()?;
@@ -478,7 +477,6 @@ pub fn create_single_bet_account(
    }
    .invoke()?;
 
-   verify_token_account(true, bet_ata, bet_pda, mint, token_program, true)?;
    transfer_stake(stake_from, bet_ata, stake_authority, header.amount, issuer_sign)?;
    Ok(())
 }
@@ -486,7 +484,6 @@ pub fn create_single_bet_account(
 #[cfg(test)]
 mod tests {
    use super::compute_liability_shortfall;
-   use pinocchio::error::ProgramError;
 
    #[test]
    fn shortfall_zero_when_free_covers_all() {
@@ -510,10 +507,10 @@ mod tests {
    }
 
    #[test]
-   fn shortfall_underflow_when_encumbrance_exceeds_balance() {
-      assert_eq!(
-         compute_liability_shortfall(30, 40, 10).unwrap_err(),
-         ProgramError::ArithmeticOverflow
-      );
+   fn shortfall_treats_underwater_as_zero_free() {
+      // liability 30 < encumbrance 40 (e.g. netted win settled before losers).
+      let (send, outstanding) = compute_liability_shortfall(30, 40, 10).unwrap();
+      assert_eq!(send, 10);
+      assert_eq!(outstanding, 50);
    }
 }

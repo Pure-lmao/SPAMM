@@ -52,6 +52,7 @@ fn freebet_fill_rfq_parlay_success() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -91,6 +92,7 @@ fn freebet_fill_rfq_parlay_wrong_user() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };

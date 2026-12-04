@@ -1,4 +1,4 @@
-//! Settle a graded freebet single ticket (disc 112).
+//! Settle a graded freebet single ticket.
 //! Stake / dust → issuer ATA; profit → user ATA. Then reinstate or consume the freebet PDA.
 //!
 //! Accounts: **14** then **5 × N** (`N` = `num_fillers` on the bet).
@@ -36,8 +36,9 @@ use pinocchio_log::log;
 use crate::{
    constants::MAX_NUMBER_OF_MMS,
    helpers::{
-      clock_unix_timestamp_u32, close_pda_return_rent, get_token_account_balance, verify_clock_sysvar, verify_config_pda,
-      verify_mint, verify_signer, verify_token_account, verify_token_program,
+      clock_unix_timestamp_u32, close_pda_return_rent, get_token_account_balance,
+      min_amount_for_decimals, verify_clock_sysvar, verify_config_pda, verify_mint, verify_signer,
+      verify_token_account, verify_token_program,
       freebet_helpers::{
          apply_freebet_settle_state, require_is_freebet, verify_freebet_settle_preamble,
       },
@@ -76,12 +77,17 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    verify_signer(signer)?;
    verify_config_pda(our_config_pda, true)?;
    verify_token_program(token_program)?;
-   verify_mint(mint, mint.address())?;
    verify_clock_sysvar(clock_sysvar)?;
 
    let mut fillers_buf = [const { MaybeUninit::<BetFiller>::uninit() }; MAX_NUMBER_OF_MMS];
-   let ticket = decode_settle_bet_ticket(bet_account, &mut fillers_buf, false)?;
+   let ticket = decode_settle_bet_ticket(
+      bet_account,
+      &mut fillers_buf,
+      Some(crate::errors::SpammError::InvalidFreebet),
+   )?;
    let header = ticket.header;
+   let decimals = verify_mint(mint, &header.market_id.mint)?;
+   let min_stake = min_amount_for_decimals(decimals);
    let num_fillers = header.num_fillers as usize;
    let fillers = unsafe {
       core::slice::from_raw_parts(fillers_buf.as_ptr().cast::<BetFiller>(), num_fillers)
@@ -130,6 +136,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    apply_freebet_settle_state(
       header.result,
       header.amount,
+      min_stake,
       now,
       freebet_pda,
       issuer_pda,

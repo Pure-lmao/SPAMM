@@ -8,13 +8,7 @@ use pinocchio_token::instructions::Transfer;
 
 use pinocchio::Address;
 
-use spamm_aggregator::{
-   readers::read_u8_unchecked,
-   state::{
-      MM_ACCOUNT_CONFIG_SEED,
-      mm_account_config::MM_CONFIG_PDA_BUMP_OFFSET,
-   },
-};
+use spamm_aggregator::state::{MmAccountConfig, MM_ACCOUNT_CONFIG_SEED};
 
 #[inline(never)]
 pub fn transfer_mm_config_signed(
@@ -23,8 +17,10 @@ pub fn transfer_mm_config_signed(
    to: &AccountView,
    amount: u64,
 ) -> ProgramResult {
-   let bump = unsafe { read_u8_unchecked(mm_config_pda.data_ptr(), MM_CONFIG_PDA_BUMP_OFFSET) };
-   let expected = Address::derive_address(&[MM_ACCOUNT_CONFIG_SEED], Some(bump), mm_config_pda.owner());
+   let data = mm_config_pda.try_borrow()?;
+   let bump = MmAccountConfig::read_bump(data.as_ref())?;
+   drop(data);
+   let expected = Address::derive_address(&[MM_ACCOUNT_CONFIG_SEED], Some(bump), &mm_config_pda.owner());
    if unlikely(!address_eq(mm_config_pda.address(), &expected)) {
       return Err(ProgramError::InvalidSeeds);
    }

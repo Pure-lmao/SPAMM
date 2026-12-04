@@ -5,6 +5,7 @@ import { formatOddsInputFromDecimal, oddsFormatInputLabel, parseUserOddsToDecima
 import { OddsInputWithDecimal } from "../settings/OddsInputWithDecimal";
 import { useSettings } from "../settings/SettingsContext";
 import { fetchDemoEvents, postDemoFreebet, postDemoPromo, type DemoEvent } from "../demo/demoApi";
+import { clockFormat } from "../i18n/translate";
 
 function formatEventStart(ms: number): string {
    const d = new Date(ms);
@@ -14,8 +15,7 @@ function formatEventStart(ms: number): string {
    return d.toLocaleString(undefined, {
       month: "short",
       day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
+      ...clockFormat,
    });
 }
 

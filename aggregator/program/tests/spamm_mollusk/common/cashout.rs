@@ -27,7 +27,7 @@ use super::fixtures::*;
 /// Fixed accounts before the first MM group on `fill_cashout` (through `clock_sysvar`).
 pub const FILL_CASHOUT_MM_GROUP_OFFSET: usize = 18;
 /// `fill_cashout` accounts per MM after the fixed prefix.
-pub const FILL_CASHOUT_MM_ACCOUNTS: usize = 8;
+pub const FILL_CASHOUT_MM_ACCOUNTS: usize = 9;
 
 fn system_program_id() -> Pubkey {
    mollusk_svm::program::keyed_account_for_system_program().0
@@ -86,6 +86,7 @@ pub fn fill_cashout_metas_one_mm(
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
+      AccountMeta::new(mm_info_pda(), false),
    ]
 }
 
@@ -103,19 +104,22 @@ pub fn fill_cashout_instruction(
    let mut payload = [0u8; FILL_CASHOUT_IX_DATA_LEN];
    data.write_wire(&mut payload).expect("fill cashout wire");
    buf.extend_from_slice(&payload);
-   Instruction::new_with_bytes(
-      agg_program_id(),
-      &buf,
-      fill_cashout_metas_one_mm(
-         bet_pda,
-         bet_ata,
-         cashout_pda,
-         cashout_ata,
-         escrow_pda,
-         escrow_ata,
-         market,
-      ),
-   )
+   let mut metas = fill_cashout_metas_one_mm(
+      bet_pda,
+      bet_ata,
+      cashout_pda,
+      cashout_ata,
+      escrow_pda,
+      escrow_ata,
+      market,
+   );
+   if escrow_pda == system_program_id() {
+      metas[9] = AccountMeta::new_readonly(
+         cashout_escrow_pda_for(&user(), data.orig_bet_id, false),
+         false,
+      );
+   }
+   Instruction::new_with_bytes(agg_program_id(), &buf, metas)
 }
 
 pub fn fill_parlay_cashout_metas(
@@ -163,6 +167,7 @@ pub fn fill_parlay_cashout_metas(
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
+      AccountMeta::new(mm_info_pda(), false),
    ];
    for mid in markets {
       m.push(AccountMeta::new_readonly(market_data_pda(mid), false));
@@ -187,19 +192,22 @@ pub fn fill_parlay_cashout_instruction(
    payload.write_wire(&mut wire).expect("parlay cashout wire");
    let mut buf = vec![FILL_PARLAY_CASHOUT_IX_DISCRIMINATOR];
    buf.extend_from_slice(&wire);
-   Instruction::new_with_bytes(
-      agg_program_id(),
-      &buf,
-      fill_parlay_cashout_metas(
-         bet_pda,
-         bet_ata,
-         cashout_pda,
-         cashout_ata,
-         escrow_pda,
-         escrow_ata,
-         markets,
-      ),
-   )
+   let mut metas = fill_parlay_cashout_metas(
+      bet_pda,
+      bet_ata,
+      cashout_pda,
+      cashout_ata,
+      escrow_pda,
+      escrow_ata,
+      markets,
+   );
+   if escrow_pda == system_program_id() {
+      metas[9] = AccountMeta::new_readonly(
+         cashout_escrow_pda_for(&user(), payload.orig_bet_id, true),
+         false,
+      );
+   }
+   Instruction::new_with_bytes(agg_program_id(), &buf, metas)
 }
 
 pub fn fill_rfq_cashout_metas(
@@ -249,6 +257,7 @@ pub fn fill_rfq_cashout_metas(
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
+      AccountMeta::new(mm_info_pda(), false),
    ]
 }
 
@@ -268,19 +277,22 @@ pub fn fill_rfq_cashout_instruction(
    data.write_wire_with_signature(signature, &mut payload)
       .expect("fill rfq cashout wire");
    buf.extend_from_slice(&payload);
-   Instruction::new_with_bytes(
-      agg_program_id(),
-      &buf,
-      fill_rfq_cashout_metas(
-         bet_pda,
-         bet_ata,
-         cashout_pda,
-         cashout_ata,
-         escrow_pda,
-         escrow_ata,
-         market,
-      ),
-   )
+   let mut metas = fill_rfq_cashout_metas(
+      bet_pda,
+      bet_ata,
+      cashout_pda,
+      cashout_ata,
+      escrow_pda,
+      escrow_ata,
+      market,
+   );
+   if escrow_pda == system_program_id() {
+      metas[9] = AccountMeta::new_readonly(
+         cashout_escrow_pda_for(&user(), data.orig_bet_id, false),
+         false,
+      );
+   }
+   Instruction::new_with_bytes(agg_program_id(), &buf, metas)
 }
 
 pub fn fill_rfq_parlay_cashout_metas(
@@ -327,6 +339,7 @@ pub fn fill_rfq_parlay_cashout_metas(
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
+      AccountMeta::new(mm_info_pda(), false),
    ];
    let _ = markets;
    m
@@ -349,19 +362,22 @@ pub fn fill_rfq_parlay_cashout_instruction(
       .expect("fill rfq parlay cashout wire");
    let mut buf = vec![FILL_RFQ_PARLAY_CASHOUT_IX_DISCRIMINATOR];
    buf.extend_from_slice(&payload);
-   Instruction::new_with_bytes(
-      agg_program_id(),
-      &buf,
-      fill_rfq_parlay_cashout_metas(
-         bet_pda,
-         bet_ata,
-         cashout_pda,
-         cashout_ata,
-         escrow_pda,
-         escrow_ata,
-         markets,
-      ),
-   )
+   let mut metas = fill_rfq_parlay_cashout_metas(
+      bet_pda,
+      bet_ata,
+      cashout_pda,
+      cashout_ata,
+      escrow_pda,
+      escrow_ata,
+      markets,
+   );
+   if escrow_pda == system_program_id() {
+      metas[9] = AccountMeta::new_readonly(
+         cashout_escrow_pda_for(&user(), data.orig_bet_id, true),
+         false,
+      );
+   }
+   Instruction::new_with_bytes(agg_program_id(), &buf, metas)
 }
 
 pub fn claim_cashout_escrow_metas(
@@ -648,7 +664,9 @@ pub fn credit_liability_free(env: &mut super::env::Env, extra: u64) {
 pub fn mm_quote_buffer_is_used(env: &super::env::Env) -> u8 {
    use spamm_aggregator::state::MMQuoteBuffer;
    let acct = env.get_account(&mm_quote_buffer_pda()).expect("quote buffer");
-   acct.data[MMQuoteBuffer::IS_USED_OFFSET]
+   MMQuoteBuffer::decode(&acct.data)
+      .map(|q| q.is_used)
+      .unwrap_or(acct.data.get(1).copied().unwrap_or(0))
 }
 
 pub fn mm_parlay_quote_buffer_is_used(env: &super::env::Env) -> u8 {
@@ -656,5 +674,7 @@ pub fn mm_parlay_quote_buffer_is_used(env: &super::env::Env) -> u8 {
    let acct = env
       .get_account(&mm_parlay_quote_buffer_pda())
       .expect("parlay quote buffer");
-   acct.data[MMParlayQuoteBuffer::IS_USED_OFFSET]
+   MMParlayQuoteBuffer::decode(&acct.data)
+      .map(|q| q.is_used)
+      .unwrap_or(acct.data.get(1).copied().unwrap_or(0))
 }

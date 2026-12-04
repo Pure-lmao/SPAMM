@@ -4,13 +4,11 @@
 //! Layout: fixed [`FreebetAccountHeader`] + trailing `Address` × `num_mms` + `Address` × `num_operators`.
 
 use pinocchio::{Address, address::address_eq, error::ProgramError, hint::{likely, unlikely}};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
-use core::mem::offset_of;
 use crate::{
    constants::{ADDRESS_LEN, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS},
    readers::read_address_ref_unchecked,
-   writers::{write_u32_le_unchecked, write_u64_le_unchecked, write_u8_unchecked},
 };
 
 use super::promo::PromoState;
@@ -37,11 +35,27 @@ pub struct FreebetAccountHeader {
    pub mint: Address,
 }
 
-pub const FREEBET_ACCOUNT_HEADER_LEN: usize = <FreebetAccountHeader as ZeroPodFixed>::SIZE;
-pub const FREEBET_STATE_OFFSET: usize = offset_of!(FreebetAccountHeaderZc, state);
-pub const FREEBET_AMOUNT_OFFSET: usize = offset_of!(FreebetAccountHeaderZc, amount);
-pub const FREEBET_EXPIRY_OFFSET: usize = offset_of!(FreebetAccountHeaderZc, expiry);
+crate::assert_wire_fields!(FreebetAccountHeader;
+   discriminator: 1,
+   bump: 1,
+   state: 1,
+   num_mms: 1,
+   min_legs: 1,
+   num_operators: 1,
+   freebet_id: 4,
+   expiry: 4,
+   min_odds_scaled: 4,
+   max_odds_scaled: 4,
+   amount: 8,
+   issuer_auth: ADDRESS_LEN,
+   user: ADDRESS_LEN,
+   mint: ADDRESS_LEN,
+);
 
+pub const FREEBET_ACCOUNT_HEADER_LEN: usize = match FreebetAccountHeader::SIZE {
+   Some(n) => n,
+   None => panic!("FreebetAccountHeader must be fixed-size"),
+};
 pub const FREEBET_ACCOUNT_MIN_LEN: usize = FREEBET_ACCOUNT_HEADER_LEN;
 pub const FREEBET_ACCOUNT_MAX_LEN: usize = FREEBET_ACCOUNT_HEADER_LEN
    + MAX_PROMO_ALLOWED_MMS * ADDRESS_LEN
@@ -74,60 +88,41 @@ pub struct FreebetAccountData {
 
 impl FreebetAccountData {
    #[inline(always)]
-   fn header_to_zc(h: &FreebetAccountHeader) -> FreebetAccountHeaderZc {
-      FreebetAccountHeaderZc {
-         discriminator: h.discriminator,
-         bump: h.bump,
-         state: h.state.into(),
-         num_mms: h.num_mms,
-         min_legs: h.min_legs,
-         num_operators: h.num_operators,
-         freebet_id: h.freebet_id.into(),
-         expiry: h.expiry.into(),
-         min_odds_scaled: h.min_odds_scaled.into(),
-         max_odds_scaled: h.max_odds_scaled.into(),
-         amount: h.amount.into(),
-         issuer_auth: h.issuer_auth,
-         user: h.user,
-         mint: h.mint,
+   fn validate_header_bytes(data: &[u8]) -> Result<(), ProgramError> {
+      if unlikely(data.len() < FREEBET_ACCOUNT_HEADER_LEN || data[0] != FREEBET_ACCOUNT_DISCRIMINATOR) {
+         return Err(ProgramError::InvalidAccountData);
       }
+      let freebet_view = FreebetAccountHeader::view(&data[..FREEBET_ACCOUNT_HEADER_LEN])
+         .map_err(|_| ProgramError::InvalidAccountData)?;
+      let n_mms = freebet_view.num_mms() as usize;
+      let n_ops = freebet_view.num_operators() as usize;
+      if unlikely(
+         n_mms > MAX_PROMO_ALLOWED_MMS
+            || n_ops > MAX_PROMO_ALLOWED_OPERATORS
+            || data.len() != freebet_account_len(n_mms, n_ops),
+      ) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn header_view(data: &[u8]) -> Result<&FreebetAccountHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: validated above.
+      Ok(unsafe { FreebetAccountHeader::view_unchecked(&data[..FREEBET_ACCOUNT_HEADER_LEN]) })
+   }
+
+   #[inline(always)]
+   pub fn header_view_mut(data: &mut [u8]) -> Result<&mut FreebetAccountHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: validated above.
+      Ok(unsafe { FreebetAccountHeader::view_unchecked_mut(&mut data[..FREEBET_ACCOUNT_HEADER_LEN]) })
    }
 
    #[inline(always)]
    pub fn decode_header(data: &[u8]) -> Result<FreebetAccountHeader, ProgramError> {
-      if unlikely(data.len() < FREEBET_ACCOUNT_HEADER_LEN) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data[0] != FREEBET_ACCOUNT_DISCRIMINATOR) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      let zc = <FreebetAccountHeader as ZeroPodFixed>::from_bytes(&data[..FREEBET_ACCOUNT_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      let header = FreebetAccountHeader {
-         discriminator: zc.discriminator,
-         bump: zc.bump,
-         state: PromoState::from_u8(zc.state.get())?,
-         num_mms: zc.num_mms,
-         min_legs: zc.min_legs,
-         num_operators: zc.num_operators,
-         freebet_id: zc.freebet_id.get(),
-         expiry: zc.expiry.get(),
-         min_odds_scaled: zc.min_odds_scaled.get(),
-         max_odds_scaled: zc.max_odds_scaled.get(),
-         amount: zc.amount.get(),
-         issuer_auth: zc.issuer_auth,
-         user: zc.user,
-         mint: zc.mint,
-      };
-      let n_mms = header.num_mms as usize;
-      let n_ops = header.num_operators as usize;
-      if unlikely(n_mms > MAX_PROMO_ALLOWED_MMS || n_ops > MAX_PROMO_ALLOWED_OPERATORS) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data.len() != freebet_account_len(n_mms, n_ops)) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      Ok(header)
+      Ok(FreebetAccountHeader::own(Self::header_view(data)?))
    }
 
    /// Never inlined: owns the MM and operator allow-list arrays plus a zeroed decode temp.
@@ -186,10 +181,7 @@ impl FreebetAccountData {
       ) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let hzc = Self::header_to_zc(header);
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(header, &mut out[..FREEBET_ACCOUNT_HEADER_LEN])?;
       for i in 0..n_mms {
          let off = FREEBET_ACCOUNT_HEADER_LEN + i * ADDRESS_LEN;
          out[off..off + ADDRESS_LEN].copy_from_slice(allowed_mms[i].as_ref());
@@ -235,9 +227,9 @@ impl FreebetAccountData {
       if unlikely(data.len() < FREEBET_ACCOUNT_HEADER_LEN) {
          return Err(ProgramError::InvalidAccountData);
       }
-      unsafe {
-         write_u8_unchecked(data.as_mut_ptr(), FREEBET_STATE_OFFSET, state as u8);
-      }
+      // SAFETY: header length checked.
+      let freebet_view = unsafe { FreebetAccountHeader::view_unchecked_mut(&mut data[..FREEBET_ACCOUNT_HEADER_LEN]) };
+      freebet_view.set_state(&state)?;
       Ok(())
    }
 
@@ -246,9 +238,9 @@ impl FreebetAccountData {
       if unlikely(data.len() < FREEBET_ACCOUNT_HEADER_LEN) {
          return Err(ProgramError::InvalidAccountData);
       }
-      unsafe {
-         write_u64_le_unchecked(data.as_mut_ptr(), FREEBET_AMOUNT_OFFSET, amount);
-      }
+      // SAFETY: header length checked.
+      let freebet_view = unsafe { FreebetAccountHeader::view_unchecked_mut(&mut data[..FREEBET_ACCOUNT_HEADER_LEN]) };
+      freebet_view.set_amount(amount)?;
       Ok(())
    }
 
@@ -257,9 +249,9 @@ impl FreebetAccountData {
       if unlikely(data.len() < FREEBET_ACCOUNT_HEADER_LEN) {
          return Err(ProgramError::InvalidAccountData);
       }
-      unsafe {
-         write_u32_le_unchecked(data.as_mut_ptr(), FREEBET_EXPIRY_OFFSET, expiry);
-      }
+      // SAFETY: header length checked.
+      let freebet_view = unsafe { FreebetAccountHeader::view_unchecked_mut(&mut data[..FREEBET_ACCOUNT_HEADER_LEN]) };
+      freebet_view.set_expiry(expiry)?;
       Ok(())
    }
 }

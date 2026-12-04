@@ -501,8 +501,8 @@ fn settle_bet_dummy_mm_config_fails() {
    env.upsert(dummy_config, system_owned_empty());
    env.upsert(attacker_ata, system_owned_empty());
    let mut metas = settle_bet_metas(bet, bat, bet_id);
-   metas[12] = AccountMeta::new_readonly(dummy_config, false);
-   metas[15] = AccountMeta::new(attacker_ata, false);
+   metas[11] = AccountMeta::new_readonly(dummy_config, false);
+   metas[14] = AccountMeta::new(attacker_ata, false);
    let ix = Instruction::new_with_bytes(agg_program_id(), &[SETTLE_BET_IX_DISCRIMINATOR], metas);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidAccountData);

@@ -10,7 +10,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], full_data: &[u8]) -> ProgramResult {
    let [
       _user,          // aggregator passes the ticket user
-      _signal_signer, // frontend signal signer, or the system program
+      _signal_signer, // system program = no signal; else identity (CPI: never is_signer)
       agg_config,     // aggregator config PDA signer
       _market,        // aggregator `verify_mm_market_data_pda`
       _event_state,   // aggregator `verify_event_state`
@@ -23,7 +23,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], full_data: &[
       log!("fill_cashout_rfq: accounts");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
-   verify_invoked_via_aggregator(agg_config)?;
+   verify_invoked_via_aggregator(agg_config, program_id)?;
    let ix = FillRfqIxData::decode(full_data)?;
    if unlikely(ix.instruction_discriminator != FILL_CASHOUT_RFQ_IX_DISCRIMINATOR) {
       return Err(ProgramError::InvalidInstructionData);

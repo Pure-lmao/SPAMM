@@ -565,6 +565,7 @@ fn settle_parlay_from_rfq_fill() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -629,6 +630,7 @@ fn settle_parlay_max_rfq_legs() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: n,
       legs: Box::new(table),
    };

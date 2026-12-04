@@ -5,13 +5,15 @@
 //! - [`ParlayLegQuoted`] — RFQ ix / MM quote buffer (selection + per-leg odds)
 //! - [`ParlayLegWire`] — parlay bet account (selection + odds + grade result)
 
-use core::mem::offset_of;
 
 use pinocchio::{Address, error::ProgramError};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
-   constants::{MAX_PARLAY_LEGS, ODDS_SCALE}, state::{EventGameState, EventId, MarketId, account_bet::BetResult, ids::INVALID_SPORT},
+   constants::{MAX_PARLAY_LEGS, ODDS_SCALE},
+   state::{
+      EventGameState, EventId, MarketId, MARKET_ID_LEN, account_bet::BetResult, ids::INVALID_SPORT,
+   },
 };
 
 #[inline(always)]
@@ -48,29 +50,19 @@ pub struct ParlayLegSel {
    pub event_game_state: EventGameState,
 }
 
-pub const PARLAY_LEG_SEL_LEN: usize = <ParlayLegSel as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(ParlayLegSel;
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   event_state_sequence: 2,
+   event_game_state: 8,
+);
+
+pub const PARLAY_LEG_SEL_LEN: usize = match ParlayLegSel::SIZE {
+   Some(n) => n,
+   None => panic!("ParlayLegSel must be fixed-size"),
+};
 
 impl ParlayLegSel {
-   #[inline(always)]
-   pub fn to_zc(&self) -> ParlayLegSelZc {
-      ParlayLegSelZc {
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         event_state_sequence: self.event_state_sequence.into(),
-         event_game_state: self.event_game_state.to_zc(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &ParlayLegSelZc) -> Option<Self> {
-      Some(Self {
-         market_id: MarketId::from_zc(&z.market_id)?,
-         side: z.side,
-         event_state_sequence: z.event_state_sequence.get(),
-         event_game_state: EventGameState::from_zc(&z.event_game_state),
-      })
-   }
-
    #[inline(always)]
    pub fn placeholder() -> Self {
       Self {
@@ -103,16 +95,13 @@ impl PackedLeg for ParlayLegSel {
 
    #[inline(always)]
    fn decode_slot(data: &[u8]) -> Option<Self> {
-      let zc = <Self as ZeroPodFixed>::from_bytes(data).ok()?;
-      Self::from_zc(zc)
+      let leg_sel_view = Self::view(data).ok()?;
+      Some(Self::own(leg_sel_view))
    }
 
    #[inline(always)]
    fn encode_slot(&self, out: &mut [u8]) {
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      let _ = zeropod::write(self, out);
    }
 }
 
@@ -128,31 +117,20 @@ pub struct ParlayLegQuoted {
    pub odds_scaled: u32,
 }
 
-pub const PARLAY_LEG_QUOTED_LEN: usize = <ParlayLegQuoted as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(ParlayLegQuoted;
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   event_state_sequence: 2,
+   event_game_state: 8,
+   odds_scaled: 4,
+);
+
+pub const PARLAY_LEG_QUOTED_LEN: usize = match ParlayLegQuoted::SIZE {
+   Some(n) => n,
+   None => panic!("ParlayLegQuoted must be fixed-size"),
+};
 
 impl ParlayLegQuoted {
-   #[inline(always)]
-   pub fn to_zc(&self) -> ParlayLegQuotedZc {
-      ParlayLegQuotedZc {
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         event_state_sequence: self.event_state_sequence.into(),
-         event_game_state: self.event_game_state.to_zc(),
-         odds_scaled: self.odds_scaled.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &ParlayLegQuotedZc) -> Option<Self> {
-      Some(Self {
-         market_id: MarketId::from_zc(&z.market_id)?,
-         side: z.side,
-         event_state_sequence: z.event_state_sequence.get(),
-         event_game_state: EventGameState::from_zc(&z.event_game_state),
-         odds_scaled: z.odds_scaled.get(),
-      })
-   }
-
    #[inline(always)]
    pub fn placeholder() -> Self {
       ParlayLegSel::placeholder().with_odds(ODDS_SCALE as u32)
@@ -186,16 +164,13 @@ impl PackedLeg for ParlayLegQuoted {
 
    #[inline(always)]
    fn decode_slot(data: &[u8]) -> Option<Self> {
-      let zc = <Self as ZeroPodFixed>::from_bytes(data).ok()?;
-      Self::from_zc(zc)
+      let leg_quoted_view = Self::view(data).ok()?;
+      Some(Self::own(leg_quoted_view))
    }
 
    #[inline(always)]
    fn encode_slot(&self, out: &mut [u8]) {
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      let _ = zeropod::write(self, out);
    }
 }
 
@@ -213,33 +188,21 @@ pub struct ParlayLegWire {
    pub result: BetResult,
 }
 
-pub const PARLAY_LEG_WIRE_LEN: usize = <ParlayLegWire as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(ParlayLegWire;
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   event_state_sequence: 2,
+   event_game_state: 8,
+   odds_scaled: 4,
+   result: 1,
+);
+
+pub const PARLAY_LEG_WIRE_LEN: usize = match ParlayLegWire::SIZE {
+   Some(n) => n,
+   None => panic!("ParlayLegWire must be fixed-size"),
+};
 
 impl ParlayLegWire {
-   #[inline(always)]
-   pub fn to_zc(&self) -> ParlayLegWireZc {
-      ParlayLegWireZc {
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         event_state_sequence: self.event_state_sequence.into(),
-         event_game_state: self.event_game_state.to_zc(),
-         odds_scaled: self.odds_scaled.into(),
-         result: self.result.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &ParlayLegWireZc) -> Option<Self> {
-      Some(Self {
-         market_id: MarketId::from_zc(&z.market_id)?,
-         side: z.side,
-         event_state_sequence: z.event_state_sequence.get(),
-         event_game_state: EventGameState::from_zc(&z.event_game_state),
-         odds_scaled: z.odds_scaled.get(),
-         result: BetResult::from_u8(z.result.get()).ok()?,
-      })
-   }
-
    /// Unused account-leg placeholder (`odds_scaled = 1.0`, `Pending`).
    #[inline(always)]
    pub fn placeholder() -> Self {
@@ -268,16 +231,13 @@ impl PackedLeg for ParlayLegWire {
 
    #[inline(always)]
    fn decode_slot(data: &[u8]) -> Option<Self> {
-      let zc = <Self as ZeroPodFixed>::from_bytes(data).ok()?;
-      Self::from_zc(zc)
+      let leg_wire_view = Self::view(data).ok()?;
+      Some(Self::own(leg_wire_view))
    }
 
    #[inline(always)]
    fn encode_slot(&self, out: &mut [u8]) {
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      let _ = zeropod::write(self, out);
    }
 }
 
@@ -296,45 +256,58 @@ pub struct MMParlayQuoteBuffer {
    pub num_legs: u8,
 }
 
-pub const MM_PARLAY_QUOTE_BUFFER_HEADER_LEN: usize = <MMParlayQuoteBuffer as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(MMParlayQuoteBuffer;
+   discriminator: 1,
+   is_used: 1,
+   user_address: 32,
+   max_amount: 8,
+   odds_scaled: 4,
+   num_legs: 1,
+);
+
+pub const MM_PARLAY_QUOTE_BUFFER_HEADER_LEN: usize = match MMParlayQuoteBuffer::SIZE {
+   Some(n) => n,
+   None => panic!("MMParlayQuoteBuffer must be fixed-size"),
+};
 /// Trailing padded leg table size (`MAX_PARLAY_LEGS` × quoted leg).
 pub const PARLAY_LEG_TABLE_LEN: usize = MAX_PARLAY_LEGS * PARLAY_LEG_QUOTED_LEN;
 pub const MM_PARLAY_QUOTE_BUFFER_LEN: usize =
    MM_PARLAY_QUOTE_BUFFER_HEADER_LEN + PARLAY_LEG_TABLE_LEN;
 
 impl MMParlayQuoteBuffer {
-   pub const IS_USED_OFFSET: usize = offset_of!(MMParlayQuoteBufferZc, is_used);
-
    #[inline(always)]
-   pub fn decode(data: &[u8]) -> Result<Self, ProgramError> {
-      if data.len() != MM_PARLAY_QUOTE_BUFFER_LEN {
+   pub fn view(data: &[u8]) -> Result<&MMParlayQuoteBufferView, ProgramError> {
+      if data.len() != MM_PARLAY_QUOTE_BUFFER_LEN || data[0] != MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR {
          return Err(ProgramError::InvalidAccountData);
       }
-      if data[0] != MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      let zc = <Self as ZeroPodFixed>::from_bytes(&data[..MM_PARLAY_QUOTE_BUFFER_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      Ok(Self {
-         discriminator: zc.discriminator,
-         is_used: zc.is_used,
-         user_address: zc.user_address,
-         max_amount: zc.max_amount.get(),
-         odds_scaled: zc.odds_scaled.get(),
-         num_legs: zc.num_legs,
-      })
+      // SAFETY: length and discriminator checked.
+      Ok(unsafe { Self::view_unchecked(&data[..MM_PARLAY_QUOTE_BUFFER_HEADER_LEN]) })
    }
 
    #[inline(always)]
-   pub fn to_zc(&self) -> MMParlayQuoteBufferZc {
-      MMParlayQuoteBufferZc {
-         discriminator: self.discriminator,
-         is_used: self.is_used,
-         user_address: self.user_address,
-         max_amount: self.max_amount.into(),
-         odds_scaled: self.odds_scaled.into(),
-         num_legs: self.num_legs,
+   pub fn view_mut(data: &mut [u8]) -> Result<&mut MMParlayQuoteBufferView, ProgramError> {
+      if data.len() != MM_PARLAY_QUOTE_BUFFER_LEN || data[0] != MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR {
+         return Err(ProgramError::InvalidAccountData);
       }
+      // SAFETY: length and discriminator checked.
+      Ok(unsafe { Self::view_unchecked_mut(&mut data[..MM_PARLAY_QUOTE_BUFFER_HEADER_LEN]) })
+   }
+
+   #[inline(always)]
+   pub fn decode(data: &[u8]) -> Result<Self, ProgramError> {
+      Ok(Self::own(Self::view(data)?))
+   }
+
+   #[inline(always)]
+   pub fn mark_used(data: &mut [u8]) -> Result<(), ProgramError> {
+      if data.len() < MM_PARLAY_QUOTE_BUFFER_HEADER_LEN {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: header length checked.
+      let mm_parlay_quote_view =
+         unsafe { Self::view_unchecked_mut(&mut data[..MM_PARLAY_QUOTE_BUFFER_HEADER_LEN]) };
+      mm_parlay_quote_view.set_is_used(1)?;
+      Ok(())
    }
 
    /// Write header + zero-padded leg table into a full quote-buffer account.
@@ -362,10 +335,7 @@ impl MMParlayQuoteBuffer {
          odds_scaled,
          num_legs,
       };
-      let zc = header.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(&header, &mut out[..MM_PARLAY_QUOTE_BUFFER_HEADER_LEN])?;
       let legs_out = &mut out[MM_PARLAY_QUOTE_BUFFER_HEADER_LEN..];
       legs_out.fill(0);
       write_parlay_leg_quoted(&mut legs_out[..n * PARLAY_LEG_QUOTED_LEN], &legs[..n])
@@ -385,7 +355,17 @@ pub struct GetQuoteParlayIxHeader {
    pub num_legs: u8,
 }
 
-pub const GET_QUOTE_PARLAY_IX_HEADER_LEN: usize = <GetQuoteParlayIxHeader as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(GetQuoteParlayIxHeader;
+   instruction_discriminator: 1,
+   amount: 8,
+   odds_scaled: 4,
+   num_legs: 1,
+);
+
+pub const GET_QUOTE_PARLAY_IX_HEADER_LEN: usize = match GetQuoteParlayIxHeader::SIZE {
+   Some(n) => n,
+   None => panic!("GetQuoteParlayIxHeader must be fixed-size"),
+};
 
 /// Owned decode of `get_quote_parlay` ix (wire = header + live [`ParlayLegSel`] only).
 #[derive(Clone)]
@@ -416,9 +396,11 @@ impl GetQuoteParlayIxData {
       if data[0] != GET_QUOTE_PARLAY_IX_DISCRIMINATOR {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let z = <GetQuoteParlayIxHeader as ZeroPodFixed>::from_bytes(&data[..GET_QUOTE_PARLAY_IX_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let num_legs = z.num_legs as usize;
+      // SAFETY: header length and discriminator checked.
+      let get_quote_parlay_view =
+         unsafe { GetQuoteParlayIxHeader::view_unchecked(&data[..GET_QUOTE_PARLAY_IX_HEADER_LEN]) };
+      let header = GetQuoteParlayIxHeader::own(get_quote_parlay_view);
+      let num_legs = header.num_legs as usize;
       let mut legs = empty_parlay_leg_sel_buf::<MAX_PARLAY_LEGS>();
       decode_trailing_parlay_leg_sels(
          data,
@@ -429,10 +411,10 @@ impl GetQuoteParlayIxData {
          &mut legs,
       )?;
       Ok(Self {
-         instruction_discriminator: z.instruction_discriminator,
-         amount: z.amount.get(),
-         odds_scaled: z.odds_scaled.get(),
-         num_legs: z.num_legs,
+         instruction_discriminator: header.instruction_discriminator,
+         amount: header.amount,
+         odds_scaled: header.odds_scaled,
+         num_legs: header.num_legs,
          legs,
       })
    }
@@ -444,15 +426,13 @@ impl GetQuoteParlayIxData {
       if out.len() != expected || n < 2 || n > MAX_PARLAY_LEGS {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let hzc = GetQuoteParlayIxHeaderZc {
+      let header = GetQuoteParlayIxHeader {
          instruction_discriminator: self.instruction_discriminator,
-         amount: self.amount.into(),
-         odds_scaled: self.odds_scaled.into(),
+         amount: self.amount,
+         odds_scaled: self.odds_scaled,
          num_legs: self.num_legs,
       };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(&header, &mut out[..GET_QUOTE_PARLAY_IX_HEADER_LEN])?;
       write_parlay_leg_sels(&mut out[GET_QUOTE_PARLAY_IX_HEADER_LEN..], &self.legs[..n])
    }
 }
@@ -630,38 +610,25 @@ pub struct FillParlayQuoteIxData {
    pub amount_to_send: u64,
 }
 
+crate::assert_wire_fields!(FillParlayQuoteIxData;
+   instruction_discriminator: 1,
+   amount_to_fill: 8,
+   odds_scaled: 4,
+   amount_to_send: 8,
+);
+
 impl FillParlayQuoteIxData {
-   pub const WIRE_LEN: usize = <Self as ZeroPodFixed>::SIZE;
-
-   #[inline(always)]
-   pub fn to_zc(&self) -> FillParlayQuoteIxDataZc {
-      FillParlayQuoteIxDataZc {
-         instruction_discriminator: self.instruction_discriminator,
-         amount_to_fill: self.amount_to_fill.into(),
-         odds_scaled: self.odds_scaled.into(),
-         amount_to_send: self.amount_to_send.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &FillParlayQuoteIxDataZc) -> Self {
-      Self {
-         instruction_discriminator: z.instruction_discriminator,
-         amount_to_fill: z.amount_to_fill.into(),
-         odds_scaled: z.odds_scaled.into(),
-         amount_to_send: z.amount_to_send.into(),
-      }
-   }
+   pub const WIRE_LEN: usize = match Self::SIZE {
+      Some(n) => n,
+      None => panic!("FillParlayQuoteIxData must be fixed-size"),
+   };
 
    #[inline(always)]
    pub fn write_wire(&self, out: &mut [u8]) -> Result<(), ProgramError> {
       if out.len() != Self::WIRE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 
@@ -673,7 +640,8 @@ impl FillParlayQuoteIxData {
       if data[0] != FILL_QUOTE_PARLAY_IX_DISCRIMINATOR {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let z = <Self as ZeroPodFixed>::from_bytes(data).map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self::from_zc(&z))
+      // SAFETY: length and discriminator checked.
+      let fill_parlay_quote_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(fill_parlay_quote_view))
    }
 }

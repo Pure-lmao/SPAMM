@@ -2,7 +2,7 @@
 //!
 //! Accounts: **15**
 //! 0. `feepayer` (writable signer) — tx fee payer; not the rent destination
-//! 1. `rent_recipient` (writable) — must equal `escrow.feepayer`; receives escrow PDA rent / ATA close lamports
+//! 1. `rent_recipient` (writable) — `escrow.feepayer`; receives rent / ATA close lamports
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; receives orig PDA/ATA rent on full cashout
 //! 3. `user` (readonly) — escrow owner
 //! 4. `user_ata` (writable)
@@ -10,7 +10,7 @@
 //! 6. `escrow_ata` (writable)
 //! 7. `original_bet_pda` (writable) — closed if result is CashedOut
 //! 8. `original_bet_ata` (writable) — closed if result is CashedOut
-//! 9. `cashout_pda` (readonly) — used to detect RolledBack
+//! 9. `cashout_pda` (readonly) — RolledBack header or any parlay leg RolledBack blocks claim
 //! 10. `config_pda` (readonly)
 //! 11. `mint` (readonly)
 //! 12. `token_program` (readonly)
@@ -22,18 +22,20 @@ use pinocchio::{
    hint::unlikely,
 };
 use pinocchio_log::log;
+use zeropod::ZeroPod;
 
 use crate::{
    ID, constants::LIVE_CASHOUT_DELAY, errors::SpammError, helpers::{
-      cashout_helpers::verify_ticket_feepayer, clock_unix_timestamp_u32, close_pda_return_rent, derive_cashout_escrow_pda, safe_close_ata, verify_bet_pda, verify_cashout_pda, verify_cashout_parlay_pda, verify_clock_sysvar, verify_config_pda, verify_mint, verify_parlay_pda, verify_signer, verify_system_program, verify_token_account, verify_token_program,
-   }, readers::read_u8_unchecked, state::{
-      BetAccountData, CASHOUT_ESCROW_SEED, CashoutEscrow, account_bet::{BET_ACCOUNT_SEED, BetResult}, account_cashout::{
-         CASHOUT_ACCOUNT_BUMP_OFFSET, CASHOUT_ACCOUNT_DISCRIMINATOR, CASHOUT_ACCOUNT_MIN_LEN,
-         CASHOUT_RESULT_OFFSET,
-      }, account_cashout_parlay::{
-         CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR, CASHOUT_PARLAY_ACCOUNT_MIN_LEN,
-         CASHOUT_PARLAY_BUMP_OFFSET, CASHOUT_PARLAY_RESULT_OFFSET,
-      }, account_parlay_bet::{PARLAY_BET_ACCOUNT_SEED, ParlayBetAccountData},
+      any_cashout_parlay_leg_rolled_back, any_parlay_leg_rolled_back,
+      cashout_helpers::verify_ticket_feepayer, clock_unix_timestamp_u32, close_pda_return_rent,
+      derive_cashout_escrow_pda, safe_close_ata, verify_bet_pda, verify_cashout_pda,
+      verify_cashout_parlay_pda, verify_clock_sysvar, verify_config_pda, verify_mint,
+      verify_parlay_pda, verify_signer, verify_system_program, verify_token_account,
+      verify_token_program,
+   }, state::{
+      BetAccountData, CASHOUT_ESCROW_SEED, CashoutAccountData, CashoutEscrow,
+      CashoutParlayAccountData, account_bet::{BET_ACCOUNT_SEED, BetResult},
+      account_parlay_bet::{PARLAY_BET_ACCOUNT_SEED, ParlayBetAccountData},
    },
 };
 
@@ -66,17 +68,17 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    verify_token_program(token_program)?;
    verify_system_program(system_program)?;
    verify_clock_sysvar(clock_sysvar)?;
-   verify_mint(mint, mint.address())?;
    verify_config_pda(config_pda, true)?;
-   verify_token_account(true, user_ata, user, mint, token_program, false)?;
 
-   if unlikely(!address_eq(escrow_pda.owner(), &ID)) {
+   if unlikely(!escrow_pda.owned_by(&ID)) {
       return Err(ProgramError::InvalidAccountData);
    }
    let escrow = {
       let raw = escrow_pda.try_borrow()?;
       CashoutEscrow::decode(raw.as_ref())?
    };
+   verify_mint(mint, &escrow.mint)?;
+   verify_token_account(true, user_ata, user, mint, token_program, false)?;
    if unlikely(!address_eq(&escrow.owner, user.address())) {
       return Err(ProgramError::InvalidInstructionData);
    }
@@ -84,7 +86,13 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       log!("claim_cashout_escrow: rent_recipient must equal escrow.feepayer");
       return Err(ProgramError::InvalidInstructionData);
    }
-   let expected_escrow = derive_cashout_escrow_pda(user.address(), escrow.orig_bet_id, escrow.bump);
+
+   let expected_escrow = derive_cashout_escrow_pda(
+      user.address(),
+      escrow.orig_bet_id,
+      escrow.is_parlay,
+      escrow.bump,
+   );
    if unlikely(!address_eq(escrow_pda.address(), &expected_escrow)) {
       return Err(ProgramError::InvalidSeeds);
    }
@@ -97,22 +105,30 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       return Err(SpammError::CashoutDelayNotElapsed.into());
    }
 
-   let (orig_result, orig_bump, orig_feepayer) =
+   let (orig_result, orig_bump, orig_feepayer, orig_rolled_back) =
       read_original_result(original_bet_pda, user.address(), &escrow)?;
    verify_ticket_feepayer(ticket_feepayer, &orig_feepayer)?;
-   let cashout_result = read_cashout_result(cashout_pda, &escrow)?;
-   if orig_result == BetResult::RolledBack || cashout_result == BetResult::RolledBack {
+   let (cashout_result, cashout_rolled_back) = read_cashout_result(cashout_pda, &escrow)?;
+   if orig_result == BetResult::RolledBack
+      || cashout_result == BetResult::RolledBack
+      || orig_rolled_back
+      || cashout_rolled_back
+   {
       return Err(SpammError::CashoutMustRevert.into());
    }
 
-   verify_token_account(true, original_bet_ata, original_bet_pda, mint, token_program, true)?;
+   if orig_result == BetResult::CashedOut {
+      verify_token_account(true, original_bet_ata, original_bet_pda, mint, token_program, true)?;
+   }
 
    let orig_id_bytes = escrow.orig_bet_id.to_le_bytes();
+   let is_parlay_seed = [u8::from(escrow.is_parlay)];
    let bump_bytes = [escrow.bump];
    let signer_seed = [
       Seed::from(CASHOUT_ESCROW_SEED),
       Seed::from(user.address().as_ref()),
       Seed::from(&orig_id_bytes),
+      Seed::from(is_parlay_seed.as_slice()),
       Seed::from(&bump_bytes),
    ];
    let signers = [Signer::from(&signer_seed)];
@@ -147,61 +163,47 @@ fn read_original_result(
    pda: &AccountView,
    owner: &pinocchio::Address,
    escrow: &CashoutEscrow,
-) -> Result<(BetResult, u8, pinocchio::Address), ProgramError> {
-   if pda.data_len() == 0 || !address_eq(pda.owner(), &ID) {
+) -> Result<(BetResult, u8, pinocchio::Address, bool), ProgramError> {
+   if pda.data_len() == 0 || !pda.owned_by(&ID) {
       return Err(SpammError::InvalidCashout.into());
    }
    let raw = pda.try_borrow()?;
    let data = raw.as_ref();
    if escrow.is_parlay {
-      let h = ParlayBetAccountData::decode_header(data)?;
-      if unlikely(h.bet_id != escrow.orig_bet_id) {
+      let h = ParlayBetAccountData::header_view(data)?;
+      if unlikely(h.bet_id() != escrow.orig_bet_id) {
          return Err(SpammError::InvalidCashout.into());
       }
-      verify_parlay_pda(pda, owner, escrow.orig_bet_id, h.bump)?;
-      Ok((h.result, h.bump, h.feepayer))
+      verify_parlay_pda(pda, owner, escrow.orig_bet_id, h.bump())?;
+      let leg_rb = any_parlay_leg_rolled_back(data, h.num_legs() as usize)?;
+      Ok((BetResult::own(h.result()), h.bump(), *h.feepayer(), leg_rb))
    } else {
-      let h = BetAccountData::decode_header(data)?;
-      if unlikely(h.bet_id != escrow.orig_bet_id) {
+      let h = BetAccountData::header_view(data)?;
+      if unlikely(h.bet_id() != escrow.orig_bet_id) {
          return Err(SpammError::InvalidCashout.into());
       }
-      verify_bet_pda(pda, owner, escrow.orig_bet_id, h.bump)?;
-      Ok((h.result, h.bump, h.feepayer))
+      verify_bet_pda(pda, owner, escrow.orig_bet_id, h.bump())?;
+      Ok((BetResult::own(h.result()), h.bump(), *h.feepayer(), false))
    }
 }
 
-fn read_cashout_result(pda: &AccountView, escrow: &CashoutEscrow) -> Result<BetResult, ProgramError> {
-   if unlikely(!address_eq(pda.owner(), &ID)) {
+fn read_cashout_result(
+   pda: &AccountView,
+   escrow: &CashoutEscrow,
+) -> Result<(BetResult, bool), ProgramError> {
+   if unlikely(!pda.owned_by(&ID)) {
       return Err(SpammError::InvalidCashout.into());
    }
-   let (min_len, disc_expected, bump_off, result_off) = if escrow.is_parlay {
-      (
-         CASHOUT_PARLAY_ACCOUNT_MIN_LEN,
-         CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR,
-         CASHOUT_PARLAY_BUMP_OFFSET,
-         CASHOUT_PARLAY_RESULT_OFFSET,
-      )
-   } else {
-      (
-         CASHOUT_ACCOUNT_MIN_LEN,
-         CASHOUT_ACCOUNT_DISCRIMINATOR,
-         CASHOUT_ACCOUNT_BUMP_OFFSET,
-         CASHOUT_RESULT_OFFSET,
-      )
-   };
-   if unlikely(pda.data_len() < min_len) {
-      return Err(SpammError::InvalidCashout.into());
-   }
-   let ptr = pda.data_ptr();
-   let disc = unsafe { read_u8_unchecked(ptr, 0) };
-   if unlikely(disc != disc_expected) {
-      return Err(ProgramError::InvalidAccountData);
-   }
-   let bump = unsafe { read_u8_unchecked(ptr, bump_off) };
+   let raw = pda.try_borrow()?;
+   let data = raw.as_ref();
    if escrow.is_parlay {
-      verify_cashout_parlay_pda(pda, &escrow.market_maker, escrow.cashout_id, bump)?;
+      let header = CashoutParlayAccountData::header_view(data)?;
+      verify_cashout_parlay_pda(pda, &escrow.market_maker, escrow.cashout_id, header.bump())?;
+      let leg_rb = any_cashout_parlay_leg_rolled_back(data, header.num_legs() as usize)?;
+      Ok((BetResult::own(header.result()), leg_rb))
    } else {
-      verify_cashout_pda(pda, &escrow.market_maker, escrow.cashout_id, bump)?;
+      let header = CashoutAccountData::header_view(data)?;
+      verify_cashout_pda(pda, &escrow.market_maker, escrow.cashout_id, header.bump())?;
+      Ok((BetResult::own(header.result()), false))
    }
-   BetResult::from_u8(unsafe { read_u8_unchecked(ptr, result_off) })
 }

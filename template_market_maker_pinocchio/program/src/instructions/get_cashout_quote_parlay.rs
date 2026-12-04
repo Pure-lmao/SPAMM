@@ -1,6 +1,6 @@
 use pinocchio::{account::AccountView, hint::unlikely, Address};
 use pinocchio_log::log;
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
    checks::{config_ok, event_ok, market_ok, parlay_buffer_ok},
@@ -25,7 +25,7 @@ pub fn process(
 ) -> QuoteResult {
    let [
       user,              // copied into the parlay quote buffer
-      _signal_signer, // frontend signal signer, or the system program
+      _signal_signer, // system program = no signal; else identity (CPI: never is_signer)
       clock,             // `verify_clock_sysvar`
       config,            // `config_ok`
       parlay_buffer,     // `parlay_buffer_ok`
@@ -37,11 +37,11 @@ pub fn process(
    if unlikely(full_data.len() < GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN) {
       return set_cashout(0);
    }
-   let Ok(header) = <GetCashoutQuoteParlayIxHeader as ZeroPodFixed>::from_bytes(
-      &full_data[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN],
-   ) else {
-      return set_cashout(0);
+   // SAFETY: header length checked above.
+   let get_cashout_quote_parlay_view = unsafe {
+      GetCashoutQuoteParlayIxHeader::view_unchecked(&full_data[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN])
    };
+   let header = GetCashoutQuoteParlayIxHeader::own(get_cashout_quote_parlay_view);
    if unlikely(header.instruction_discriminator != GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR) {
       return set_cashout(0);
    }
@@ -66,12 +66,10 @@ pub fn process(
    let mut legs = [ParlayLegQuoted::placeholder(); MAX_PARLAY_LEGS];
    for i in 0..n {
       let off = GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN + i * PARLAY_LEG_SEL_LEN;
-      let Ok(zc) = <ParlayLegSel as ZeroPodFixed>::from_bytes(&full_data[off..off + PARLAY_LEG_SEL_LEN]) else {
-         return set_cashout(0);
-      };
-      let Some(leg) = ParlayLegSel::from_zc(zc) else {
-         return set_cashout(0);
-      };
+      let slot = &full_data[off..off + PARLAY_LEG_SEL_LEN];
+      // SAFETY: slot length matches fixed wire size.
+      let parlay_leg_view = unsafe { ParlayLegSel::view_unchecked(slot) };
+      let leg = ParlayLegSel::own(parlay_leg_view);
       if unlikely(
          !market_ok(&leg_accounts[i * 2], program_id, &leg.market_id)
             || !event_ok(

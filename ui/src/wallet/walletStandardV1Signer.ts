@@ -1,4 +1,5 @@
 import type { Wallet, WalletAccount } from "@wallet-standard/base";
+import { isPhantomWallet, logPhantomRequestId, simulateUnsignedWireForPhantom } from "./transactionPreflight";
 import {
    address,
    getTransactionDecoder,
@@ -83,6 +84,9 @@ async function walletSignTransactionBytes(
    // Privy's wallet-standard signTransaction resolves only after the success
    // screen is closed. Headless signing returns the signed transaction immediately
    // so the caller can broadcast it.
+   if (isPhantomWallet(walletName)) {
+      await simulateUnsignedWireForPhantom(wire, walletName);
+   }
    if (walletName.toLowerCase() === "privy") {
       return extractSignedBytes(
          await feature.signTransaction({
@@ -93,21 +97,23 @@ async function walletSignTransactionBytes(
       );
    }
    try {
-      return extractSignedBytes(
-         await feature.signTransaction({
-            ...base,
-            transactions: [wire],
-         }),
-      );
+      const raw = await feature.signTransaction({
+         ...base,
+         transactions: [wire],
+      });
+      logPhantomRequestId(raw);
+      return extractSignedBytes(raw);
    } catch (first) {
+      logPhantomRequestId(first);
       try {
-         return extractSignedBytes(
-            await feature.signTransaction({
-               ...base,
-               transaction: wire,
-            }),
-         );
+         const raw = await feature.signTransaction({
+            ...base,
+            transaction: wire,
+         });
+         logPhantomRequestId(raw);
+         return extractSignedBytes(raw);
       } catch (second) {
+         logPhantomRequestId(second);
          if (isWalletV1DeserializeFailure(first) || isWalletV1DeserializeFailure(second)) {
             throw new Error(formatV1UnsupportedWalletError(walletName));
          }

@@ -1,4 +1,4 @@
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::ZeroPod;
 
 /// Return payload for `sol_set_return_data` (aggregator `parse_quote_data` expects 12 bytes LE).
 #[derive(Copy, Clone, ZeroPod)]
@@ -8,14 +8,7 @@ pub struct GetQuoteReturnWire {
    pub odds_scaled: u32,
 }
 
-const _: () = assert!(<GetQuoteReturnWire as ZeroPodFixed>::SIZE == 12);
-
-impl GetQuoteReturnWire {
-   #[inline(always)]
-   pub fn to_zc(self) -> GetQuoteReturnWireZc {
-      GetQuoteReturnWireZc {
-         max_amount: self.max_amount.into(),
-         odds_scaled: self.odds_scaled.into(),
-      }
-   }
-}
+const _: () = assert!(match GetQuoteReturnWire::SIZE {
+   Some(n) => n,
+   None => panic!("GetQuoteReturnWire must be fixed-size"),
+} == 12);

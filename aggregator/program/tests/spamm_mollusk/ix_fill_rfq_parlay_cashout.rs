@@ -10,8 +10,9 @@ use crate::common::{
    expected_cashout_payment, fill_parlay_instruction, fill_rfq_parlay_cashout_instruction, liability_token_ata,
    market_soccer_ft_pregame, market_spread_pregame, mm_collateral_ata, mm_program_id, oracle_body_three_outcome,
    oracle_body_two_outcome, parlay_bet_pda_for, parlay_leg,
-   parlay_legs_fill, read_encumbrance, read_token_balance, rfq_parlay_cashout_snapshots, sign_rfq_cashout_parlay_quote,
-   system_owned_empty, upsert_cashout_accounts, user, user_collateral_ata, Env, RFQ_OFFER_EXPIRY,
+   cashout_parlay_quote_legs, parlay_legs_fill, read_encumbrance, read_token_balance,
+   rfq_parlay_cashout_snapshots, sign_rfq_cashout_parlay_quote, system_owned_empty,
+   upsert_cashout_accounts, user, user_collateral_ata, Env, RFQ_OFFER_EXPIRY,
 };
 
 fn two_leg_setup() -> (Env, MarketId, MarketId) {
@@ -67,6 +68,7 @@ fn fill_rfq_parlay_cashout_pregame_full_success() {
          event_game_state: EventGameState::zeroed(),
       },
    ];
+   let quote_legs = cashout_parlay_quote_legs(&bd.legs, &snaps);
    let sig = sign_rfq_cashout_parlay_quote(
       &user(),
       bet_id,
@@ -74,8 +76,12 @@ fn fill_rfq_parlay_cashout_pregame_full_success() {
       stake,
       max_payment,
       RFQ_OFFER_EXPIRY,
+      &mm_program_id(),
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
       2,
-      &snaps,
+      &quote_legs,
    );
    let co = cashout_parlay_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -86,6 +92,7 @@ fn fill_rfq_parlay_cashout_pregame_full_success() {
       min_payout: 1,
       max_payment,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       snapshots: rfq_parlay_cashout_snapshots(2, 1),
    };
@@ -127,6 +134,7 @@ fn fill_rfq_parlay_cashout_full_free_liability() {
          event_game_state: EventGameState::zeroed(),
       },
    ];
+   let quote_legs = cashout_parlay_quote_legs(&bd.legs, &snaps);
    let sig = sign_rfq_cashout_parlay_quote(
       &user(),
       bet_id,
@@ -134,8 +142,12 @@ fn fill_rfq_parlay_cashout_full_free_liability() {
       stake,
       max_payment,
       RFQ_OFFER_EXPIRY,
+      &mm_program_id(),
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
       2,
-      &snaps,
+      &quote_legs,
    );
    let co = cashout_parlay_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -150,6 +162,7 @@ fn fill_rfq_parlay_cashout_full_free_liability() {
       min_payout: 1,
       max_payment,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       snapshots: rfq_parlay_cashout_snapshots(2, 1),
    };
@@ -202,6 +215,7 @@ fn fill_rfq_parlay_cashout_partial_free_liability() {
          event_game_state: EventGameState::zeroed(),
       },
    ];
+   let quote_legs = cashout_parlay_quote_legs(&bd.legs, &snaps);
    let sig = sign_rfq_cashout_parlay_quote(
       &user(),
       bet_id,
@@ -209,8 +223,12 @@ fn fill_rfq_parlay_cashout_partial_free_liability() {
       stake,
       max_payment,
       RFQ_OFFER_EXPIRY,
+      &mm_program_id(),
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
       2,
-      &snaps,
+      &quote_legs,
    );
    let co = cashout_parlay_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -225,6 +243,7 @@ fn fill_rfq_parlay_cashout_partial_free_liability() {
       min_payout: 1,
       max_payment,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       snapshots: rfq_parlay_cashout_snapshots(2, 1),
    };
@@ -262,6 +281,7 @@ fn fill_rfq_parlay_cashout_slippage() {
    fill_two_leg(&mut env, m1, m2, bet_id, 5_000_000);
    let bet = parlay_bet_pda_for(&user(), bet_id);
    let bat = bet_token_ata(&bet);
+   let bd = decode_parlay_bet(&env, &bet);
    let cashout_id = 9302u64;
    let snaps = [
       CashoutSnapshot {
@@ -273,6 +293,7 @@ fn fill_rfq_parlay_cashout_slippage() {
          event_game_state: EventGameState::zeroed(),
       },
    ];
+   let quote_legs = cashout_parlay_quote_legs(&bd.legs, &snaps);
    let sig = sign_rfq_cashout_parlay_quote(
       &user(),
       bet_id,
@@ -280,8 +301,12 @@ fn fill_rfq_parlay_cashout_slippage() {
       5_000_000,
       100,
       RFQ_OFFER_EXPIRY,
+      &mm_program_id(),
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
       2,
-      &snaps,
+      &quote_legs,
    );
    let co = cashout_parlay_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -292,6 +317,7 @@ fn fill_rfq_parlay_cashout_slippage() {
       min_payout: 1_000_000,
       max_payment: 100,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       snapshots: rfq_parlay_cashout_snapshots(2, 1),
    };

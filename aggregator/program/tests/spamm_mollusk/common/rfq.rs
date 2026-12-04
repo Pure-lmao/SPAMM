@@ -7,14 +7,16 @@ use solana_pubkey::Pubkey;
 use spamm_aggregator::constants::RFQ_NETWORK_MAINNET;
 use spamm_aggregator::state::{
    build_rfq_bet_message, build_rfq_cashout_message, build_rfq_cashout_parlay_message,
-   build_rfq_parlay_message, rfq_cashout_parlay_message_len, rfq_parlay_message_len, EventGameState,
-   CashoutSnapshot, MarketId, ParlayLegQuoted, RFQ_BET_MESSAGE_LEN, RFQ_CASHOUT_MESSAGE_LEN,
+   build_rfq_parlay_message, rfq_cashout_parlay_message_len, rfq_parlay_message_len, CashoutSnapshot,
+   EventGameState, MarketId, ParlayLegQuoted, ParlayLegWire, RFQ_BET_MESSAGE_LEN,
+   RFQ_CASHOUT_MESSAGE_LEN,
 };
 
 use super::fixtures::mm_program_id;
 
 /// Far-future expiry so `Clock::unix_timestamp > offer_expiry` does not trigger in Mollusk.
 pub const RFQ_OFFER_EXPIRY: u32 = u32::MAX;
+pub const RFQ_MAKER_SALT: u64 = 1;
 
 fn rfq_signing_key() -> SigningKey {
    SigningKey::from_bytes(&[0x52u8; 32])
@@ -79,6 +81,7 @@ pub fn sign_rfq_bet_quote_for_mm(
       max_stake,
       odds_scaled,
       offer_expiry,
+      RFQ_MAKER_SALT,
       &mm_program,
    )
    .expect("build rfq bet message");
@@ -111,6 +114,7 @@ pub fn sign_rfq_bet_quote_wrong_domain(
       max_stake,
       odds_scaled,
       offer_expiry,
+      RFQ_MAKER_SALT,
       &mm_program,
    )
    .expect("build rfq bet message");
@@ -144,6 +148,7 @@ pub fn sign_rfq_bet_quote_other_mm(
       max_stake,
       odds_scaled,
       offer_expiry,
+      RFQ_MAKER_SALT,
       &other_mm,
    )
    .expect("build rfq bet message");
@@ -173,6 +178,7 @@ pub fn sign_rfq_parlay_quote(
       max_stake,
       odds_scaled,
       offer_expiry,
+      RFQ_MAKER_SALT,
       &mm_program,
    )
    .expect("build rfq parlay message");
@@ -188,6 +194,11 @@ pub fn sign_rfq_cashout_quote(
    offer_expiry: u32,
    event_state_sequence: u16,
    event_game_state: &EventGameState,
+   market_id: &MarketId,
+   side: u8,
+   orig_amount: u64,
+   orig_payout: u64,
+   orig_timestamp: u32,
 ) -> [u8; 64] {
    let mut message = [0u8; RFQ_CASHOUT_MESSAGE_LEN];
    let user_addr = Address::new_from_array(user.to_bytes());
@@ -200,8 +211,14 @@ pub fn sign_rfq_cashout_quote(
       amount,
       max_payment,
       offer_expiry,
+      RFQ_MAKER_SALT,
       event_state_sequence,
       event_game_state,
+      market_id,
+      side,
+      orig_amount,
+      orig_payout,
+      orig_timestamp,
       &mm_program,
    )
    .expect("build rfq cashout message");
@@ -215,14 +232,19 @@ pub fn sign_rfq_cashout_parlay_quote(
    amount: u64,
    max_payment: u64,
    offer_expiry: u32,
+   filler_address: &Pubkey,
+   orig_amount: u64,
+   orig_payout: u64,
+   orig_timestamp: u32,
    num_legs: u8,
-   snapshots: &[CashoutSnapshot],
+   legs: &[ParlayLegQuoted],
 ) -> [u8; 64] {
    let n = num_legs as usize;
    let msg_len = rfq_cashout_parlay_message_len(n);
    let mut message = vec![0u8; msg_len];
    let user_addr = Address::new_from_array(user.to_bytes());
    let mm_program = Address::new_from_array(mm_program_id().to_bytes());
+   let filler = Address::new_from_array(filler_address.to_bytes());
    build_rfq_cashout_parlay_message(
       &mut message,
       &user_addr,
@@ -231,10 +253,34 @@ pub fn sign_rfq_cashout_parlay_quote(
       amount,
       max_payment,
       offer_expiry,
+      RFQ_MAKER_SALT,
+      &filler,
+      orig_amount,
+      orig_payout,
+      orig_timestamp,
       &mm_program,
       num_legs,
-      snapshots,
+      legs,
    )
    .expect("build rfq cashout parlay message");
    sign_rfq_message(&message)
+}
+
+/// Merge ticket leg identity with cashout snapshot event state for RFQ parlay cashout signing.
+pub fn cashout_parlay_quote_legs(
+   ticket_legs: &[ParlayLegWire],
+   snaps: &[CashoutSnapshot],
+) -> Vec<ParlayLegQuoted> {
+   assert_eq!(ticket_legs.len(), snaps.len(), "leg/snap count mismatch");
+   ticket_legs
+      .iter()
+      .zip(snaps.iter())
+      .map(|(leg, snap)| ParlayLegQuoted {
+         market_id: leg.market_id,
+         side: leg.side,
+         event_state_sequence: snap.event_state_sequence,
+         event_game_state: snap.event_game_state,
+         odds_scaled: leg.odds_scaled,
+      })
+      .collect()
 }

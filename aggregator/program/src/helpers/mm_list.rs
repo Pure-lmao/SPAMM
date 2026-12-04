@@ -4,10 +4,10 @@ use pinocchio::{AccountView, Address, address::address_eq, error::ProgramError, 
 use pinocchio_log::log;
 
 use crate::{
-   readers::{read_address_ref_unchecked, read_u16_le_unchecked},
+   readers::read_address_ref_unchecked,
    state::{
       MM_LIST_HEADER_LEN,
-      other::{MM_LIST_ENTRY_LEN, MM_LIST_PDA_NUMBER_OF_MMS_OFFSET},
+      other::{MM_LIST_ENTRY_LEN, MmListPdaData},
    },
 };
 
@@ -20,9 +20,8 @@ pub fn read_mm_list_count(mm_list: &AccountView) -> Result<usize, ProgramError> 
       return Err(ProgramError::InvalidAccountData);
    }
 
-   let number_of_mms =
-      unsafe { read_u16_le_unchecked(mm_list.data_ptr(), MM_LIST_PDA_NUMBER_OF_MMS_OFFSET) }
-         as usize;
+   let data = unsafe { core::slice::from_raw_parts(mm_list.data_ptr(), data_len) };
+   let number_of_mms = MmListPdaData::read_number_of_mms(data)? as usize;
    let expected_len = MM_LIST_HEADER_LEN
       .checked_add(
          number_of_mms

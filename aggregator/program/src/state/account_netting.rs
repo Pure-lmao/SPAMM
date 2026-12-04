@@ -1,14 +1,14 @@
 //! Per-MM per-event open-profit book. Peak on a line is `max(0, max open P)`. Fill adds `P`
 //! to one outcome; settle subtracts it. Reserved encumbrance moves by `new_peak - old_peak`.
 
-use core::mem::offset_of;
-
 use pinocchio::{AccountView, error::ProgramError, hint::unlikely, Resize};
-use pinocchio_system::{instructions::Transfer};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use pinocchio_system::instructions::Transfer;
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
-   helpers::{calc_potential_profit, get_rent, verify_system_program}, readers::{read_i64_le_unchecked, read_u8_unchecked, read_u16_le_unchecked, read_u64_pair_unchecked}, state::{EventId, MarketId, ids::SOCCER}, writers::{write_netting_line_unchecked, write_u8_unchecked, write_u64_le_unchecked, write_u64_pair_unchecked},
+   helpers::{get_rent, verify_system_program},
+   state::{EventId, MarketId, ids::SOCCER},
+   writers::write_netting_line_unchecked,
 };
 
 pub const NETTING_PDA_SEED: &[u8] = b"netting";
@@ -26,6 +26,16 @@ pub struct NettingPdaDataHeader {
    pub number_of_lines: u8,
 }
 
+crate::assert_wire_fields!(NettingPdaDataHeader;
+   discriminator: 1,
+   bump: 1,
+   event_id: EventId::WIRE_SIZE,
+   open_home: 8,
+   open_away: 8,
+   open_draw: 8,
+   number_of_lines: 1,
+);
+
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
 pub struct NettingLine {
@@ -35,8 +45,21 @@ pub struct NettingLine {
    pub open_1: u64,
 }
 
-pub const NETTING_HEADER_LEN: usize = <NettingPdaDataHeader as ZeroPodFixed>::SIZE;
-pub const NETTING_LINE_LEN: usize = <NettingLine as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(NettingLine;
+   period: 1,
+   mkt: 2,
+   open_0: 8,
+   open_1: 8,
+);
+
+pub const NETTING_HEADER_LEN: usize = match NettingPdaDataHeader::SIZE {
+   Some(n) => n,
+   None => panic!("NettingPdaDataHeader must be fixed-size"),
+};
+pub const NETTING_LINE_LEN: usize = match NettingLine::SIZE {
+   Some(n) => n,
+   None => panic!("NettingLine must be fixed-size"),
+};
 pub const NETTING_PDA_MIN_LEN: usize = NETTING_HEADER_LEN;
 
 /// Initial spare line slots allocated by `create_netting_account` (`header + 10`).
@@ -48,13 +71,53 @@ pub const NETTING_DEFAULT_LINE_CAPACITY: usize = NETTING_CREATE_LINE_CAPACITY;
 pub const NETTING_ACCOUNT_ALLOC_LEN: usize =
    NETTING_HEADER_LEN + NETTING_CREATE_LINE_CAPACITY * NETTING_LINE_LEN;
 
-const NETTING_DISC_OFFSET: usize = offset_of!(NettingPdaDataHeaderZc, discriminator);
-const NETTING_FT_OFFSET: usize = offset_of!(NettingPdaDataHeaderZc, open_home);
-const NETTING_NUMBER_OF_LINES_OFFSET: usize = offset_of!(NettingPdaDataHeaderZc, number_of_lines);
+#[inline(always)]
+fn read_number_of_lines(data: &[u8]) -> Result<usize, ProgramError> {
+   let header_view = netting_header_view(data)?;
+   Ok(header_view.number_of_lines() as usize)
+}
 
-const NETTING_LINE_PERIOD_OFFSET: usize = offset_of!(NettingLineZc, period);
-const NETTING_LINE_MKT_OFFSET: usize = offset_of!(NettingLineZc, mkt);
-const NETTING_LINE_OPEN_0_OFFSET: usize = offset_of!(NettingLineZc, open_0);
+#[inline(always)]
+fn netting_header_view(data: &[u8]) -> Result<&NettingPdaDataHeaderView, ProgramError> {
+   if unlikely(data.len() < NETTING_HEADER_LEN || data[0] != NETTING_PDA_DISCRIMINATOR) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   // SAFETY: length and discriminator checked.
+   Ok(unsafe { NettingPdaDataHeader::view_unchecked(&data[..NETTING_HEADER_LEN]) })
+}
+
+#[inline(always)]
+fn netting_header_view_mut(data: &mut [u8]) -> Result<&mut NettingPdaDataHeaderView, ProgramError> {
+   if unlikely(data.len() < NETTING_HEADER_LEN || data[0] != NETTING_PDA_DISCRIMINATOR) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   // SAFETY: length and discriminator checked.
+   Ok(unsafe { NettingPdaDataHeader::view_unchecked_mut(&mut data[..NETTING_HEADER_LEN]) })
+}
+
+#[inline(always)]
+fn netting_line_view(data: &[u8], line_offset: usize) -> Result<&NettingLineView, ProgramError> {
+   let end = line_offset
+      .checked_add(NETTING_LINE_LEN)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   if unlikely(end > data.len()) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   // SAFETY: line bounds checked.
+   Ok(unsafe { NettingLine::view_unchecked(&data[line_offset..end]) })
+}
+
+#[inline(always)]
+fn netting_line_view_mut(data: &mut [u8], line_offset: usize) -> Result<&mut NettingLineView, ProgramError> {
+   let end = line_offset
+      .checked_add(NETTING_LINE_LEN)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   if unlikely(end > data.len()) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   // SAFETY: line bounds checked.
+   Ok(unsafe { NettingLine::view_unchecked_mut(&mut data[line_offset..end]) })
+}
 
 #[inline(always)]
 pub fn market_is_netting_eligible(market_id: &MarketId) -> bool {
@@ -87,7 +150,8 @@ pub(crate) fn ensure_netting_lines_view(
       return Err(ProgramError::InvalidAccountData);
    }
    let min_len = NETTING_HEADER_LEN
-      .checked_add(number_of_lines.checked_mul(NETTING_LINE_LEN).ok_or(ProgramError::ArithmeticOverflow)?).ok_or(ProgramError::ArithmeticOverflow)?;
+      .checked_add(number_of_lines.checked_mul(NETTING_LINE_LEN).ok_or(ProgramError::ArithmeticOverflow)?)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
    if unlikely(data.len() < min_len) {
       return Err(ProgramError::InvalidAccountData);
    }
@@ -132,56 +196,6 @@ fn top_up_and_resize_netting(
    Ok(())
 }
 
-/// Grow by one line slot when a fill would insert a new `(period, mkt)` past current `data_len`.
-/// No-op for header markets, existing lines, placeholders, or when already at the `u8` cap.
-pub fn ensure_netting_space_for_market(
-   netting_pda: &mut AccountView,
-   market_id: &MarketId,
-   payer: &AccountView,
-   rent_sysvar: &AccountView,
-) -> Result<(), ProgramError> {
-   if !market_is_netting_eligible(market_id) {
-      return Ok(());
-   }
-   let sport = market_id.event_id.sport;
-   if is_header_market(sport, market_id.period, market_id.mkt) {
-      return Ok(());
-   }
-   if unlikely(!MarketId::allow_add_netting_line(sport, market_id.period, market_id.mkt)) {
-      return Ok(());
-   }
-   let data_len = netting_pda.data_len();
-   if data_len < NETTING_HEADER_LEN {
-      return Ok(());
-   }
-   let (number_of_lines, line_exists) = {
-      let data = unsafe { core::slice::from_raw_parts(netting_pda.data_ptr(), data_len) };
-      if data[NETTING_DISC_OFFSET] != NETTING_PDA_DISCRIMINATOR {
-         return Ok(());
-      }
-      let number_of_lines =
-         unsafe { read_u8_unchecked(data.as_ptr(), NETTING_NUMBER_OF_LINES_OFFSET) } as usize;
-      ensure_netting_lines_view(data, number_of_lines)?;
-      let line_exists = find_netting_line_or_insertion(
-         data,
-         NETTING_HEADER_LEN,
-         number_of_lines,
-         market_id.period,
-         market_id.mkt,
-      )
-      .is_ok();
-      (number_of_lines, line_exists)
-   };
-   if line_exists {
-      return Ok(());
-   }
-   if unlikely(number_of_lines >= NETTING_MAX_LINE_CAPACITY) {
-      return Ok(());
-   }
-   let needed = occupied_plus_one_len(number_of_lines)?;
-   top_up_and_resize_netting(netting_pda, payer, rent_sysvar, needed)
-}
-
 /// Grow by one line slot for MM `add_line` when spare bytes are exhausted.
 pub fn ensure_netting_space_for_extra_line(
    netting_pda: &mut AccountView,
@@ -193,8 +207,8 @@ pub fn ensure_netting_space_for_extra_line(
    if data_len < NETTING_HEADER_LEN {
       return Err(ProgramError::InvalidAccountData);
    }
-   let number_of_lines =
-      unsafe { read_u8_unchecked(netting_pda.data_ptr(), NETTING_NUMBER_OF_LINES_OFFSET) } as usize;
+   let data = unsafe { core::slice::from_raw_parts(netting_pda.data_ptr(), data_len) };
+   let number_of_lines = read_number_of_lines(data)?;
    if unlikely(number_of_lines >= NETTING_MAX_LINE_CAPACITY) {
       return Ok(());
    }
@@ -221,15 +235,10 @@ pub(crate) fn find_netting_line_or_insertion(
    while lo < hi {
       let mid = lo + ((hi - lo) / 2);
       let line_offset = lines_start + (mid * NETTING_LINE_LEN);
-      if unlikely(line_offset + NETTING_LINE_LEN > data.len()) {
+      let Ok(line_view) = netting_line_view(data, line_offset) else {
          return Err(lo);
-      }
-      let this_period = unsafe {
-         read_u8_unchecked(data.as_ptr(), line_offset + NETTING_LINE_PERIOD_OFFSET)
       };
-      let this_mkt =
-         unsafe { read_u16_le_unchecked(data.as_ptr(), line_offset + NETTING_LINE_MKT_OFFSET) };
-      let this_key = (this_period, this_mkt);
+      let this_key = (line_view.period(), line_view.mkt());
       if this_key < key {
          lo = mid + 1;
       } else if this_key > key {
@@ -282,12 +291,9 @@ pub(crate) fn insert_blank_netting_line_at(
             open_0: 0,
             open_1: 0,
          });
-      write_u8_unchecked(
-         data.as_mut_ptr(),
-         NETTING_NUMBER_OF_LINES_OFFSET,
-         new_number_of_lines as u8,
-      );
    }
+   let header_view = netting_header_view_mut(data)?;
+   header_view.set_number_of_lines(new_number_of_lines as u8)?;
    Ok(())
 }
 
@@ -301,11 +307,7 @@ pub fn add_netting_line(
    if unlikely(!MarketId::allow_add_netting_line(sport, period, mkt)) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(data.len() < NETTING_HEADER_LEN || data[NETTING_DISC_OFFSET] != NETTING_PDA_DISCRIMINATOR) {
-      return Err(ProgramError::InvalidAccountData);
-   }
-   let number_of_lines =
-      unsafe { read_u8_unchecked(data.as_ptr(), NETTING_NUMBER_OF_LINES_OFFSET) } as usize;
+   let number_of_lines = read_number_of_lines(data)?;
    ensure_netting_lines_view(data, number_of_lines)?;
    let lines_start = NETTING_HEADER_LEN;
    let insertion_idx = match find_netting_line_or_insertion(
@@ -320,17 +322,13 @@ pub fn add_netting_line(
 }
 
 #[inline(always)]
-fn line_open_pair(data: &[u8], line_offset: usize) -> (u64, u64) {
-   let off = line_offset + NETTING_LINE_OPEN_0_OFFSET;
-   unsafe { read_u64_pair_unchecked(data.as_ptr(), off) }
+fn line_open_pair(data: &[u8], line_offset: usize) -> Result<(u64, u64), ProgramError> {
+   let line_view = netting_line_view(data, line_offset)?;
+   Ok((line_view.open_0(), line_view.open_1()))
 }
 
 pub fn remove_netting_line(data: &mut [u8], period: u8, mkt: u16) -> Result<(), ProgramError> {
-   if unlikely(data.len() < NETTING_HEADER_LEN || data[NETTING_DISC_OFFSET] != NETTING_PDA_DISCRIMINATOR) {
-      return Err(ProgramError::InvalidAccountData);
-   }
-   let number_of_lines =
-      unsafe { read_u8_unchecked(data.as_ptr(), NETTING_NUMBER_OF_LINES_OFFSET) } as usize;
+   let number_of_lines = read_number_of_lines(data)?;
    if unlikely(number_of_lines == 0) {
       return Err(ProgramError::InvalidAccountData);
    }
@@ -347,7 +345,7 @@ pub fn remove_netting_line(data: &mut [u8], period: u8, mkt: u16) -> Result<(), 
       Err(_) => return Err(ProgramError::InvalidInstructionData),
    };
    let line_offset = lines_start + (idx * NETTING_LINE_LEN);
-   let (open_0, open_1) = line_open_pair(data, line_offset);
+   let (open_0, open_1) = line_open_pair(data, line_offset)?;
    if unlikely(open_0 != 0 || open_1 != 0) {
       return Err(ProgramError::InvalidAccountData);
    }
@@ -364,30 +362,22 @@ pub fn remove_netting_line(data: &mut [u8], period: u8, mkt: u16) -> Result<(), 
    if clear_start < clear_end {
       data[clear_start..clear_end].fill(0);
    }
-   unsafe {
-      write_u8_unchecked(data.as_mut_ptr(), NETTING_NUMBER_OF_LINES_OFFSET, new_n as u8);
-   }
+   let header_view = netting_header_view_mut(data)?;
+   header_view.set_number_of_lines(new_n as u8)?;
    Ok(())
 }
 
 /// True if header or any line still has open profit.
 pub fn netting_has_open_profit(data: &[u8]) -> Result<bool, ProgramError> {
-   if unlikely(data.len() < NETTING_HEADER_LEN || data[NETTING_DISC_OFFSET] != NETTING_PDA_DISCRIMINATOR) {
-      return Err(ProgramError::InvalidAccountData);
+   let header_view = netting_header_view(data)?;
+   if header_view.open_home() != 0 || header_view.open_away() != 0 || header_view.open_draw() != 0 {
+      return Ok(true);
    }
-   for i in 0..3 {
-      let off = NETTING_FT_OFFSET + (i * 8);
-      let v = unsafe { read_i64_le_unchecked(data.as_ptr(), off) };
-      if v != 0 {
-         return Ok(true);
-      }
-   }
-   let number_of_lines =
-      unsafe { read_u8_unchecked(data.as_ptr(), NETTING_NUMBER_OF_LINES_OFFSET) } as usize;
+   let number_of_lines = header_view.number_of_lines() as usize;
    ensure_netting_lines_view(data, number_of_lines)?;
    let lines_start = NETTING_HEADER_LEN;
    for i in 0..number_of_lines {
-      let (o0, o1) = line_open_pair(data, lines_start + i * NETTING_LINE_LEN);
+      let (o0, o1) = line_open_pair(data, lines_start + i * NETTING_LINE_LEN)?;
       if o0 != 0 || o1 != 0 {
          return Ok(true);
       }
@@ -414,22 +404,11 @@ pub struct NettingCalc {
    pub write: NettingWrite,
 }
 
-#[inline(always)]
-fn read_header_open(data: &[u8]) -> [u64; 3] {
-   // SAFETY: caller guarantees `NETTING_FT_OFFSET..+24` is in-bounds.
-   unsafe {
-      core::ptr::read_unaligned(
-         data.as_ptr().add(NETTING_FT_OFFSET) as *const [u64; 3],
-      )
-   }
-}
-
 pub fn calculate_netting(
    netting_pda: &AccountView,
    market_id: &MarketId,
    side: u8,
-   amount_filled: u64,
-   odds_scaled: u32,
+   profit_on_win: u64,
 ) -> Option<NettingCalc> {
    if !market_is_netting_eligible(market_id) {
       return None;
@@ -441,11 +420,7 @@ pub fn calculate_netting(
    let data = unsafe {
       core::slice::from_raw_parts(netting_pda.data_ptr(), netting_pda.data_len())
    };
-   if data.len() < NETTING_HEADER_LEN || data[NETTING_DISC_OFFSET] != NETTING_PDA_DISCRIMINATOR {
-      return None;
-   }
-
-   let profit_on_win = calc_potential_profit(amount_filled, odds_scaled).ok()?;
+   let header_view = netting_header_view(data).ok()?;
 
    if is_header_market(sport, period, mkt) {
       let outcome_index = side as usize;
@@ -456,7 +431,11 @@ pub fn calculate_netting(
       } else if outcome_index > 1 {
          return None;
       }
-      let mut open = read_header_open(data);
+      let mut open = [
+         header_view.open_home(),
+         header_view.open_away(),
+         header_view.open_draw(),
+      ];
       let old_peak = max3(open[0], open[1], open[2]);
       open[outcome_index] = open[outcome_index].checked_add(profit_on_win)?;
       let new_peak = max3(open[0], open[1], open[2]);
@@ -472,15 +451,14 @@ pub fn calculate_netting(
       return Some(NettingCalc { delta, write: NettingWrite::Header { open } });
    }
 
-   let number_of_lines =
-      unsafe { read_u8_unchecked(data.as_ptr(), NETTING_NUMBER_OF_LINES_OFFSET) } as usize;
+   let number_of_lines = header_view.number_of_lines() as usize;
    ensure_netting_lines_view(data, number_of_lines).ok()?;
    let lines_start = NETTING_HEADER_LEN;
 
    match find_netting_line_or_insertion(data, lines_start, number_of_lines, period, mkt) {
       Ok(line_idx) => {
          let line_offset = lines_start + (line_idx * NETTING_LINE_LEN);
-         let (mut open_0, mut open_1) = line_open_pair(data, line_offset);
+         let (mut open_0, mut open_1) = line_open_pair(data, line_offset).ok()?;
          let old_peak = max2(open_0, open_1);
          if side == 0 {
             open_0 = open_0.checked_add(profit_on_win)?;
@@ -539,54 +517,60 @@ pub fn calculate_netting(
 }
 
 pub fn apply_netting(
-   netting_pda: &AccountView,
+   netting_pda: &mut AccountView,
    write: &NettingWrite,
+   payer: &AccountView,
+   rent_sysvar: &AccountView,
 ) -> Result<(), ProgramError> {
+   if let NettingWrite::NewLine { .. } = *write {
+      let number_of_lines = {
+         let data = unsafe {
+            core::slice::from_raw_parts(netting_pda.data_ptr(), netting_pda.data_len())
+         };
+         read_number_of_lines(data)?
+      };
+      if unlikely(number_of_lines >= NETTING_MAX_LINE_CAPACITY) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      let needed = occupied_plus_one_len(number_of_lines)?;
+      top_up_and_resize_netting(netting_pda, payer, rent_sysvar, needed)?;
+   }
+
    let data = unsafe {
       core::slice::from_raw_parts_mut(
          netting_pda.data_ptr() as *mut u8,
          netting_pda.data_len(),
       )
    };
-   if unlikely(
-      data.len() < NETTING_HEADER_LEN
-         || data[NETTING_DISC_OFFSET] != NETTING_PDA_DISCRIMINATOR,
-   ) {
-      return Err(ProgramError::InvalidAccountData);
-   }
 
    match *write {
       NettingWrite::Header { open } => {
-         for (i, value) in open.iter().enumerate() {
-            let off = NETTING_FT_OFFSET + (i * 8);
-            unsafe { write_u64_le_unchecked(data.as_mut_ptr(), off, *value) };
-         }
+         let header_view = netting_header_view_mut(data)?;
+         header_view.set_open_home(open[0])?;
+         header_view.set_open_away(open[1])?;
+         header_view.set_open_draw(open[2])?;
       }
       NettingWrite::ExistingLine { line_idx, open_0, open_1 } => {
-         let number_of_lines =
-            unsafe { read_u8_unchecked(data.as_ptr(), NETTING_NUMBER_OF_LINES_OFFSET) } as usize;
+         let number_of_lines = read_number_of_lines(data)?;
          ensure_netting_lines_view(data, number_of_lines)?;
          if unlikely(line_idx >= number_of_lines) {
             return Err(ProgramError::InvalidAccountData);
          }
          let line_offset = NETTING_HEADER_LEN + (line_idx * NETTING_LINE_LEN);
-         let off = line_offset + NETTING_LINE_OPEN_0_OFFSET;
-         unsafe {
-            write_u64_pair_unchecked(data.as_mut_ptr(), off, (open_0, open_1));
-         }
+         let line_view = netting_line_view_mut(data, line_offset)?;
+         line_view.set_open_0(open_0)?;
+         line_view.set_open_1(open_1)?;
       }
       NettingWrite::NewLine { insertion_idx, period, mkt, open_0, open_1 } => {
-         let number_of_lines =
-            unsafe { read_u8_unchecked(data.as_ptr(), NETTING_NUMBER_OF_LINES_OFFSET) } as usize;
+         let number_of_lines = read_number_of_lines(data)?;
          let lines_start = NETTING_HEADER_LEN;
          insert_blank_netting_line_at(
             data, lines_start, number_of_lines, period, mkt, insertion_idx,
          )?;
          let line_offset = lines_start + (insertion_idx * NETTING_LINE_LEN);
-         let off = line_offset + NETTING_LINE_OPEN_0_OFFSET;
-         unsafe {
-            write_u64_pair_unchecked(data.as_mut_ptr(), off, (open_0, open_1));
-         }
+         let line_view = netting_line_view_mut(data, line_offset)?;
+         line_view.set_open_0(open_0)?;
+         line_view.set_open_1(open_1)?;
       }
    }
 
@@ -612,13 +596,6 @@ pub fn apply_settle_netting(
          netting_pda.data_len(),
       )
    };
-   if unlikely(
-      data.len() < NETTING_HEADER_LEN
-         || data[NETTING_DISC_OFFSET] != NETTING_PDA_DISCRIMINATOR,
-   ) {
-      return Err(ProgramError::InvalidAccountData);
-   }
-
    let sport = market_id.event_id.sport;
    let period = market_id.period;
    let mkt = market_id.mkt;
@@ -632,7 +609,12 @@ pub fn apply_settle_netting(
       } else if unlikely(outcome_index > 1) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let mut open = read_header_open(data);
+      let header_view = netting_header_view_mut(data)?;
+      let mut open = [
+         header_view.open_home(),
+         header_view.open_away(),
+         header_view.open_draw(),
+      ];
       let old_peak = max3(open[0], open[1], open[2]);
       open[outcome_index] = open[outcome_index]
          .checked_sub(profit_to_remove).ok_or(ProgramError::ArithmeticOverflow)?;
@@ -646,15 +628,13 @@ pub fn apply_settle_netting(
          Err(_) => return Err(ProgramError::ArithmeticOverflow),
       };
       let delta = new_peak_i64.checked_sub(old_peak_i64).ok_or(ProgramError::ArithmeticOverflow)?;
-      for (i, value) in open.iter().enumerate() {
-         let off = NETTING_FT_OFFSET + (i * 8);
-         unsafe { write_u64_le_unchecked(data.as_mut_ptr(), off, *value) };
-      }
+      header_view.set_open_home(open[0])?;
+      header_view.set_open_away(open[1])?;
+      header_view.set_open_draw(open[2])?;
       return Ok(delta);
    }
 
-   let number_of_lines =
-      unsafe { read_u8_unchecked(data.as_ptr(), NETTING_NUMBER_OF_LINES_OFFSET) } as usize;
+   let number_of_lines = read_number_of_lines(data)?;
    ensure_netting_lines_view(data, number_of_lines)?;
    let lines_start = NETTING_HEADER_LEN;
    let line_idx = match find_netting_line_or_insertion(data, lines_start, number_of_lines, period, mkt) {
@@ -662,7 +642,7 @@ pub fn apply_settle_netting(
       Err(_) => return Err(ProgramError::InvalidAccountData),
    };
    let line_offset = lines_start + (line_idx * NETTING_LINE_LEN);
-   let (mut open_0, mut open_1) = line_open_pair(data, line_offset);
+   let (mut open_0, mut open_1) = line_open_pair(data, line_offset)?;
    let old_peak = max2(open_0, open_1);
    if side == 0 {
       open_0 = open_0.checked_sub(profit_to_remove).ok_or(ProgramError::ArithmeticOverflow)?;
@@ -681,22 +661,18 @@ pub fn apply_settle_netting(
       Err(_) => return Err(ProgramError::ArithmeticOverflow),
    };
    let delta = new_peak_i64.checked_sub(old_peak_i64).ok_or(ProgramError::ArithmeticOverflow)?;
-   let off = line_offset + NETTING_LINE_OPEN_0_OFFSET;
-   unsafe {
-      write_u64_pair_unchecked(data.as_mut_ptr(), off, (open_0, open_1));
-   }
+   let line_view = netting_line_view_mut(data, line_offset)?;
+   line_view.set_open_0(open_0)?;
+   line_view.set_open_1(open_1)?;
    Ok(delta)
 }
 
 #[inline(always)]
 fn max2(a: u64, b: u64) -> u64 {
-   let best = if a > b { a } else { b };
-   if best > 0 { best } else { 0 }
+   a.max(b)
 }
 
 #[inline(always)]
 fn max3(a: u64, b: u64, c: u64) -> u64 {
-   let ab = if a > b { a } else { b };
-   let best = if ab > c { ab } else { c };
-   if best > 0 { best } else { 0 }
+   a.max(b).max(c)
 }

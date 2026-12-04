@@ -7,8 +7,6 @@
 //!
 //! Instruction `data`: [`UpdateEventStateIxPayload`] (`event_id`, `sequence` LE, `game_state`).
 
-use core::ptr::write;
-
 use pinocchio::{AccountView, Address, ProgramResult, error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
 use crate::{
@@ -31,9 +29,9 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    verify_signer(feepayer)?;
    verify_mm_config_auth(feepayer, config_pda, program_id)?;
 
-   let mut zc = verify_event_state_pda(event_state_pda, program_id, &event_id)?;
-   zc.sequence = parsed.sequence.into();
-   zc.game_state = parsed.game_state.to_zc();
+   let mut state = verify_event_state_pda(event_state_pda, program_id, &event_id)?;
+   state.sequence = parsed.sequence;
+   state.game_state = parsed.game_state;
 
    {
       let mut es = event_state_pda.try_borrow_mut()?;
@@ -41,9 +39,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
          log!("update_event_state: event state data len");
          return Err(ProgramError::InvalidAccountData);
       }
-      unsafe {
-         write(es.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(&state, &mut es[..EVENT_STATE_HEADER_LEN])?;
    }
 
    Ok(())

@@ -4,7 +4,7 @@ use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Transfer};
 
 use crate::checks::config_ok;
-use spamm_aggregator::state::{mm_account_config::MM_CONFIG_PDA_BUMP_OFFSET, MM_ACCOUNT_CONFIG_SEED};
+use spamm_aggregator::state::{MmAccountConfig, MM_ACCOUNT_CONFIG_SEED};
 
 pub fn transfer_from_config<'info>(
    program_id: &Pubkey,
@@ -20,7 +20,9 @@ pub fn transfer_from_config<'info>(
    if amount == 0 {
       return Ok(());
    }
-   let bump = config.try_borrow_data()?[MM_CONFIG_PDA_BUMP_OFFSET];
+   let data = config.try_borrow_data()?;
+   let bump = MmAccountConfig::read_bump(&data).map_err(|_| ProgramError::InvalidAccountData)?;
+   drop(data);
    let signer_seeds: &[&[u8]] = &[MM_ACCOUNT_CONFIG_SEED, core::slice::from_ref(&bump)];
    token::transfer(
       CpiContext::new_with_signer(

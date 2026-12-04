@@ -1,10 +1,10 @@
 //! Single-MM cashout of a parlay ticket.
 //!
-//! Accounts: **18** then **6 + 2 × L** (`L` = `num_legs`, 2..=20).
+//! Accounts: **18** then **7 + 2 × L** (`L` = `num_legs`, 2..=20).
 //!
 //! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
 //! 3. `user` (readonly signer)
 //! 4. `user_ata` (writable)
@@ -22,32 +22,31 @@
 //! 16. `system_program` (readonly)
 //! 17. `clock_sysvar` (readonly)
 //!
-//! **MM (6 + 2 × L)**
+//! **MM (7 + 2 × L)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
 //! 2. `mm_parlay_quote_buffer` (writable)
 //! 3. `mm_encumbrance_pda` (writable)
 //! 4. `mm_liability_token_account` (writable)
 //! 5. `mm_token_account` (writable)
-//! 6+2*i. `mm_market_data` (readonly),
+//! 6. `mm_info_pda` (writable) — checked `!blacklisted`, signs fill CPI, tracks `open_cashout_tickets`
+//! 7+2*i. `mm_market_data` (readonly),
 //!    `mm_event_state` (readonly) per leg *i*
 
 use pinocchio::{
-   AccountView, ProgramResult, cpi::{Signer, invoke_signed},
+   AccountView, ProgramResult, cpi::{Seed, Signer, invoke_signed},
    error::ProgramError, instruction::{InstructionAccount, InstructionView},
 };
 use pinocchio_log::log;
 
-use core::mem::MaybeUninit;
-
 use crate::{
-   constants::{MAX_PARLAY_LEGS, MAX_PARLAY_QUOTE_CPI_ACCOUNTS},
+   constants::MAX_PARLAY_LEGS,
    errors::SpammError,
    helpers::{
-      clock_unix_timestamp_u32, get_token_account_balance, signal_signer_is_real, verify_mm_config_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_token_account,
-      fill_helpers::invoke_parlay_quote_cpi,
+      clock_unix_timestamp_u32, get_token_account_balance, verify_mm_config_pda, verify_mm_info_pda,
+      verify_mm_program_executable, verify_parlay_quote_buffer, verify_token_account,
       cashout_helpers::{
-         accept_cashout_payment, cashout_payment_dest, finish_cashout_parlay,
+         accept_cashout_payment, cashout_payment_dest, cpi_get_cashout_quote_parlay, finish_cashout_parlay,
          maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow, parse_cashout_quote_return_for_mm, pay_cashout_from_free_liability,
          validate_parlay_cashout_orig_ticket, verify_cashout_fill_preamble, CashoutFillPreamble, verify_cashout_mm_encumbrance,
          verify_ticket_feepayer, ParlayCashoutOrigTicket,
@@ -56,8 +55,8 @@ use crate::{
    state::{
       CashoutSnapshot, FillCashoutParlayQuoteIxData, FillParlayCashoutIxData,
       FILL_CASHOUT_PARLAY_QUOTE_IX_DISCRIMINATOR, GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN,
-      PARLAY_LEG_SEL_LEN, get_cashout_quote_parlay_ix_wire_len, write_cashout_quote_parlay_from_bet,
-      other::config_signer_seeds,
+      MM_INFO_SEED, PARLAY_LEG_SEL_LEN, get_cashout_quote_parlay_ix_wire_len,
+      write_cashout_quote_parlay_from_bet,
    },
 };
 
@@ -101,25 +100,27 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 #[inline(never)]
 fn run_fill_parlay_cashout(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let mut ticket = ParlayCashoutOrigTicket::blank();
-   let (encumbrance_pda_bump, meta) =
-      validate_mm_and_ticket_for_parlay_cashout(accounts, data, &mut ticket)?;
-   let parsed = FillParlayCashoutIxData::decode(data)?;
+   let mut snapshots = [CashoutSnapshot::zeroed(); crate::constants::MAX_PARLAY_LEGS];
+   let (encumbrance_pda_bump, mm_info_bump, meta) =
+      validate_mm_and_ticket_for_parlay_cashout(accounts, data, &mut ticket, &mut snapshots)?;
    finish_fill_parlay_cashout_after_ticket(
       accounts,
       &ticket,
       encumbrance_pda_bump,
+      mm_info_bump,
       meta,
-      &parsed.snapshots,
+      &snapshots[..meta.num_legs as usize],
    )
 }
 
-/// Owns decoded ix (~240B); writes ticket via out-param (caller's frame).
+/// Owns decoded ix (~240B); writes ticket + snapshots via out-params (caller's frame).
 #[inline(never)]
 fn validate_mm_and_ticket_for_parlay_cashout(
    accounts: &mut [AccountView],
    data: &[u8],
    ticket: &mut ParlayCashoutOrigTicket,
-) -> Result<(u8, ParlayCashoutIxMeta), ProgramError> {
+   snapshots_out: &mut [CashoutSnapshot; crate::constants::MAX_PARLAY_LEGS],
+) -> Result<(u8, u8, ParlayCashoutIxMeta), ProgramError> {
    let (fixed, mm_accounts) = accounts.split_at_mut(18);
    let ticket_feepayer = &fixed[2];
    let user = &fixed[3];
@@ -136,7 +137,8 @@ fn validate_mm_and_ticket_for_parlay_cashout(
       num_legs: parsed.num_legs,
    };
    let num_legs = ix_data_meta.num_legs as usize;
-   let mm_fixed = 6;
+   snapshots_out[..num_legs].copy_from_slice(&parsed.snapshots[..num_legs]);
+   let mm_fixed = 7;
    if mm_accounts.len() != mm_fixed + 2 * num_legs {
       return Err(ProgramError::NotEnoughAccountKeys);
    }
@@ -146,6 +148,7 @@ fn validate_mm_and_ticket_for_parlay_cashout(
    let mm_encumbrance_pda = &mm_accounts[3];
    let mm_liability_token_account = &mm_accounts[4];
    let mm_token_account = &mm_accounts[5];
+   let mm_info_pda = &mm_accounts[6];
    let leg_accounts = &mm_accounts[mm_fixed..];
 
    validate_parlay_cashout_orig_ticket(
@@ -163,6 +166,7 @@ fn validate_mm_and_ticket_for_parlay_cashout(
    )?;
    verify_ticket_feepayer(ticket_feepayer, &ticket.orig_feepayer)?;
    verify_mm_program_executable(mm_program)?;
+   let mm_info_bump = verify_mm_info_pda(mm_info_pda, mm_program, true)?;
    if !verify_mm_config_pda(mm_config, mm_program) {
       return Err(SpammError::MmNotRegistered.into());
    }
@@ -181,7 +185,7 @@ fn validate_mm_and_ticket_for_parlay_cashout(
    )? else {
       return Err(ProgramError::InvalidAccountData);
    };
-   Ok((encumbrance_pda_bump, ix_data_meta))
+   Ok((encumbrance_pda_bump, mm_info_bump, ix_data_meta))
 }
 
 /// Owns `legs_buf`. Ticket is borrowed (lives on `run_fill_parlay_cashout`).
@@ -190,6 +194,7 @@ fn finish_fill_parlay_cashout_after_ticket(
    accounts: &mut [AccountView],
    ticket: &ParlayCashoutOrigTicket,
    encumbrance_pda_bump: u8,
+   mm_info_bump: u8,
    ix_data_meta: ParlayCashoutIxMeta,
    snapshots: &[CashoutSnapshot],
 ) -> ProgramResult {
@@ -219,13 +224,14 @@ fn finish_fill_parlay_cashout_after_ticket(
    };
 
    let num_legs = ix_data_meta.num_legs as usize;
-   let mm_fixed = 6;
+   let mm_fixed = 7;
    let mm_program = &mm_accounts[0];
    let mm_config = &mm_accounts[1];
    let mm_buf = &mm_accounts[2];
    let mm_encumbrance_pda = &mm_accounts[3];
    let mm_liability_token_account = &mm_accounts[4];
    let mm_token_account = &mm_accounts[5];
+   let mm_info_pda = &mm_accounts[6];
    let leg_accounts = &mm_accounts[mm_fixed..];
 
    let max_payment = quote_parlay_cashout_mm(
@@ -275,6 +281,7 @@ fn finish_fill_parlay_cashout_after_ticket(
       payment_dest,
       max_payment,
    )?;
+   let _ = config_pda;
    invoke_fill_cashout_parlay_quote(
       user,
       mm_program,
@@ -284,7 +291,8 @@ fn finish_fill_parlay_cashout_after_ticket(
       payment_dest,
       mint,
       token_program,
-      config_pda,
+      mm_info_pda,
+      mm_info_bump,
       ix_data_meta.amount,
       amount_to_send,
    )?;
@@ -408,7 +416,8 @@ fn invoke_fill_cashout_parlay_quote(
    payment_dest: &AccountView,
    mint: &AccountView,
    token_program: &AccountView,
-   config_pda: &AccountView,
+   mm_info_pda: &AccountView,
+   mm_info_bump: u8,
    amount: u64,
    amount_to_send: u64,
 ) -> ProgramResult {
@@ -421,7 +430,7 @@ fn invoke_fill_cashout_parlay_quote(
    fill_ix.write_wire(&mut fill_buf)?;
    let fill_metas = [
       InstructionAccount::new(user.address(), false, false),
-      InstructionAccount::new(config_pda.address(), false, true),
+      InstructionAccount::new(mm_info_pda.address(), false, true),
       InstructionAccount::new(mm_config.address(), false, false),
       InstructionAccount::new(mm_buf.address(), true, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
@@ -429,7 +438,12 @@ fn invoke_fill_cashout_parlay_quote(
       InstructionAccount::new(mint.address(), false, false),
       InstructionAccount::new(token_program.address(), false, false),
    ];
-   let seeds = config_signer_seeds();
+   let mm_info_bump_seed = [mm_info_bump];
+   let seeds = [
+      Seed::from(MM_INFO_SEED),
+      Seed::from(mm_program.address().as_ref()),
+      Seed::from(&mm_info_bump_seed),
+   ];
    invoke_signed(
       &InstructionView {
          program_id: mm_program.address(),
@@ -438,7 +452,7 @@ fn invoke_fill_cashout_parlay_quote(
       },
       &[
          user.as_ref(),
-         config_pda.as_ref(),
+         mm_info_pda.as_ref(),
          mm_config.as_ref(),
          mm_buf.as_ref(),
          mm_token_account.as_ref(),
@@ -448,46 +462,4 @@ fn invoke_fill_cashout_parlay_quote(
       ],
       &[Signer::from(&seeds)],
    )
-}
-
-#[inline(never)]
-fn cpi_get_cashout_quote_parlay(
-   num_legs: usize,
-   data: &[u8],
-   user: &AccountView,
-   signal_signer: &AccountView,
-   clock_sysvar: &AccountView,
-   mm_program: &AccountView,
-   mm_config: &AccountView,
-   mm_buf: &AccountView,
-   leg_accounts: &[AccountView],
-) -> bool {
-   let nmeta = 5 + 2 * num_legs;
-   if nmeta > MAX_PARLAY_QUOTE_CPI_ACCOUNTS || leg_accounts.len() < 2 * num_legs {
-      return false;
-   }
-   let signal_is_signer = signal_signer_is_real(signal_signer);
-   let mut metas = [const { MaybeUninit::<InstructionAccount>::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
-   metas[0].write(InstructionAccount::new(user.address(), false, false));
-   metas[1].write(InstructionAccount::new(signal_signer.address(), false, signal_is_signer));
-   metas[2].write(InstructionAccount::new(clock_sysvar.address(), false, false));
-   metas[3].write(InstructionAccount::new(mm_config.address(), false, false));
-   metas[4].write(InstructionAccount::new(mm_buf.address(), true, false));
-   for i in 0..num_legs {
-      metas[5 + 2 * i].write(InstructionAccount::new(leg_accounts[2 * i].address(), false, false));
-      metas[6 + 2 * i].write(InstructionAccount::new(
-         leg_accounts[2 * i + 1].address(),
-         false,
-         false,
-      ));
-   }
-   let metas_init = unsafe {
-      core::slice::from_raw_parts(metas.as_ptr().cast::<InstructionAccount>(), nmeta)
-   };
-   let ix = InstructionView {
-      program_id: mm_program.address(),
-      accounts: metas_init,
-      data,
-   };
-   invoke_parlay_quote_cpi(num_legs, &ix, user, signal_signer, clock_sysvar, mm_config, mm_buf, leg_accounts)
 }

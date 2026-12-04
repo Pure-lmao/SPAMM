@@ -18,7 +18,7 @@ use pinocchio::{
 use crate::instructions::rfq_helpers::transfer_mm_collateral;
 use spamm_aggregator::helpers::verify_invoked_via_aggregator;
 
-pub fn process(_program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       _user,
       _signal_signer,
@@ -34,7 +34,7 @@ pub fn process(_program_id: &Address, accounts: &mut [AccountView], data: &[u8])
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
-   verify_invoked_via_aggregator(config_pda)?;
+   verify_invoked_via_aggregator(config_pda, program_id)?;
 
    transfer_mm_collateral(
       mm_config_pda,

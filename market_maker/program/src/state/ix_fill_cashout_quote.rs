@@ -1,5 +1,5 @@
 use pinocchio::error::ProgramError;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use spamm_aggregator::state::{EventGameState, MarketId};
 
@@ -16,7 +16,10 @@ pub struct FillCashoutQuoteIxPayload {
    pub event_state_sequence: u16,
 }
 
-pub const FILL_CASHOUT_QUOTE_IX_PAYLOAD_LEN: usize = <FillCashoutQuoteIxPayload as ZeroPodFixed>::SIZE;
+pub const FILL_CASHOUT_QUOTE_IX_PAYLOAD_LEN: usize = match FillCashoutQuoteIxPayload::SIZE {
+   Some(n) => n,
+   None => panic!("FillCashoutQuoteIxPayload must be fixed-size"),
+};
 
 impl FillCashoutQuoteIxPayload {
    #[inline(always)]
@@ -24,15 +27,8 @@ impl FillCashoutQuoteIxPayload {
       if data.len() != FILL_CASHOUT_QUOTE_IX_PAYLOAD_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         amount: zc.amount.get(),
-         amount_to_send: zc.amount_to_send.get(),
-         market_id: MarketId::from_zc(&zc.market_id).ok_or(ProgramError::InvalidInstructionData)?,
-         side: zc.side,
-         event_game_state: EventGameState::from_zc(&zc.event_game_state),
-         event_state_sequence: zc.event_state_sequence.get(),
-      })
+      // SAFETY: length matches fixed wire size.
+      let fill_cashout_quote_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(fill_cashout_quote_view))
    }
 }

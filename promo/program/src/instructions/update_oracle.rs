@@ -75,5 +75,5 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
 
 #[inline(always)]
 fn address_eq_owner(account: &AccountView, program_id: &Address) -> bool {
-   pinocchio::address::address_eq(account.owner(), program_id)
+   account.owned_by(program_id)
 }

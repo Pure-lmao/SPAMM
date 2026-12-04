@@ -1,10 +1,10 @@
 //! Signed-quote RFQ fill for a parlay (one MM, no quote buffer).
 //!
-//! Accounts: **13** fixed + **5** MM (same fixed prefix as [`super::fill_parlay`]).
-//! No per-leg market-data / event-state PDAs — legs are trusted via the MM ed25519 RFQ message.
+//! Accounts: **13** fixed + **6** MM.
+//!
 //! **Fixed (13)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable)
 //! 4. `bet_pda` (writable)
@@ -17,15 +17,18 @@
 //! 11. `system_program` (readonly)
 //! 12. `clock_sysvar` (readonly)
 //!
-//! **MM (5)**
+//! **MM (6)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
 //! 2. `mm_encumbrance_pda` (writable)
 //! 3. `mm_liability_token_account` (writable)
 //! 4. `mm_token_account` (writable)
+//! 5. `mm_info_pda` (writable)
+//!
+//! Data: [`FillRfqParlayView`] + ed25519 signature.
 
 use pinocchio::{
-   AccountView, Address, ProgramResult, address::address_eq, cpi::{Signer, invoke_signed},
+   AccountView, Address, ProgramResult, address::address_eq, cpi::{Seed, Signer, invoke_signed},
    error::ProgramError, hint::unlikely,
    instruction::{InstructionAccount, InstructionView},
 };
@@ -33,15 +36,24 @@ use pinocchio_log::log;
 
 use crate::{
    constants::RFQ_NETWORK_DOMAIN, errors::SpammError, helpers::{
-      min_amount_for_decimals,
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused, get_encumbrance, get_token_account_balance, signal_signer_is_real, verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_program_executable, verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program, verify_token_account, verify_token_program,
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused,
       fill_helpers::{
          compute_liability_shortfall, create_parlay_bet_account, require_exact_token_increase,
-      },
-      freebet_helpers::{odds_in_freebet_range, require_freebet_mm_allowed, require_freebet_operator_allowed, verify_freebet_for_fill},
-   }, instructions::fill_bet::FillBetStake, readers::read_address_ref_unchecked, rfq_verify::verify_rfq_ed25519_signature_parts, state::{
-      FILL_PARLAY_RFQ_IX_DISCRIMINATOR, FillRfqIxData, FillRfqParlayView, MM_CONFIG_PDA_RFQ_SIGNER_OFFSET, PromoType, RFQ_PARLAY_MESSAGE_HEADER_LEN, RFQ_PARLAY_MESSAGE_KIND, RfqParlayMessageHeader, validate_amount_over_min, other::{MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET, config_signer_seeds},
-   }, writers::write_u64_le_unchecked,
+      }, freebet_helpers::{
+         odds_in_freebet_range, require_freebet_mm_allowed, require_freebet_operator_allowed,
+         verify_freebet_for_fill,
+      }, get_encumbrance, get_token_account_balance, min_amount_for_decimals,
+      require_positive_reserved_profit, verify_associated_token_program,
+      verify_clock_sysvar, verify_config_pda, verify_mint, verify_mm_config_pda,
+      verify_mm_encumbrance_pda, verify_mm_info_pda, verify_mm_program_executable,
+      verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program,
+      verify_token_account, verify_token_program,
+   }, instructions::fill_bet::FillBetStake, rfq_verify::verify_rfq_ed25519_signature_parts, state::{
+      FILL_PARLAY_RFQ_IX_DISCRIMINATOR, FillRfqIxData, FillRfqParlayView, MM_INFO_SEED,
+      MmAccountConfig, PromoType, RFQ_PARLAY_MESSAGE_HEADER_LEN, RFQ_PARLAY_MESSAGE_KIND,
+      RfqParlayMessageHeader, account_mm_info::consume_rfq_maker_salt,
+      other::MmEncumbrancePdaData, validate_amount_over_min,
+   },
 };
 
 pub const FILL_RFQ_PARLAY_IX_DISCRIMINATOR: u8 = 13;
@@ -54,9 +66,7 @@ fn verify_rfq_parlay_ed25519(
    parsed_ix: &FillRfqParlayView,
    signature: &[u8; 64],
 ) -> Result<(), ProgramError> {
-   let rfq_signer = unsafe {
-      read_address_ref_unchecked(mm_config_pda.data_ptr(), MM_CONFIG_PDA_RFQ_SIGNER_OFFSET)
-   };
+   let rfq_signer = MmAccountConfig::read_rfq_signer(mm_config_pda.try_borrow()?.as_ref())?;
    let mut header = [0u8; RFQ_PARLAY_MESSAGE_HEADER_LEN];
    RfqParlayMessageHeader {
       network_domain: RFQ_NETWORK_DOMAIN,
@@ -66,11 +76,12 @@ fn verify_rfq_parlay_ed25519(
       max_stake: parsed_ix.max_stake,
       odds_scaled: parsed_ix.odds_scaled,
       offer_expiry: parsed_ix.offer_expiry,
+      maker_salt: parsed_ix.maker_salt,
       mm_program_id: *mm_program,
       num_legs: parsed_ix.num_legs,
    }
    .write_header(&mut header)?;
-   verify_rfq_ed25519_signature_parts(rfq_signer, signature, &[&header, parsed_ix.leg_bytes])
+   verify_rfq_ed25519_signature_parts(&rfq_signer, signature, &[&header, parsed_ix.leg_bytes])
 }
 
 #[inline(never)]
@@ -186,6 +197,7 @@ pub(crate) fn run_fill_rfq_parlay(
       mm_encumbrance_pda,
       mm_liability_token_account,
       mm_token_account,
+      mm_info_pda,
    ] = mm_accounts else {
       log!("fill_rfq_parlay: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -244,13 +256,20 @@ pub(crate) fn run_fill_rfq_parlay(
       log!("fill_rfq_parlay: invalid mm config pda");
       return Err(SpammError::MmNotRegistered.into());
    }
+   let mm_info_bump = verify_mm_info_pda(mm_info_pda, mm_program_account, true)?;
 
    verify_rfq_parlay_ed25519(
       user.address(),
       mm_program_account.address(),
       mm_config_pda,
-      &parsed_ix,
+      parsed_ix,
       &signature,
+   )?;
+   consume_rfq_maker_salt(
+      mm_info_pda,
+      now,
+      parsed_ix.offer_expiry,
+      parsed_ix.maker_salt,
    )?;
 
    if unlikely(!verify_token_account(false, mm_token_account, mm_config_pda, mint, token_program, true)?) {
@@ -286,6 +305,7 @@ pub(crate) fn run_fill_rfq_parlay(
       log!("fill_rfq_parlay: failed to calc potential profit");
       return Err(ProgramError::InvalidInstructionData);
    };
+   require_positive_reserved_profit(amount, gross_margin)?;
 
    let (amount_to_send, new_outstanding_liability) = compute_liability_shortfall(
       mm_liability_account_balance_before,
@@ -300,11 +320,10 @@ pub(crate) fn run_fill_rfq_parlay(
    let mut fill_ix_buf = [0u8; FillRfqIxData::WIRE_LEN];
    fill_ix_data.write_wire(&mut fill_ix_buf)?;
 
-   let signal_is_signer = signal_signer_is_real(signal_signer);
    let fill_rfq_ix_account_metas = [
       InstructionAccount::new(user.address(), false, false),
-      InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
-      InstructionAccount::new(config_pda.address(), false, true),
+      InstructionAccount::new(signal_signer.address(), false, false),
+      InstructionAccount::new(mm_info_pda.address(), false, true),
       InstructionAccount::new(mm_config_pda.address(), true, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
       InstructionAccount::new(mm_liability_token_account.address(), true, false),
@@ -314,14 +333,19 @@ pub(crate) fn run_fill_rfq_parlay(
    let fill_rfq_invoke_accounts = [
       user.as_ref(),
       signal_signer.as_ref(),
-      config_pda.as_ref(),
+      mm_info_pda.as_ref(),
       mm_config_pda.as_ref(),
       mm_token_account.as_ref(),
       mm_liability_token_account.as_ref(),
       mint.as_ref(),
       token_program.as_ref(),
    ];
-   let seeds = config_signer_seeds();
+   let mm_info_bump_seed = [mm_info_bump];
+   let seeds = [
+      Seed::from(MM_INFO_SEED),
+      Seed::from(mm_program_account.address().as_ref()),
+      Seed::from(&mm_info_bump_seed),
+   ];
    invoke_signed(
       &InstructionView {
          program_id: mm_program_account.address(),
@@ -338,12 +362,9 @@ pub(crate) fn run_fill_rfq_parlay(
       amount_to_send,
    )?;
 
-   unsafe {
-      write_u64_le_unchecked(
-         mm_encumbrance_pda.data_mut_ptr(),
-         MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET,
-         new_outstanding_liability,
-      );
+   {
+      let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
+      MmEncumbrancePdaData::write_encumbrance(enc_data.as_mut(), new_outstanding_liability)?;
    }
 
    let filled_payout = calc_potential_payout(amount, odds_scaled)?;

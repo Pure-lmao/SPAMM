@@ -1,6 +1,6 @@
 use pinocchio::{error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
    constants::MAX_RFQ_PARLAY_LEGS,
@@ -21,11 +21,26 @@ pub struct FillRfqParlayCashoutIxHeader {
    pub min_payout: u64,
    pub max_payment: u64,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
    pub num_legs: u8,
 }
 
+crate::assert_wire_fields!(FillRfqParlayCashoutIxHeader;
+   orig_bet_id: 8,
+   cashout_id: 8,
+   amount: 8,
+   min_payout: 8,
+   max_payment: 8,
+   offer_expiry: 4,
+   maker_salt: 8,
+   num_legs: 1,
+);
+
 pub const FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN: usize =
-   <FillRfqParlayCashoutIxHeader as ZeroPodFixed>::SIZE;
+   match FillRfqParlayCashoutIxHeader::SIZE {
+   Some(n) => n,
+   None => panic!("FillRfqParlayCashoutIxHeader must be fixed-size"),
+};
 
 pub struct FillRfqParlayCashoutIxData {
    pub orig_bet_id: u64,
@@ -34,6 +49,7 @@ pub struct FillRfqParlayCashoutIxData {
    pub min_payout: u64,
    pub max_payment: u64,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
    pub num_legs: u8,
    pub snapshots: [CashoutSnapshot; MAX_RFQ_PARLAY_LEGS],
 }
@@ -47,11 +63,12 @@ impl FillRfqParlayCashoutIxData {
       if data.len() < FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN + IX_ED25519_SIGNATURE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <FillRfqParlayCashoutIxHeader as ZeroPodFixed>::from_bytes(
-         &data[..FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN],
-      )
-      .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let n = zc.num_legs as usize;
+      // SAFETY: header length checked.
+      let fill_rfq_parlay_cashout_view = unsafe {
+         FillRfqParlayCashoutIxHeader::view_unchecked(&data[..FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN])
+      };
+      let header = FillRfqParlayCashoutIxHeader::own(fill_rfq_parlay_cashout_view);
+      let n = header.num_legs as usize;
       if unlikely(n < 2 || n > MAX_RFQ_PARLAY_LEGS) {
          log!("fill_rfq_parlay_cashout: num_legs must be in 2..={}", MAX_RFQ_PARLAY_LEGS);
          return Err(SpammError::InvalidParlayLegCount.into());
@@ -61,13 +78,14 @@ impl FillRfqParlayCashoutIxData {
          return Err(ProgramError::InvalidInstructionData);
       }
       let mut parsed = Self {
-         orig_bet_id: zc.orig_bet_id.get(),
-         cashout_id: zc.cashout_id.get(),
-         amount: zc.amount.get(),
-         min_payout: zc.min_payout.get(),
-         max_payment: zc.max_payment.get(),
-         offer_expiry: zc.offer_expiry.get(),
-         num_legs: zc.num_legs,
+         orig_bet_id: header.orig_bet_id,
+         cashout_id: header.cashout_id,
+         amount: header.amount,
+         min_payout: header.min_payout,
+         max_payment: header.max_payment,
+         offer_expiry: header.offer_expiry,
+         maker_salt: header.maker_salt,
+         num_legs: header.num_legs,
          snapshots: [CashoutSnapshot::zeroed(); MAX_RFQ_PARLAY_LEGS],
       };
       for i in 0..n {
@@ -90,18 +108,17 @@ impl FillRfqParlayCashoutIxData {
       if out.len() != body_len + IX_ED25519_SIGNATURE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = FillRfqParlayCashoutIxHeaderZc {
-         orig_bet_id: self.orig_bet_id.into(),
-         cashout_id: self.cashout_id.into(),
-         amount: self.amount.into(),
-         min_payout: self.min_payout.into(),
-         max_payment: self.max_payment.into(),
-         offer_expiry: self.offer_expiry.into(),
+      let header = FillRfqParlayCashoutIxHeader {
+         orig_bet_id: self.orig_bet_id,
+         cashout_id: self.cashout_id,
+         amount: self.amount,
+         min_payout: self.min_payout,
+         max_payment: self.max_payment,
+         offer_expiry: self.offer_expiry,
+         maker_salt: self.maker_salt,
          num_legs: self.num_legs,
       };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(&header, &mut out[..FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN])?;
       for i in 0..n {
          let off = FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN + i * CASHOUT_SNAPSHOT_LEN;
          self.snapshots[i].write_at(out, off)?;

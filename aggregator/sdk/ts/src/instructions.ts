@@ -19,7 +19,6 @@ import {
    PROMO_BOOST,
    PROMO_FREEBET,
    SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
-   CONFIG_PDA,
    SPL_TOKEN_PROGRAM_ID,
    SYSVAR_RENT_ID,
    SYSTEM_PROGRAM_ID,
@@ -84,6 +83,8 @@ import {
    getMmParlayQuoteBufferPda,
    getMmQuoteBufferPda,
    getNettingPda,
+   getLegacyRfqRegisterPda,
+   getMmInfoPda,
    getParlayBetPda,
    maxProxyMmsForMarketQuotes,
    numSidesForMkt,
@@ -168,6 +169,9 @@ const ro = (address: Address) => ({ address, role: AccountRole.READONLY });
 const rw = (address: Address) => ({ address, role: AccountRole.WRITABLE });
 const rs = (address: Address) => ({ address, role: AccountRole.READONLY_SIGNER });
 const ws = (address: Address) => ({ address, role: AccountRole.WRITABLE_SIGNER });
+/** Outer `signal_signer`: system program = no signal (readonly); otherwise must be a tx signer. */
+const signalRo = (signalSigner: Address) =>
+   signalSigner === SYSTEM_PROGRAM_ID ? ro(signalSigner) : rs(signalSigner);
 
 async function settleFillerAccountRow(
    filler: BetFiller,
@@ -186,13 +190,14 @@ async function settleFillerAccountRow(
 }
 
 /** Router discriminators (first byte of aggregator instruction data). */
-// setup — 0–5
+// setup — 0–6
 export const INIT_PROGRAM_IX_DISCRIMINATOR = 0;
 export const CHANGE_CONFIG_STATUS_IX_DISCRIMINATOR = 1;
 export const REGISTER_MM_IX_DISCRIMINATOR = 2;
 export const DEREGISTER_MM_IX_DISCRIMINATOR = 3;
 export const INIT_MM_MINT_VAULT_IX_DISCRIMINATOR = 4;
 export const CLOSE_MM_MINT_VAULT_IX_DISCRIMINATOR = 5;
+export const SET_MM_BLACKLIST_IX_DISCRIMINATOR = 6;
 // bets — 10–13
 export const FILL_BET_IX_DISCRIMINATOR = 10;
 export const FILL_PARLAY_IX_DISCRIMINATOR = 11;
@@ -252,6 +257,8 @@ export const GET_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR = 203;
 export const GET_PARLAY_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR = 204;
 // message — 220
 export const MESSAGE_IX_DISCRIMINATOR = 220;
+// temporary migration — 253
+export const CREATE_MM_AUTH_IX_DISCRIMINATOR = 253;
 // devnet
 export const WRITE_ARBITRARY_DATA_IX_DISCRIMINATOR = 254;
 export const FORCE_CLOSE_PDA_IX_DISCRIMINATOR = 255;
@@ -495,6 +502,10 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
             CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR,
             encodeNettingScope(ix.eventId, ix.operator, ix.mint),
          );
+      case 'createMmAuth':
+         return new Uint8Array([CREATE_MM_AUTH_IX_DISCRIMINATOR, ix.blacklisted ? 1 : 0]);
+      case 'setMmBlacklist':
+         return new Uint8Array([SET_MM_BLACKLIST_IX_DISCRIMINATOR, ix.blacklisted ? 1 : 0]);
       case 'withdrawFromLiabilityAccount': {
          const p = getU64Encoder().encode(ix.amount);
          return concatDiscriminator(WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR, p);
@@ -779,6 +790,16 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
          };
       case CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR:
          return { kind: 'closeNettingAccount', ...decodeNettingScope(restBytes) };
+      case CREATE_MM_AUTH_IX_DISCRIMINATOR:
+         if (rest.length !== 1 || rest[0]! > 1) {
+            throw new RangeError('createMmAuth: expected 1 byte (0 or 1)');
+         }
+         return { kind: 'createMmAuth', blacklisted: rest[0] === 1 };
+      case SET_MM_BLACKLIST_IX_DISCRIMINATOR:
+         if (rest.length !== 1 || rest[0]! > 1) {
+            throw new RangeError('setMmBlacklist: expected 1 byte (0 or 1)');
+         }
+         return { kind: 'setMmBlacklist', blacklisted: rest[0] === 1 };
       case WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR:
          if (rest.length !== 8) {
             throw new RangeError('withdrawFromLiabilityAccount: expected 8 bytes');
@@ -840,13 +861,10 @@ export async function getInitProgramIx(admin: Address): Promise<Instruction> {
 }
 
 /**
- * **`change_config_status`** — pause (0) or unpause (1) the aggregator; must be config admin.
+ * **`change_config_status`** — set aggregator pause flag (`0` paused, `1` live).
  *
- * **Rust:** `aggregator::instructions::change_config_status::process` (`CHANGE_CONFIG_STATUS_IX_DISCRIMINATOR` = 1). Payload: one `u8` status after discriminator.
- * 
- * @param admin - **TS:** `Address` — signer matching config admin. **Rust:** `auth` (signer).
- * @param status - **TS:** `0 | 1` — 0 = paused, 1 = unpaused. **Rust:** `u8` written to config at status offset.
- * @returns **`Promise<Instruction>`** — `programAddress` = aggregator; `data` = `[discriminator, status]`.
+ * @param admin - config authority signer
+ * @param status - `0 | 1`
  */
 export async function getChangeConfigStatusIx(admin: Address, status: 0 | 1): Promise<Instruction> {
    validateChangeConfigStatus(status);
@@ -859,13 +877,10 @@ export async function getChangeConfigStatusIx(admin: Address, status: 0 | 1): Pr
 }
 
 /**
- * **`register_mm`** — register a market-maker program in the aggregator MM list and set up encumbrance + liability ATA wiring.
+ * **`register_mm`** — append `mmProgram` to the aggregator MM list.
  *
- * **Rust:** `aggregator::instructions::register_mm::process` (`REGISTER_MM_IX_DISCRIMINATOR` = 2). No payload after router discriminator.
- *
- * @param mmAdmin - **TS:** `Address` — MM admin (writable signer). **Rust:** `mm_admin` (writable signer), verified against MM config PDA.
- * @param mmProgram - **TS:** `Address` — executable MM program id. **Rust:** `mm_program` (`Pubkey` / `Address`).
- * @returns **`Promise<Instruction>`** — 9 account metas (MM admin, MM program, MM config, aggregator config, MM list, rent sysvar, system program, quote buffer, parlay quote buffer). Open a per-mint vault with {@link getInitMmMintVaultIx}.
+ * @param mmAdmin - MM config admin (writable signer)
+ * @param mmProgram - MM program id
  */
 export async function getRegisterMmIx(mmAdmin: Address, mmProgram: Address): Promise<Instruction> {
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -873,6 +888,7 @@ export async function getRegisterMmIx(mmAdmin: Address, mmProgram: Address): Pro
    const [mmListPda] = await getMmListPda();
    const [mmQuoteBuffer] = await getMmQuoteBufferPda(mmProgram);
    const [mmParlayQuoteBuffer] = await getMmParlayQuoteBufferPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
@@ -885,6 +901,7 @@ export async function getRegisterMmIx(mmAdmin: Address, mmProgram: Address): Pro
          ro(SYSTEM_PROGRAM_ID),
          ro(mmQuoteBuffer),
          ro(mmParlayQuoteBuffer),
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'registerMm' }),
    };
@@ -893,9 +910,6 @@ export async function getRegisterMmIx(mmAdmin: Address, mmProgram: Address): Pro
 
 /**
  * **`init_mm_mint_vault`** — open one encumbrance PDA and its liability ATA for `mint`.
- *
- * **Rust:** `aggregator::instructions::init_mm_mint_vault::process` (`INIT_MM_MINT_VAULT_IX_DISCRIMINATOR` = 4). No payload.
- * The MM config ATA for this mint must already exist.
  */
 export async function getInitMmMintVaultIx(
    mmAdmin: Address,
@@ -905,6 +919,7 @@ export async function getInitMmMintVaultIx(
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const [mmListPda] = await getMmListPda();
    const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    return {
@@ -922,32 +937,38 @@ export async function getInitMmMintVaultIx(
          ro(SPL_ASSOCIATED_TOKEN_PROGRAM_ID),
          ro(SYSVAR_RENT_ID),
          ro(SYSTEM_PROGRAM_ID),
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'initMmMintVault' }),
    };
 }
 
 /**
- * **`close_mm_mint_vault`** — close one mint vault without removing the MM from the list.
+ * **`close_mm_mint_vault`** — close one mint vault (encumbrance + liability ATA).
  *
- * **Rust:** `aggregator::instructions::close_mm_mint_vault::process` (`CLOSE_MM_MINT_VAULT_IX_DISCRIMINATOR` = 5). No payload.
- * Config ATA receives leftover tokens; `mmAdmin` receives ATA dust and PDA rent.
+ * Leftover tokens go to the MM config ATA; rent/dust to `mmAdmin`.
+ * `authority` is the MM admin or aggregator config authority.
  */
 export async function getCloseMmMintVaultIx(
+   authority: Address,
    mmAdmin: Address,
    mmProgram: Address,
    mint: Address,
 ): Promise<Instruction> {
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
+   const [configPda] = await getConfigPda();
    const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
-         ws(mmAdmin),
+         ws(authority),
+         rw(mmAdmin),
          ro(mmProgram),
          ro(mmConfigPda),
+         ro(configPda),
          rw(mmEncumbrancePda),
          rw(mmLiabilityAta),
          rw(mmTokenAta),
@@ -955,59 +976,39 @@ export async function getCloseMmMintVaultIx(
          ro(SPL_TOKEN_PROGRAM_ID),
          ro(SPL_ASSOCIATED_TOKEN_PROGRAM_ID),
          ro(SYSTEM_PROGRAM_ID),
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'closeMmMintVault' }),
    };
 }
 
 /**
- * **`deregister_mm`** — admin tears down an MM registration (inverse of {@link getRegisterMmIx}).
- *
- * **Rust:** `aggregator::instructions::deregister_mm::process` (`DEREGISTER_MM_IX_DISCRIMINATOR` = 3). No payload after router discriminator.
- *
- * @param aggregatorAdmin - **TS:** `Address` — aggregator config authority (writable signer). **Rust:** `aggregator_admin`.
- * @param mmAdmin - **TS:** `Address` — MM admin (writable); receives closed-account rent. **Rust:** `mm_admin`, verified against MM config PDA.
- * @param mmProgram - **TS:** `Address` — MM program id to remove from the list.
- * @returns **`Promise<Instruction>`** — 16 account metas; liability tokens move to MM collateral ATA, then encumbrance PDA and liability ATA close.
+ * **`deregister_mm`** — remove the MM from `mm_list_pda` and close its `mm_info_pda`
+ * (mint vaults must be closed first via {@link getCloseMmMintVaultIx}).
  */
 export async function getDeregisterMmIx(
    aggregatorAdmin: Address,
    mmAdmin: Address,
    mmProgram: Address,
-   mint: Address,
+   signer: 'aggregator' | 'mm' = 'aggregator',
 ): Promise<Instruction> {
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
-   const mmLiabilityAta = await getAta(
-      mmEncumbrancePda,
-      mint,
-      SPL_TOKEN_PROGRAM_ID,
-      SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
-   );
    const [configPda] = await getConfigPda();
    const [mmListPda] = await getMmListPda();
-   const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [mmQuoteBuffer] = await getMmQuoteBufferPda(mmProgram);
-   const [mmParlayQuoteBuffer] = await getMmParlayQuoteBufferPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
-         ws(aggregatorAdmin),
-         rw(mmAdmin),
+         signer === 'aggregator' ? ws(aggregatorAdmin) : rw(aggregatorAdmin),
+         signer === 'mm' ? ws(mmAdmin) : rw(mmAdmin),
          ro(mmProgram),
          ro(mmConfigPda),
-         rw(mmEncumbrancePda),
-         rw(mmLiabilityAta),
          ro(configPda),
          rw(mmListPda),
-         ro(mint),
-         ro(SPL_TOKEN_PROGRAM_ID),
-         ro(SPL_ASSOCIATED_TOKEN_PROGRAM_ID),
          ro(SYSVAR_RENT_ID),
          ro(SYSTEM_PROGRAM_ID),
-         rw(mmTokenAta),
-         ro(mmQuoteBuffer),
-         ro(mmParlayQuoteBuffer),
+         rw(mmInfoPda),
+         ro(CLOCK_ID),
       ],
       data: encodeAggregatorInstructionData({ kind: 'deregisterMm' }),
    };
@@ -1034,7 +1035,7 @@ export async function getInitFreebetIssuerIx(auth: Address): Promise<Instruction
 }
 
 /**
- * **`remove_freebet_issuer`** — close the issuer PDA (`open_count` must be 0).
+ * **`remove_freebet_issuer`** — close the issuer PDA when `open_count` is 0.
  *
  * **Rust:** `promo_issuer::process_remove` (`REMOVE_FREEBET_ISSUER_IX_DISCRIMINATOR` = 161). No payload.
  * Close every issuer ATA with {@link getClosePromoIssuerAtaIx} first.
@@ -1212,11 +1213,12 @@ async function cashoutEscrowAccountMetas(
    origBetId: bigint,
    delay: boolean,
    mint: Address,
+   isParlay: boolean,
 ): Promise<[{ address: Address; role: AccountRole }, { address: Address; role: AccountRole }]> {
+   const [escrowPda] = await getCashoutEscrowPda(user, origBetId, isParlay);
    if (!delay) {
-      return [rw(SYSTEM_PROGRAM_ID), rw(SYSTEM_PROGRAM_ID)];
+      return [ro(escrowPda), ro(SYSTEM_PROGRAM_ID)];
    }
-   const [escrowPda] = await getCashoutEscrowPda(user, origBetId);
    return [rw(escrowPda), rw(await getAta(escrowPda, mint))];
 }
 
@@ -1252,7 +1254,7 @@ export async function getFillBetIx(
    const accounts: { address: Address; role: AccountRole }[] = [];
    const baseAccounts = [
       ws(feepayer),
-      ro(signalSigner),
+      signalRo(signalSigner),
       rs(user),
       rw(userAta),
       rw(betPda),
@@ -1279,9 +1281,15 @@ export async function getFillBetIx(
          SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
       );
       const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-      const nettingPda = hasActiveNetting
-         ? (await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0]
-         : SYSTEM_PROGRAM_ID;
+      const [mmInfoPda] = await getMmInfoPda(mmProgram);
+      const nettingPdaMeta = hasActiveNetting
+         ? rw((await getNettingPda(
+               mmProgram, 
+               fill.marketId.eventId, 
+               fill.marketId.operator, 
+               mint
+            ))[0])
+         : ro(SYSTEM_PROGRAM_ID);
       accounts.push(
          ro(mmProgram),
          rw(mmConfigPda),
@@ -1291,7 +1299,8 @@ export async function getFillBetIx(
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
-         rw(nettingPda),
+         nettingPdaMeta,
+         ro(mmInfoPda),
       );
    }
    return {
@@ -1334,14 +1343,15 @@ export async function getFillRfqBetIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const nettingPda = hasActiveNetting
-      ? (await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0]
-      : SYSTEM_PROGRAM_ID;
+   const nettingPdaMeta = hasActiveNetting
+      ? rw((await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0])
+      : ro(SYSTEM_PROGRAM_ID);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         ro(signalSigner),
+         signalRo(signalSigner),
          rs(user),
          rw(userAta),
          rw(betPda),
@@ -1360,7 +1370,8 @@ export async function getFillRfqBetIx(
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
-         rw(nettingPda),
+         nettingPdaMeta,
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({
          kind: 'fillRfqBet',
@@ -1395,11 +1406,12 @@ export async function getFillRfqParlayIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         ro(signalSigner),
+         signalRo(signalSigner),
          rs(user),
          rw(userAta),
          rw(betPda),
@@ -1416,6 +1428,7 @@ export async function getFillRfqParlayIx(
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({
          kind: 'fillRfqParlay',
@@ -1462,7 +1475,7 @@ export async function getFreebetFillBetIx(
    const [configPda] = await getConfigPda();
    const accounts: { address: Address; role: AccountRole }[] = [
       ws(feepayer),
-      ro(signalSigner),
+      signalRo(signalSigner),
       rs(user),
       ro(issuerPda),
       rw(issuerAta),
@@ -1490,9 +1503,10 @@ export async function getFreebetFillBetIx(
          SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
       );
       const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-      const nettingPda = hasActiveNetting
-         ? (await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0]
-         : SYSTEM_PROGRAM_ID;
+      const [mmInfoPda] = await getMmInfoPda(mmProgram);
+      const nettingPdaMeta = hasActiveNetting
+         ? rw((await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0])
+         : ro(SYSTEM_PROGRAM_ID);
       accounts.push(
          ro(mmProgram),
          rw(mmConfigPda),
@@ -1502,7 +1516,8 @@ export async function getFreebetFillBetIx(
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
-         rw(nettingPda),
+         nettingPdaMeta,
+         ro(mmInfoPda),
       );
    }
    return {
@@ -1547,9 +1562,10 @@ export async function getFreebetFillParlayIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    const accounts = [
       ws(feepayer),
-      ro(signalSigner),
+      signalRo(signalSigner),
       rs(user),
       ro(issuerPda),
       rw(issuerAta),
@@ -1569,6 +1585,7 @@ export async function getFreebetFillParlayIx(
       rw(mmEncumbrancePda),
       rw(liabilityAta),
       rw(mmTokenAta),
+      ro(mmInfoPda),
    ];
    for (let legIdx = 0; legIdx < fill.numLegs; legIdx++) {
       const leg = fill.legs[legIdx]!;
@@ -1587,8 +1604,8 @@ export async function getFreebetFillParlayIx(
  * **`freebet_fill_rfq_bet`** — RFQ single fill funded from the issuer ATA. Signed RFQ payload is unprefixed.
  *
  * **Rust:** `aggregator::instructions::freebet_fill_rfq_bet::process` (`FREEBET_FILL_RFQ_BET_IX_DISCRIMINATOR` = 22).
- * Accounts: 15 fixed + 8 MM accounts. Same as {@link getFillRfqBetIx} except `user_ata` is replaced
- * by `issuer_pda` (readonly), `issuer_ata` (writable) and `freebet_pda` (writable) at indices 2–4.
+ * Accounts: 15 fixed + 9 MM accounts. Same as {@link getFillRfqBetIx} except `user_ata` is replaced
+ * by `issuer_pda` (readonly), `issuer_ata` (writable) and `freebet_pda` (writable) at indices 3–5.
  */
 export async function getFreebetFillRfqBetIx(
    fill: FillRfqBetIxData,
@@ -1620,14 +1637,15 @@ export async function getFreebetFillRfqBetIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const nettingPda = hasActiveNetting
-      ? (await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0]
-      : SYSTEM_PROGRAM_ID;
+   const nettingPdaMeta = hasActiveNetting
+      ? rw((await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0])
+      : ro(SYSTEM_PROGRAM_ID);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         ro(signalSigner),
+         signalRo(signalSigner),
          rs(user),
          ro(issuerPda),
          rw(issuerAta),
@@ -1648,7 +1666,8 @@ export async function getFreebetFillRfqBetIx(
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
-         rw(nettingPda),
+         nettingPdaMeta,
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'freebetFillRfqBet', freebetId, data: fill }),
    };
@@ -1688,11 +1707,12 @@ export async function getFreebetFillRfqParlayIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         ro(signalSigner),
+         signalRo(signalSigner),
          rs(user),
          ro(issuerPda),
          rw(issuerAta),
@@ -1711,6 +1731,7 @@ export async function getFreebetFillRfqParlayIx(
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'freebetFillRfqParlay', freebetId, data: fill }),
    };
@@ -1745,7 +1766,7 @@ export async function getBoostedFillBetIx(
    const [configPda] = await getConfigPda();
    const accounts: { address: Address; role: AccountRole }[] = [
       ws(feepayer),
-      ro(signalSigner),
+      signalRo(signalSigner),
       rs(user),
       rw(userAta),
       ro(issuerPda),
@@ -1769,9 +1790,10 @@ export async function getBoostedFillBetIx(
       const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
       const liabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
       const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-      const nettingPda = hasActiveNetting
-         ? (await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0]
-         : SYSTEM_PROGRAM_ID;
+      const [mmInfoPda] = await getMmInfoPda(mmProgram);
+      const nettingPdaMeta = hasActiveNetting
+         ? rw((await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0])
+         : ro(SYSTEM_PROGRAM_ID);
       accounts.push(
          ro(mmProgram),
          rw(mmConfigPda),
@@ -1781,7 +1803,8 @@ export async function getBoostedFillBetIx(
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
-         rw(nettingPda),
+         nettingPdaMeta,
+         ro(mmInfoPda),
       );
    }
    return {
@@ -1818,9 +1841,10 @@ export async function getBoostedFillParlayIx(
    const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
    const liabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    const accounts = [
       ws(feepayer),
-      ro(signalSigner),
+      signalRo(signalSigner),
       rs(user),
       rw(userAta),
       ro(issuerPda),
@@ -1841,6 +1865,7 @@ export async function getBoostedFillParlayIx(
       rw(mmEncumbrancePda),
       rw(liabilityAta),
       rw(mmTokenAta),
+      ro(mmInfoPda),
    ];
    for (let legIdx = 0; legIdx < fill.numLegs; legIdx++) {
       const leg = fill.legs[legIdx]!;
@@ -1884,14 +1909,15 @@ export async function getBoostedFillRfqBetIx(
    const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
    const liabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const nettingPda = hasActiveNetting
-      ? (await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0]
-      : SYSTEM_PROGRAM_ID;
+   const nettingPdaMeta = hasActiveNetting
+      ? rw((await getNettingPda(mmProgram, fill.marketId.eventId, fill.marketId.operator, mint))[0])
+      : ro(SYSTEM_PROGRAM_ID);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         ro(signalSigner),
+         signalRo(signalSigner),
          rs(user),
          rw(userAta),
          ro(issuerPda),
@@ -1913,7 +1939,8 @@ export async function getBoostedFillRfqBetIx(
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
-         rw(nettingPda),
+         nettingPdaMeta,
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'boostedFillRfqBet', boostId, data: fill }),
    };
@@ -1945,11 +1972,12 @@ export async function getBoostedFillRfqParlayIx(
    const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
    const liabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         ro(signalSigner),
+         signalRo(signalSigner),
          rs(user),
          rw(userAta),
          ro(issuerPda),
@@ -1969,6 +1997,7 @@ export async function getBoostedFillRfqParlayIx(
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'boostedFillRfqParlay', boostId, data: fill }),
    };
@@ -1976,7 +2005,7 @@ export async function getBoostedFillRfqParlayIx(
 
 /**
  * **`fill_cashout`** — auction cashout of a single bet; creates cashout ticket (+ optional live escrow).
- * `fillingMm` must be the expected winning MM (cashout PDA seeds); requote via proxy if unsure.
+ * `fillingMm` seeds the cashout PDA.
  * Fixed accounts: **17** (`ticket_feepayer` at index 1). Delay is derived from the ticket + quoted
  * sequence (`cashoutRequiresDelay`). Quoted `eventStateSequence` must be ≥ the ticket sequence.
  * The aggregator spends free liability toward the quoted payment, then CPIs the MM with
@@ -2027,11 +2056,12 @@ export async function getFillCashoutIx(
       fill.origBetId,
       delay,
       mint,
+      false,
    );
    const [configPda] = await getConfigPda();
    const accounts = [
       ws(feepayer),
-      ro(signalSigner),
+      signalRo(signalSigner),
       rw(bet.feepayer),
       rs(user),
       rw(userAta),
@@ -2057,6 +2087,7 @@ export async function getFillCashoutIx(
       const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
       const mmLiabilityAta = await getAta(mmEncumbrancePda, mint);
       const mmTokenAta = await getAta(mmConfigPda, mint);
+      const [mmInfoPda] = await getMmInfoPda(mmProgram);
       accounts.push(
          ro(mmProgram),
          rw(mmConfigPda),
@@ -2066,6 +2097,7 @@ export async function getFillCashoutIx(
          rw(mmEncumbrancePda),
          rw(mmLiabilityAta),
          rw(mmTokenAta),
+         rw(mmInfoPda),
       );
    }
    return {
@@ -2118,6 +2150,7 @@ export async function getFillParlayCashoutIx(
       fill.origBetId,
       delay,
       mint,
+      true,
    );
    const [configPda] = await getConfigPda();
    const [mmConfigPda] = await getMmConfigPda(fillingMm);
@@ -2125,6 +2158,7 @@ export async function getFillParlayCashoutIx(
    const [mmEncumbrancePda] = await getMmEncumbrancePda(fillingMm, mint);
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint);
    const mmTokenAta = await getAta(mmConfigPda, mint);
+   const [mmInfoPda] = await getMmInfoPda(fillingMm);
    const legAccounts: { address: Address; role: AccountRole }[] = [];
    for (const mid of marketIds) {
       const [marketDataPda] = await getMmMarketDataPda(fillingMm, mid);
@@ -2135,7 +2169,7 @@ export async function getFillParlayCashoutIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         ro(signalSigner),
+         signalRo(signalSigner),
          rw(parlay.feepayer),
          rs(user),
          rw(userAta),
@@ -2158,6 +2192,7 @@ export async function getFillParlayCashoutIx(
          rw(mmEncumbrancePda),
          rw(mmLiabilityAta),
          rw(mmTokenAta),
+         rw(mmInfoPda),
          ...legAccounts,
       ],
       data: encodeAggregatorInstructionData({ kind: 'fillParlayCashout', data: fill }),
@@ -2206,6 +2241,7 @@ export async function getFillRfqCashoutIx(
       fill.origBetId,
       delay,
       mint,
+      false,
    );
    const [configPda] = await getConfigPda();
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -2214,11 +2250,12 @@ export async function getFillRfqCashoutIx(
    const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint);
    const mmTokenAta = await getAta(mmConfigPda, mint);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         ro(signalSigner),
+         signalRo(signalSigner),
          rw(bet.feepayer),
          rs(user),
          rw(userAta),
@@ -2242,6 +2279,7 @@ export async function getFillRfqCashoutIx(
          rw(mmEncumbrancePda),
          rw(mmLiabilityAta),
          rw(mmTokenAta),
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'fillRfqCashout', data: fill }),
    };
@@ -2250,8 +2288,8 @@ export async function getFillRfqCashoutIx(
 /**
  * **`fill_rfq_parlay_cashout`** — RFQ cashout of a parlay ticket (one MM).
  *
- * Same first **17** accounts as {@link getFillCashoutIx}, then **exactly 5** MM
- * accounts (program, config, encumbrance, liability ATA, MM ATA). No per-leg
+ * Same first **18** fixed accounts as other cashouts, then **exactly 6** MM
+ * accounts (program, config, encumbrance, liability ATA, MM ATA, RFQ register). No per-leg
  * market-data / event-state accounts — legs are in the signed RFQ message.
  * Signed `maxPayment` is the full cash; the MM CPI `amount_to_send` is the remainder after free liability.
  *
@@ -2294,17 +2332,19 @@ export async function getFillRfqParlayCashoutIx(
       fill.origBetId,
       delay,
       mint,
+      true,
    );
    const [configPda] = await getConfigPda();
    const [mmConfigPda] = await getMmConfigPda(fillingMm);
    const [mmEncumbrancePda] = await getMmEncumbrancePda(fillingMm, mint);
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint);
    const mmTokenAta = await getAta(mmConfigPda, mint);
+   const [mmInfoPda] = await getMmInfoPda(fillingMm);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         ro(signalSigner),
+         signalRo(signalSigner),
          rw(parlay.feepayer),
          rs(user),
          rw(userAta),
@@ -2326,6 +2366,7 @@ export async function getFillRfqParlayCashoutIx(
          rw(mmEncumbrancePda),
          rw(mmLiabilityAta),
          rw(mmTokenAta),
+         rw(mmInfoPda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'fillRfqParlayCashout', data: fill }),
    };
@@ -2346,7 +2387,7 @@ export async function getClaimCashoutEscrowIx(
 ): Promise<Instruction> {
    const user = escrow.owner;
    const userAta = await getAta(user, mint);
-   const [escrowPda] = await getCashoutEscrowPda(user, escrow.origBetId);
+   const [escrowPda] = await getCashoutEscrowPda(user, escrow.origBetId, escrow.isParlay);
    const escrowAta = await getAta(escrowPda, mint);
    const [originalBetPda] = escrow.isParlay
       ? await getParlayBetPda(user, escrow.origBetId)
@@ -2401,7 +2442,7 @@ export async function getRevertCashoutIx(
       ? await getCashoutParlayPda(escrow.marketMaker, escrow.cashoutId)
       : await getCashoutPda(escrow.marketMaker, escrow.cashoutId);
    const cashoutAta = await getAta(cashoutPda, mint);
-   const [escrowPda] = await getCashoutEscrowPda(user, escrow.origBetId);
+   const [escrowPda] = await getCashoutEscrowPda(user, escrow.origBetId, escrow.isParlay);
    const escrowAta = await getAta(escrowPda, mint);
    const [mmConfigPda] = await getMmConfigPda(escrow.marketMaker);
    const [mmEncumbrancePda] = await getMmEncumbrancePda(escrow.marketMaker, mint);
@@ -2465,7 +2506,7 @@ export async function getGetCashoutQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID), ro(originalBetPda), ...perMarketMakerAccounts],
+      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID), ro(originalBetPda), ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({ kind: 'getCashoutQuoteProxy', data: quote }),
    };
 }
@@ -2501,14 +2542,14 @@ export async function getGetParlayCashoutQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID), ro(originalParlayPda), ...perMarketMakerAccounts],
+      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID), ro(originalParlayPda), ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({ kind: 'getParlayCashoutQuoteProxy', data: quote }),
    };
 }
 
 /**
  * **`settle_bet`** for a cashout ticket — same discriminator as {@link getSettleBetIx}.
- * Payout lands in the filling MM **liability ATA**; escrow is `["cashout_escrow", origOwner, origBetId]`;
+ * Payout lands in the filling MM **liability ATA**; escrow is `["cashout_escrow", origOwner, origBetId, 0]`;
  * `dest_encumbrance` is the filling MM encumbrance PDA.
  */
 export async function getSettleCashoutIx(
@@ -2528,7 +2569,7 @@ export async function getSettleCashoutIx(
    const [encumbrancePda] = await getMmEncumbrancePda(cashout.mm, mint);
    const liabilityAta = await getAta(encumbrancePda, mint);
    const [configPda] = await getConfigPda();
-   const [cashoutEscrowPda] = await getCashoutEscrowPda(cashout.origOwner, cashout.origBetId);
+   const [cashoutEscrowPda] = await getCashoutEscrowPda(cashout.origOwner, cashout.origBetId, false);
    const baseAccounts = [
       rs(signer),
       rw(cashoutPda),
@@ -2583,7 +2624,7 @@ export async function getSettleCashoutParlayIx(
    const [mmConfigPda] = await getMmConfigPda(cashout.originalFillerAddress);
    const [mmEncumbrancePda] = await getMmEncumbrancePda(cashout.originalFillerAddress, mint);
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint);
-   const [cashoutEscrowPda] = await getCashoutEscrowPda(cashout.origOwner, cashout.origBetId);
+   const [cashoutEscrowPda] = await getCashoutEscrowPda(cashout.origOwner, cashout.origBetId, true);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
@@ -2642,7 +2683,7 @@ export async function getGetQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID),
+      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
          kind: 'getQuoteProxy',
@@ -2693,7 +2734,7 @@ export async function getGetMarketQuotesProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID),
+      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
          kind: 'getMarketQuotesProxy',
@@ -2738,7 +2779,7 @@ export async function getGetParlayQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), ro(signalSigner), ro(CLOCK_ID),
+      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
          kind: 'getParlayQuoteProxy',
@@ -2780,9 +2821,10 @@ export async function getFillParlayIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    const accounts = [
       ws(feepayer),
-      ro(signalSigner),
+      signalRo(signalSigner),
       rs(user),
       rw(userAta),
       rw(betPda),
@@ -2800,6 +2842,7 @@ export async function getFillParlayIx(
       rw(mmEncumbrancePda),
       rw(liabilityAta),
       rw(mmTokenAta),
+      ro(mmInfoPda),
    ];
 
    for (let legIdx = 0; legIdx < fill.numLegs; legIdx++) {
@@ -2850,7 +2893,7 @@ export async function getMmGetQuoteParlayIx(
    const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
-      ro(signalSigner),
+      signalRo(signalSigner),
       ro(CLOCK_ID),
       ro(mmConfigPda),
       rw(mmParlayQuoteBufferPda),
@@ -2904,7 +2947,7 @@ export async function getMmGetQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         ro(signalSigner),
+         signalRo(signalSigner),
          ro(CLOCK_ID),
          ro(marketDataPda),
          ro(eventStatePda),
@@ -2951,7 +2994,7 @@ export async function getMmGetCashoutQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         ro(signalSigner),
+         signalRo(signalSigner),
          ro(CLOCK_ID),
          ro(marketDataPda),
          ro(eventStatePda),
@@ -2991,11 +3034,12 @@ export async function getMmFillCashoutQuoteIx(
    const [eventStatePda] = await getEventStatePda(mmProgram, params.marketId.eventId);
    const [mmQuoteBufferPda] = await getMmQuoteBufferPda(mmProgram);
    const mmTokenAta = await getAta(mmConfigPda, mint);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(CONFIG_PDA),
+         rs(mmInfoPda),
          rw(marketDataPda),
          rw(eventStatePda),
          rw(mmConfigPda),
@@ -3044,7 +3088,7 @@ export async function getMmGetCashoutQuoteParlayIx(
    const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
-      ro(signalSigner),
+      signalRo(signalSigner),
       ro(CLOCK_ID),
       ro(mmConfigPda),
       rw(mmParlayQuoteBufferPda),
@@ -3083,11 +3127,12 @@ export async function getMmFillCashoutParlayQuoteIx(
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const mmTokenAta = await getAta(mmConfigPda, mint);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    return {
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         rs(CONFIG_PDA),
+         rs(mmInfoPda),
          rw(mmConfigPda),
          rw(mmParlayQuoteBufferPda),
          rw(mmTokenAta),
@@ -3181,7 +3226,7 @@ export async function getSettleBetIx(
    const betAta = await getAta(betPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const userAta = await getAta(user, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const [configPda] = await getConfigPda();
-   const [cashoutEscrowPda] = await getCashoutEscrowPda(user, bet.betId);
+   const [cashoutEscrowPda] = await getCashoutEscrowPda(user, bet.betId, false);
    const baseAccounts = [
       rs(signer),
       rw(betPda),
@@ -3249,7 +3294,7 @@ export async function getSettleParlayIx(
    const [mmConfigPda] = await getMmConfigPda(parlay.fillerAddress);
    const [mmEncumbrancePda] = await getMmEncumbrancePda(parlay.fillerAddress, mint);
    const mmLiabilityTokenAccount = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [cashoutEscrowPda] = await getCashoutEscrowPda(user, parlay.betId);
+   const [cashoutEscrowPda] = await getCashoutEscrowPda(user, parlay.betId, true);
    const accounts = [
       rs(signer),
       rw(betPda),
@@ -3633,6 +3678,68 @@ export async function getCloseNettingAccountIx(
 }
 
 /**
+ * **`create_mm_auth`** — migration instruction for existing online market makers.
+ * Creates `mm_info_pda`, counts `open_vaults` from each verified `(mint, encumbrance)` pair,
+ * copies & closes the legacy `["rfq_register", mm_program]` PDA if present.
+ */
+export async function getCreateMmAuthIx(
+   authority: Address,
+   mmProgram: Address,
+   blacklisted: boolean,
+   mints: readonly Address[] = [],
+   hasLegacyRfqRegister: boolean = false,
+): Promise<Instruction> {
+   const [configPda] = await getConfigPda();
+   const [mmListPda] = await getMmListPda();
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const legacyMeta = hasLegacyRfqRegister
+      ? rw((await getLegacyRfqRegisterPda(mmProgram))[0])
+      : ro(SYSTEM_PROGRAM_ID);
+   const vaultAccounts: { address: Address; role: AccountRole }[] = [];
+   for (const mint of mints) {
+      const [encPda] = await getMmEncumbrancePda(mmProgram, mint);
+      vaultAccounts.push(ro(mint), ro(encPda));
+   }
+   return {
+      programAddress: AGGREGATOR_PROGRAM_ID,
+      accounts: [
+         ws(authority),
+         ro(mmProgram),
+         ro(configPda),
+         ro(mmListPda),
+         rw(mmInfoPda),
+         legacyMeta,
+         ro(SYSVAR_RENT_ID),
+         ro(SYSTEM_PROGRAM_ID),
+         ...vaultAccounts,
+      ],
+      data: encodeAggregatorInstructionData({ kind: 'createMmAuth', blacklisted }),
+   };
+}
+
+/**
+ * **`set_mm_blacklist`** — aggregator admin sets `blacklisted` (`0` = active, `1` = blacklisted) on `mm_info_pda`.
+ */
+export async function getSetMmBlacklistIx(
+   authority: Address,
+   mmProgram: Address,
+   blacklisted: boolean,
+): Promise<Instruction> {
+   const [configPda] = await getConfigPda();
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   return {
+      programAddress: AGGREGATOR_PROGRAM_ID,
+      accounts: [
+         rs(authority),
+         ro(configPda),
+         ro(mmProgram),
+         rw(mmInfoPda),
+      ],
+      data: encodeAggregatorInstructionData({ kind: 'setMmBlacklist', blacklisted }),
+   };
+}
+
+/**
  * **`withdraw_from_liability_account`** — MM admin pulls free liability vault balance to the MM collateral token account (subject to encumbrance accounting on-chain).
  *
  * **Rust:** `aggregator::instructions::withdraw_from_liability_account::process` (`WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR` = 150). Data: `amount: u64` (LE) after discriminator.
@@ -3703,7 +3810,7 @@ export async function getMessageIx(marketOperator: Address, message: Uint8Array)
  *
  * @param admin - **TS:** `Address` — config admin (writable signer). **Rust:** `admin` (writable signer).
  * @param pda - **TS:** `Address` — PDA to close. **Rust:** `pda` (writable).
- * @returns **`Promise<Instruction>`** — four accounts: admin, config PDA (readonly), target PDA, system program. **Note:** production deployments should gate or omit this ix.
+ * @returns four accounts: admin, config PDA, target PDA, system program
  */
 export async function getForceClosePdaIx(admin: Address, pda: Address): Promise<Instruction> {
    const [configPda] = await getConfigPda();
@@ -3728,9 +3835,21 @@ export type AggregatorInstructionInput =
    | { kind: 'initProgram'; admin: Address }
    | { kind: 'changeConfigStatus'; status: 0 | 1; admin: Address }
    | { kind: 'registerMm'; mmAdmin: Address; mmProgram: Address }
-   | { kind: 'deregisterMm'; aggregatorAdmin: Address; mmAdmin: Address; mmProgram: Address; mint: Address }
+   | {
+        kind: 'deregisterMm';
+        aggregatorAdmin: Address;
+        mmAdmin: Address;
+        mmProgram: Address;
+        signer?: 'aggregator' | 'mm';
+     }
    | { kind: 'initMmMintVault'; mmAdmin: Address; mmProgram: Address; mint: Address }
-   | { kind: 'closeMmMintVault'; mmAdmin: Address; mmProgram: Address; mint: Address }
+   | {
+        kind: 'closeMmMintVault';
+        authority: Address;
+        mmAdmin: Address;
+        mmProgram: Address;
+        mint: Address;
+     }
    | { kind: 'initFreebetIssuer'; auth: Address }
    | { kind: 'removeFreebetIssuer'; auth: Address }
    | { kind: 'createPromoIssuerAta'; auth: Address; mint: Address }
@@ -3747,6 +3866,7 @@ export type AggregatorInstructionInput =
         user: Address;
         mmPrograms: readonly Address[];
         hasActiveNetting: boolean;
+        signalSigner?: Address;
      }
    | {
         kind: 'fillParlay';
@@ -3754,6 +3874,7 @@ export type AggregatorInstructionInput =
         feepayer: Address;
         user: Address;
         mmProgram: Address;
+        signalSigner?: Address;
      }
    | {
         kind: 'fillRfqBet';
@@ -3762,6 +3883,7 @@ export type AggregatorInstructionInput =
         user: Address;
         mmProgram: Address;
         hasActiveNetting: boolean;
+        signalSigner?: Address;
      }
    | {
         kind: 'fillRfqParlay';
@@ -3769,6 +3891,7 @@ export type AggregatorInstructionInput =
         feepayer: Address;
         user: Address;
         mmProgram: Address;
+        signalSigner?: Address;
      }
    | {
         kind: 'freebetFillBet';
@@ -3779,6 +3902,7 @@ export type AggregatorInstructionInput =
         freebetId: number;
         mmPrograms: readonly Address[];
         hasActiveNetting: boolean;
+        signalSigner?: Address;
      }
    | {
         kind: 'freebetFillParlay';
@@ -3788,6 +3912,7 @@ export type AggregatorInstructionInput =
         issuerAuth: Address;
         freebetId: number;
         mmProgram: Address;
+        signalSigner?: Address;
      }
    | {
         kind: 'freebetFillRfqBet';
@@ -3798,6 +3923,7 @@ export type AggregatorInstructionInput =
         freebetId: number;
         mmProgram: Address;
         hasActiveNetting: boolean;
+        signalSigner?: Address;
      }
    | {
         kind: 'freebetFillRfqParlay';
@@ -3807,6 +3933,7 @@ export type AggregatorInstructionInput =
         issuerAuth: Address;
         freebetId: number;
         mmProgram: Address;
+        signalSigner?: Address;
      }
    | {
         kind: 'boostedFillBet';
@@ -3817,6 +3944,7 @@ export type AggregatorInstructionInput =
         boostId: number;
         mmPrograms: readonly Address[];
         hasActiveNetting: boolean;
+        signalSigner?: Address;
      }
    | {
         kind: 'boostedFillParlay';
@@ -3826,6 +3954,7 @@ export type AggregatorInstructionInput =
         issuerAuth: Address;
         boostId: number;
         mmProgram: Address;
+        signalSigner?: Address;
      }
    | {
         kind: 'boostedFillRfqBet';
@@ -3836,6 +3965,7 @@ export type AggregatorInstructionInput =
         boostId: number;
         mmProgram: Address;
         hasActiveNetting: boolean;
+        signalSigner?: Address;
      }
    | {
         kind: 'boostedFillRfqParlay';
@@ -3845,6 +3975,7 @@ export type AggregatorInstructionInput =
         issuerAuth: Address;
         boostId: number;
         mmProgram: Address;
+        signalSigner?: Address;
      }
    | {
         kind: 'fillCashout';
@@ -3854,6 +3985,7 @@ export type AggregatorInstructionInput =
         marketId: MarketId;
         fillingMm: Address;
         mmPrograms: readonly Address[];
+        signalSigner?: Address;
      }
    | {
         kind: 'fillParlayCashout';
@@ -3862,6 +3994,7 @@ export type AggregatorInstructionInput =
         parlay: ParlayBetAccountData;
         marketIds: MarketId[];
         fillingMm: Address;
+        signalSigner?: Address;
      }
    | {
         kind: 'fillRfqCashout';
@@ -3870,6 +4003,7 @@ export type AggregatorInstructionInput =
         bet: BetAccountData;
         marketId: MarketId;
         mmProgram: Address;
+        signalSigner?: Address;
      }
    | {
         kind: 'fillRfqParlayCashout';
@@ -3878,6 +4012,7 @@ export type AggregatorInstructionInput =
         parlay: ParlayBetAccountData;
         marketIds: MarketId[];
         fillingMm: Address;
+        signalSigner?: Address;
      }
    | {
         kind: 'claimCashoutEscrow';
@@ -3892,18 +4027,21 @@ export type AggregatorInstructionInput =
         quote: FillBetIxData;
         user: Address;
         mmPrograms: readonly Address[];
+        signalSigner?: Address;
      }
    | {
         kind: 'getQuoteProxy';
         quote: FillBetIxData;
         user: Address;
         mmPrograms: readonly Address[];
+        signalSigner?: Address;
      }
    | {
         kind: 'getParlayQuoteProxy';
         quote: FillParlayIxData;
         user: Address;
         mmPrograms: readonly Address[];
+        signalSigner?: Address;
      }
    | {
         kind: 'getCashoutQuoteProxy';
@@ -3911,6 +4049,7 @@ export type AggregatorInstructionInput =
         user: Address;
         marketId: MarketId;
         mmPrograms: readonly Address[];
+        signalSigner?: Address;
      }
    | {
         kind: 'getParlayCashoutQuoteProxy';
@@ -3918,6 +4057,7 @@ export type AggregatorInstructionInput =
         user: Address;
         origLegs: { marketId: MarketId }[];
         mmPrograms: readonly Address[];
+        signalSigner?: Address;
      }
    | {
         kind: 'gradeBets';
@@ -3995,6 +4135,20 @@ export type AggregatorInstructionInput =
         mmProgram: Address;
      }
    | { kind: 'closeNettingAccount'; eventId: EventId; operator: Address; mint: Address; admin: Address; mmProgram: Address }
+   | {
+        kind: 'createMmAuth';
+        authority: Address;
+        mmProgram: Address;
+        blacklisted: boolean;
+        mints?: readonly Address[];
+        hasLegacyRfqRegister?: boolean;
+     }
+   | {
+        kind: 'setMmBlacklist';
+        authority: Address;
+        mmProgram: Address;
+        blacklisted: boolean;
+     }
    | { kind: 'withdrawFromLiabilityAccount'; amount: bigint; mmAdmin: Address; mmProgram: Address; mint: Address }
    | { kind: 'message'; marketOperator: Address; message: Uint8Array }
    | { kind: 'writeArbitraryData'; admin: Address; account: Address; data: Uint8Array }
@@ -4019,11 +4173,16 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
       case 'registerMm':
          return getRegisterMmIx(input.mmAdmin, input.mmProgram);
       case 'deregisterMm':
-         return getDeregisterMmIx(input.aggregatorAdmin, input.mmAdmin, input.mmProgram, input.mint);
+         return getDeregisterMmIx(
+            input.aggregatorAdmin,
+            input.mmAdmin,
+            input.mmProgram,
+            input.signer,
+         );
       case 'initMmMintVault':
          return getInitMmMintVaultIx(input.mmAdmin, input.mmProgram, input.mint);
       case 'closeMmMintVault':
-         return getCloseMmMintVaultIx(input.mmAdmin, input.mmProgram, input.mint);
+         return getCloseMmMintVaultIx(input.authority, input.mmAdmin, input.mmProgram, input.mint);
       case 'initFreebetIssuer':
          return getInitFreebetIssuerIx(input.auth);
       case 'removeFreebetIssuer':
@@ -4049,9 +4208,10 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.user,
             input.mmPrograms,
             input.hasActiveNetting,
+            input.signalSigner,
          );
       case 'fillParlay':
-         return getFillParlayIx(input.fill, input.feepayer, input.user, input.mmProgram);
+         return getFillParlayIx(input.fill, input.feepayer, input.user, input.mmProgram, input.signalSigner);
       case 'fillRfqBet':
          return getFillRfqBetIx(
             input.fill,
@@ -4059,9 +4219,10 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.user,
             input.mmProgram,
             input.hasActiveNetting,
+            input.signalSigner,
          );
       case 'fillRfqParlay':
-         return getFillRfqParlayIx(input.fill, input.feepayer, input.user, input.mmProgram);
+         return getFillRfqParlayIx(input.fill, input.feepayer, input.user, input.mmProgram, input.signalSigner);
       case 'freebetFillBet':
          return getFreebetFillBetIx(
             input.fill,
@@ -4071,6 +4232,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.freebetId,
             input.mmPrograms,
             input.hasActiveNetting,
+            input.signalSigner,
          );
       case 'freebetFillParlay':
          return getFreebetFillParlayIx(
@@ -4080,6 +4242,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.issuerAuth,
             input.freebetId,
             input.mmProgram,
+            input.signalSigner,
          );
       case 'freebetFillRfqBet':
          return getFreebetFillRfqBetIx(
@@ -4090,6 +4253,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.freebetId,
             input.mmProgram,
             input.hasActiveNetting,
+            input.signalSigner,
          );
       case 'freebetFillRfqParlay':
          return getFreebetFillRfqParlayIx(
@@ -4099,6 +4263,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.issuerAuth,
             input.freebetId,
             input.mmProgram,
+            input.signalSigner,
          );
       case 'boostedFillBet':
          return getBoostedFillBetIx(
@@ -4109,6 +4274,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.boostId,
             input.mmPrograms,
             input.hasActiveNetting,
+            input.signalSigner,
          );
       case 'boostedFillParlay':
          return getBoostedFillParlayIx(
@@ -4118,6 +4284,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.issuerAuth,
             input.boostId,
             input.mmProgram,
+            input.signalSigner,
          );
       case 'boostedFillRfqBet':
          return getBoostedFillRfqBetIx(
@@ -4128,6 +4295,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.boostId,
             input.mmProgram,
             input.hasActiveNetting,
+            input.signalSigner,
          );
       case 'boostedFillRfqParlay':
          return getBoostedFillRfqParlayIx(
@@ -4137,6 +4305,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.issuerAuth,
             input.boostId,
             input.mmProgram,
+            input.signalSigner,
          );
       case 'fillCashout':
          return getFillCashoutIx(
@@ -4146,6 +4315,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.marketId,
             input.fillingMm,
             input.mmPrograms,
+            input.signalSigner,
          );
       case 'fillParlayCashout':
          return getFillParlayCashoutIx(
@@ -4154,6 +4324,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.parlay,
             input.marketIds,
             input.fillingMm,
+            input.signalSigner,
          );
       case 'fillRfqCashout':
          return getFillRfqCashoutIx(
@@ -4162,6 +4333,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.bet,
             input.marketId,
             input.mmProgram,
+            input.signalSigner,
          );
       case 'fillRfqParlayCashout':
          return getFillRfqParlayCashoutIx(
@@ -4170,25 +4342,27 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.parlay,
             input.marketIds,
             input.fillingMm,
+            input.signalSigner,
          );
       case 'claimCashoutEscrow':
          return getClaimCashoutEscrowIx(input.feepayer, input.escrow, input.ticket, input.mint);
       case 'revertCashout':
          return getRevertCashoutIx(input.feepayer, input.escrow, input.mint);
       case 'getQuoteProxy':
-         return getGetQuoteProxyIx(input.quote, input.user, input.mmPrograms);
+         return getGetQuoteProxyIx(input.quote, input.user, input.mmPrograms, input.signalSigner);
       case 'getParlayQuoteProxy':
-         return getGetParlayQuoteProxyIx(input.quote, input.user, input.mmPrograms);
+         return getGetParlayQuoteProxyIx(input.quote, input.user, input.mmPrograms, input.signalSigner);
       case 'getMarketQuotesProxy':
-         return getGetMarketQuotesProxyIx(input.quote, input.user, input.mmPrograms);
+         return getGetMarketQuotesProxyIx(input.quote, input.user, input.mmPrograms, input.signalSigner);
       case 'getCashoutQuoteProxy':
-         return getGetCashoutQuoteProxyIx(input.quote, input.user, input.marketId, input.mmPrograms);
+         return getGetCashoutQuoteProxyIx(input.quote, input.user, input.marketId, input.mmPrograms, input.signalSigner);
       case 'getParlayCashoutQuoteProxy':
          return getGetParlayCashoutQuoteProxyIx(
             input.quote,
             input.user,
             input.origLegs,
             input.mmPrograms,
+            input.signalSigner,
          );
       case 'gradeBets':
          return getGradeBetsIx(input.admin, input.betResults, input.betAccounts);
@@ -4238,6 +4412,16 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
          );
       case 'closeNettingAccount':
          return getCloseNettingAccountIx(input.eventId, input.operator, input.mint, input.admin, input.mmProgram);
+      case 'createMmAuth':
+         return getCreateMmAuthIx(
+            input.authority,
+            input.mmProgram,
+            input.blacklisted,
+            input.mints,
+            input.hasLegacyRfqRegister,
+         );
+      case 'setMmBlacklist':
+         return getSetMmBlacklistIx(input.authority, input.mmProgram, input.blacklisted);
       case 'withdrawFromLiabilityAccount':
          return getWithdrawFromLiabilityAccountIx(input.amount, input.mmAdmin, input.mmProgram, input.mint);
       case 'message':

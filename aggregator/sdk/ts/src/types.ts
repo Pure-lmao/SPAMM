@@ -6,9 +6,18 @@ import type { Address, ReadonlyUint8Array } from '@solana/kit';
  * for these values remains `u32` (see `ODDS_SCALE` in `constants.ts`).
  */
 
-import { ADDRESS_LEN, MAX_NUMBER_OF_MMS, MAX_PARLAY_LEGS, MAX_RFQ_PARLAY_LEGS, U32_LEN, U64_LEN } from './constants';
+import {
+   ADDRESS_LEN,
+   MAX_NUMBER_OF_MMS,
+   MAX_PARLAY_LEGS,
+   MAX_RFQ_PARLAY_LEGS,
+   MM_INFO_RFQ_LINES,
+   RFQ_REGISTER_LINES,
+   U32_LEN,
+   U64_LEN,
+} from './constants';
 
-export { MAX_PARLAY_LEGS, MAX_RFQ_PARLAY_LEGS };
+export { MAX_PARLAY_LEGS, MAX_RFQ_PARLAY_LEGS, MM_INFO_RFQ_LINES, RFQ_REGISTER_LINES };
 
 /** Wire sizes from `aggregator/program` packed layouts (`state/ids.rs`, `ZeroPodFixed::SIZE`). */
 export const EVENT_ID_WIRE_SIZE = 11;
@@ -403,12 +412,12 @@ export {
    RFQ_CASHOUT_MESSAGE_KIND,
    RFQ_CASHOUT_PARLAY_MESSAGE_KIND,
 } from './constants.js';
-/** Canonical RFQ bet message: `networkDomain` + `kind` + offer body + `mmProgramId`. */
+/** Canonical RFQ bet message: `networkDomain` + `kind` + offer body + `makerSalt` + `mmProgramId`. */
 export const RFQ_BET_MESSAGE_LEN =
-   1 + 1 + ADDRESS_LEN + U64_LEN + MARKET_ID_WIRE_SIZE + EVENT_GAME_STATE_LEN + 2 + 1 + U64_LEN + U32_LEN + U32_LEN + ADDRESS_LEN;
+   1 + 1 + ADDRESS_LEN + U64_LEN + MARKET_ID_WIRE_SIZE + EVENT_GAME_STATE_LEN + 2 + 1 + U64_LEN + U32_LEN + U32_LEN + U64_LEN + ADDRESS_LEN;
 /** Packed `RfqParlayMessageHeader` (`numLegs` last). */
 export const RFQ_PARLAY_MESSAGE_HEADER_LEN =
-   1 + 1 + ADDRESS_LEN + U64_LEN + U64_LEN + U32_LEN + U32_LEN + ADDRESS_LEN + 1;
+   1 + 1 + ADDRESS_LEN + U64_LEN + U64_LEN + U32_LEN + U32_LEN + U64_LEN + ADDRESS_LEN + 1;
 /** Offset of `numLegs` (immediately before live legs). */
 export const RFQ_PARLAY_NUM_LEGS_OFFSET = RFQ_PARLAY_MESSAGE_HEADER_LEN - 1;
 /** Header without `numLegs`. */
@@ -417,12 +426,12 @@ export const RFQ_PARLAY_MESSAGE_LEN =
    RFQ_PARLAY_MESSAGE_HEADER_LEN + MAX_RFQ_PARLAY_LEGS * PARLAY_LEG_QUOTED_LEN;
 export const rfqParlayMessageLen = (numLegs: number): number =>
    RFQ_PARLAY_MESSAGE_HEADER_LEN + numLegs * PARLAY_LEG_QUOTED_LEN;
-/** RFQ body: `event_state_sequence` + `event_game_state` before `max_stake` / `odds_scaled` / `offer_expiry` (not fill_bet field order). */
+/** RFQ body: `event_state_sequence` + `event_game_state` before `max_stake` / `odds_scaled` / `offer_expiry` / `maker_salt`. */
 export const FILL_RFQ_BET_IX_BODY_LEN =
-   FILL_BET_IX_DATA_LEN - U32_LEN + U64_LEN + U32_LEN + U32_LEN;
+   FILL_BET_IX_DATA_LEN - U32_LEN + U64_LEN + U32_LEN + U32_LEN + U64_LEN;
 export const FILL_RFQ_BET_IX_DATA_LEN = FILL_RFQ_BET_IX_BODY_LEN + RFQ_SIGNATURE_LEN;
-/** Header: betId + amount + odds + maxStake + expiry + numLegs (numLegs last). */
-export const FILL_RFQ_PARLAY_IX_HEADER_LEN = U64_LEN + U64_LEN + U32_LEN + U64_LEN + U32_LEN + 1;
+/** Header: betId + amount + odds + maxStake + expiry + makerSalt + numLegs (numLegs last). */
+export const FILL_RFQ_PARLAY_IX_HEADER_LEN = U64_LEN + U64_LEN + U32_LEN + U64_LEN + U32_LEN + U64_LEN + 1;
 export const fillRfqParlayIxBodyLen = (numLegs: number): number =>
    FILL_RFQ_PARLAY_IX_HEADER_LEN + numLegs * PARLAY_LEG_QUOTED_LEN;
 export const fillRfqParlayIxDataLen = (numLegs: number): number =>
@@ -434,7 +443,7 @@ export const FILL_RFQ_PARLAY_IX_DATA_LEN = FILL_RFQ_PARLAY_IX_BODY_LEN + RFQ_SIG
 /** `CashoutEscrow` packed size (`account_cashout_escrow.rs`). */
 export const CASHOUT_ESCROW_DISCRIMINATOR = 7;
 export const CASHOUT_ESCROW_LEN =
-   1 + 1 + ADDRESS_LEN + ADDRESS_LEN + U64_LEN + U64_LEN + U32_LEN + U64_LEN + U64_LEN + U64_LEN + ADDRESS_LEN + 1;
+   1 + 1 + ADDRESS_LEN + ADDRESS_LEN + U64_LEN + ADDRESS_LEN + U64_LEN + U32_LEN + U64_LEN + U64_LEN + U64_LEN + ADDRESS_LEN + 1;
 
 /** `CashoutAccountHeader` + fillers (`account_cashout.rs`). */
 export const CASHOUT_ACCOUNT_DISCRIMINATOR = 8;
@@ -498,26 +507,63 @@ export const fillParlayCashoutIxDataLen = (numLegs: number): number =>
    FILL_PARLAY_CASHOUT_IX_HEADER_LEN + numLegs * CASHOUT_SNAPSHOT_WIRE_LEN;
 
 export const FILL_RFQ_CASHOUT_IX_BODY_LEN =
-   U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U32_LEN + 2 + EVENT_GAME_STATE_LEN;
+   U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U32_LEN + U64_LEN + 2 + EVENT_GAME_STATE_LEN;
 export const FILL_RFQ_CASHOUT_IX_DATA_LEN = FILL_RFQ_CASHOUT_IX_BODY_LEN + RFQ_SIGNATURE_LEN;
 
 export const FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN =
-   U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U32_LEN + 1;
+   U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U32_LEN + U64_LEN + 1;
 export const fillRfqParlayCashoutIxBodyLen = (numLegs: number): number =>
    FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN + numLegs * CASHOUT_SNAPSHOT_WIRE_LEN;
 export const fillRfqParlayCashoutIxDataLen = (numLegs: number): number =>
    fillRfqParlayCashoutIxBodyLen(numLegs) + RFQ_SIGNATURE_LEN;
 
 export const RFQ_CASHOUT_MESSAGE_LEN =
-   1 + 1 + ADDRESS_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U32_LEN + 2 + EVENT_GAME_STATE_LEN + ADDRESS_LEN;
+   1 +
+   1 +
+   ADDRESS_LEN +
+   U64_LEN +
+   U64_LEN +
+   U64_LEN +
+   U64_LEN +
+   U32_LEN +
+   U64_LEN +
+   2 +
+   EVENT_GAME_STATE_LEN +
+   MARKET_ID_WIRE_SIZE +
+   1 +
+   U64_LEN +
+   U64_LEN +
+   U32_LEN +
+   ADDRESS_LEN;
 /** Packed `RfqCashoutParlayMessageHeader` (`numLegs` last). */
 export const RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN =
-   1 + 1 + ADDRESS_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U32_LEN + ADDRESS_LEN + 1;
+   1 +
+   1 +
+   ADDRESS_LEN +
+   U64_LEN +
+   U64_LEN +
+   U64_LEN +
+   U64_LEN +
+   U32_LEN +
+   U64_LEN +
+   ADDRESS_LEN +
+   U64_LEN +
+   U64_LEN +
+   U32_LEN +
+   ADDRESS_LEN +
+   1;
 export const RFQ_CASHOUT_PARLAY_MESSAGE_FIXED_LEN = RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN - 1;
-export const RFQ_CASHOUT_PARLAY_SNAPSHOT_LEN = CASHOUT_SNAPSHOT_WIRE_LEN;
+/** Trailing cashout-parlay RFQ legs are `ParlayLegQuoted` (ticket identity + live snapshot event state). */
+export const RFQ_CASHOUT_PARLAY_LEG_LEN = PARLAY_LEG_QUOTED_LEN;
 export const rfqCashoutParlayMessageLen = (numLegs: number): number =>
-   RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN + numLegs * CASHOUT_SNAPSHOT_WIRE_LEN;
+   RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN + numLegs * PARLAY_LEG_QUOTED_LEN;
 export const RFQ_CASHOUT_PARLAY_MESSAGE_LEN = rfqCashoutParlayMessageLen(MAX_RFQ_PARLAY_LEGS);
+
+/** `MmInfo` account (`account_mm_info.rs`). */
+export const MM_INFO_DISCRIMINATOR = 13;
+export const RFQ_REGISTER_LINE_LEN = U32_LEN + U64_LEN;
+export const MM_INFO_HEADER_LEN = 1 + 1 + 1 + 1;
+export const MM_INFO_LEN = MM_INFO_HEADER_LEN + MM_INFO_RFQ_LINES * RFQ_REGISTER_LINE_LEN;
 
 export const GET_CASHOUT_QUOTE_IX_WIRE_LEN =
    1 + U64_LEN + U64_LEN + U64_LEN + MARKET_ID_WIRE_SIZE + 1 + EVENT_GAME_STATE_LEN + 2;
@@ -637,6 +683,7 @@ export type CashoutEscrowAccountData = {
    owner: Address;
    feepayer: Address;
    origBetId: bigint;
+   mint: Address;
    cashoutId: bigint;
    timestamp: number;
    amount: bigint;
@@ -726,6 +773,7 @@ export type FillRfqCashoutIxData = {
    minPayout: bigint;
    maxPayment: bigint;
    offerExpiry: number;
+   makerSalt: bigint;
    eventStateSequence: number;
    eventGameState: EventGameState;
    signature: ReadonlyUint8Array;
@@ -738,6 +786,7 @@ export type FillRfqParlayCashoutIxData = {
    minPayout: bigint;
    maxPayment: bigint;
    offerExpiry: number;
+   makerSalt: bigint;
    numLegs: number;
    snapshots: CashoutSnapshot[];
    signature: ReadonlyUint8Array;
@@ -755,8 +804,14 @@ export type RfqCashoutMessageInput = {
    amount: bigint;
    maxPayment: bigint;
    offerExpiry: number;
+   makerSalt: bigint;
    eventStateSequence: number;
    eventGameState: EventGameState;
+   marketId: MarketId;
+   side: number;
+   origAmount: bigint;
+   origPayout: bigint;
+   origTimestamp: number;
    mmProgramId: Address;
 };
 
@@ -769,9 +824,15 @@ export type RfqCashoutParlayMessageInput = {
    amount: bigint;
    maxPayment: bigint;
    offerExpiry: number;
+   makerSalt: bigint;
+   fillerAddress: Address;
+   origAmount: bigint;
+   origPayout: bigint;
+   origTimestamp: number;
    mmProgramId: Address;
    numLegs: number;
-   snapshots: CashoutSnapshot[];
+   /** Ticket identity + live snapshot event state (`ParlayLegQuoted`). */
+   legs: ParlayLegQuoted[];
 };
 
 /** Canonical ed25519 message bytes for a single-bet RFQ quote (`rfq_message.rs`). */
@@ -786,6 +847,7 @@ export type RfqBetMessageInput = {
    maxStake: bigint;
    oddsScaled: bigint;
    offerExpiry: number;
+   makerSalt: bigint;
    mmProgramId: Address;
 };
 
@@ -797,6 +859,7 @@ export type RfqParlayMessageInput = {
    maxStake: bigint;
    oddsScaled: bigint;
    offerExpiry: number;
+   makerSalt: bigint;
    mmProgramId: Address;
    numLegs: number;
    legs: ParlayLegQuoted[];
@@ -812,6 +875,7 @@ export type FillRfqBetIxData = {
    eventGameState: EventGameState;
    maxStake: bigint;
    offerExpiry: number;
+   makerSalt: bigint;
    signature: ReadonlyUint8Array;
 };
 
@@ -821,9 +885,23 @@ export type FillRfqParlayIxData = {
    oddsScaled: bigint;
    maxStake: bigint;
    offerExpiry: number;
+   makerSalt: bigint;
    numLegs: number;
    legs: ParlayLegQuoted[];
    signature: ReadonlyUint8Array;
+};
+
+export type RfqRegisterLine = {
+   expiry: number;
+   makerSalt: bigint;
+};
+
+export type MmInfoAccountData = {
+   discriminator: number;
+   bump: number;
+   blacklisted: boolean;
+   openVaults: number;
+   lines: RfqRegisterLine[];
 };
 
 export type FillRfqBetIxBody = Omit<FillRfqBetIxData, 'signature'>;
@@ -1105,6 +1183,8 @@ export type DecodedAggregatorInstruction =
    | { kind: 'addLineToNettingAccount'; data: AddLineToNettingIxData }
    | { kind: 'removeLineFromNettingAccount'; data: RemoveLineFromNettingIxData }
    | { kind: 'closeNettingAccount'; eventId: EventId; operator: Address; mint: Address }
+   | { kind: 'createMmAuth'; blacklisted: boolean }
+   | { kind: 'setMmBlacklist'; blacklisted: boolean }
    | { kind: 'withdrawFromLiabilityAccount'; amount: bigint }
    | { kind: 'message'; message: Uint8Array }
    | { kind: 'writeArbitraryData'; data: Uint8Array }
@@ -1117,6 +1197,7 @@ export type DecodedAccountData =
    | { kind: 'configAccount'; data: ConfigAccountData }
    | { kind: 'mmEncumbranceAccount'; data: MmEncumbranceAccountData }
    | { kind: 'nettingAccount'; data: NettingAccountData }
+   | { kind: 'mmInfoAccount'; data: MmInfoAccountData }
    | { kind: 'cashoutEscrowAccount'; data: CashoutEscrowAccountData }
    | { kind: 'cashoutAccount'; data: CashoutAccountData }
    | { kind: 'cashoutParlayAccount'; data: CashoutParlayAccountData }

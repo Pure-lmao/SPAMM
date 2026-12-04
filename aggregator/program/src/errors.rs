@@ -75,6 +75,14 @@ pub enum SpammError {
    InvalidBoost = 31,
    /// Market `operator` is not on the boost `allowed_operators` list.
    BoostOperatorNotAllowed = 32,
+   /// RFQ `maker_salt` is already recorded in the MM's RFQ register.
+   RfqMakerIdAlreadyUsed = 33,
+   /// MM RFQ register has no free slots (all lines unexpired).
+   RfqRegisterFull = 34,
+   /// MM is blacklisted on its `mm_info` PDA.
+   MmBlacklisted = 35,
+   /// MM liability ATA balance is below encumbrance (netted win settled before opposing losers).
+   LiabilityUnderwater = 36,
 }
 
 impl From<SpammError> for ProgramError {

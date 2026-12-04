@@ -45,6 +45,7 @@ fn run_fill_rfq_bet(
       max_stake,
       odds_scaled,
       offer_expiry,
+      maker_salt: crate::common::RFQ_MAKER_SALT,
    };
    let ix = fill_rfq_bet_instruction(&data, &signature, bet, bat, &market, mm_netting);
    env.run_ix(ix)

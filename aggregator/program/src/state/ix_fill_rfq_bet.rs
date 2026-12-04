@@ -1,10 +1,8 @@
 use pinocchio::{error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
-use crate::{
-   errors::SpammError,
-};
+use crate::errors::SpammError;
 
 use super::{
    ix_common::{
@@ -28,9 +26,26 @@ pub struct FillRfqBetIxData {
    pub event_game_state: EventGameState,
    pub max_stake: u64,
    pub offer_expiry: u32,
+   pub maker_salt: u64,
 }
 
-pub const FILL_RFQ_BET_IX_BODY_LEN: usize = <FillRfqBetIxData as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(FillRfqBetIxData;
+   bet_id: 8,
+   market_id: crate::state::MARKET_ID_LEN,
+   side: 1,
+   amount: 8,
+   odds_scaled: 4,
+   event_state_sequence: 2,
+   event_game_state: 8,
+   max_stake: 8,
+   offer_expiry: 4,
+   maker_salt: 8,
+);
+
+pub const FILL_RFQ_BET_IX_BODY_LEN: usize = match FillRfqBetIxData::SIZE {
+   Some(n) => n,
+   None => panic!("FillRfqBetIxData must be fixed-size"),
+};
 pub const FILL_RFQ_BET_IX_DATA_LEN: usize = FILL_RFQ_BET_IX_BODY_LEN + IX_ED25519_SIGNATURE_LEN;
 
 impl FillRfqBetIxData {
@@ -41,19 +56,9 @@ impl FillRfqBetIxData {
       if data.len() != FILL_RFQ_BET_IX_DATA_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(&data[..FILL_RFQ_BET_IX_BODY_LEN])
+      let fill_rfq_bet_view = Self::view(&data[..FILL_RFQ_BET_IX_BODY_LEN])
          .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let parsed = Self {
-         bet_id: zc.bet_id.get(),
-         market_id: MarketId::from_zc(&zc.market_id).ok_or(ProgramError::InvalidInstructionData)?,
-         side: zc.side,
-         amount: zc.amount.get(),
-         odds_scaled: zc.odds_scaled.get(),
-         event_state_sequence: zc.event_state_sequence.get(),
-         event_game_state: EventGameState::from_zc(&zc.event_game_state),
-         max_stake: zc.max_stake.get(),
-         offer_expiry: zc.offer_expiry.get(),
-      };
+      let parsed = Self::own(fill_rfq_bet_view);
       const LABEL: &str = "fill_rfq_bet";
       validate_amount_over_min(parsed.amount, 1, LABEL)?;
       if unlikely(parsed.amount > parsed.max_stake) {
@@ -81,20 +86,7 @@ impl FillRfqBetIxData {
       if out.len() != FILL_RFQ_BET_IX_DATA_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = FillRfqBetIxDataZc {
-         bet_id: self.bet_id.into(),
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         amount: self.amount.into(),
-         odds_scaled: self.odds_scaled.into(),
-         event_state_sequence: self.event_state_sequence.into(),
-         event_game_state: self.event_game_state.to_zc(),
-         max_stake: self.max_stake.into(),
-         offer_expiry: self.offer_expiry.into(),
-      };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, &mut out[..FILL_RFQ_BET_IX_BODY_LEN])?;
       out[FILL_RFQ_BET_IX_BODY_LEN..].copy_from_slice(signature);
       Ok(())
    }

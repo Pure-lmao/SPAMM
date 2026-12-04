@@ -25,7 +25,6 @@ use crate::{
 };
 use spamm_aggregator::{
    helpers::verify_invoked_via_aggregator,
-   writers::write_u8_unchecked,
    state::{
       MMQuoteBuffer, MM_QUOTE_BUFFER_LEN,
       mm_quote::MM_QUOTE_BUFFER_DISCRIMINATOR,
@@ -49,7 +48,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
-   verify_invoked_via_aggregator(config_pda)?;
+   verify_invoked_via_aggregator(config_pda, program_id)?;
 
    if unlikely(!mm_config_address_ok(mm_config_pda, program_id)) {
       log!("fill_bet_quote: mm config pda invalid");
@@ -79,11 +78,9 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       event_game_state: ix_data.event_game_state,
       event_state_sequence: ix_data.event_state_sequence,
    };
-   let quote = {
-      let quote_buf = mm_quote_buffer.try_borrow()?;
-      MMQuoteBuffer::decode(quote_buf.as_ref())?
-   };
-   check_quote_matches(&expected, &quote, true)?;
+   let mut buf = mm_quote_buffer.try_borrow_mut()?;
+   let quote = MMQuoteBuffer::view_mut(buf.as_mut())?;
+   check_quote_matches(&expected, quote, true)?;
 
    if likely(ix_data.amount_to_send > 0) {
       transfer_mm_config_signed(
@@ -94,9 +91,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       )?;
    }
 
-   unsafe {
-      write_u8_unchecked(mm_quote_buffer.data_mut_ptr(), MMQuoteBuffer::IS_USED_OFFSET, 1);
-   }
+   quote.set_is_used(1)?;
 
    Ok(())
 }

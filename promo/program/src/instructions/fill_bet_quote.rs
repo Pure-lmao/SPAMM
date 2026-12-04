@@ -22,12 +22,10 @@ use crate::{
    mm_helpers::{check_quote_matches, spamm_ix_wire, verify_aggregator_cpi, verify_market_data_pda},
 };
 use spamm_aggregator::state::FillBetQuoteIxData;
-use spamm_aggregator::state::mm_account_config::MM_CONFIG_PDA_BUMP_OFFSET;
+use spamm_aggregator::state::MmAccountConfig;
 use spamm_aggregator::state::mm_quote::MM_QUOTE_BUFFER_DISCRIMINATOR;
 use spamm_aggregator::state::{MM_ACCOUNT_CONFIG_SEED, MMQuoteBuffer, MM_QUOTE_BUFFER_LEN};
 use crate::state::account_oracle::{ORACLE_SIZE, add_bettor_and_stake, has_allowed, has_bettor, read_max_total_amount, read_total_stake_amount};
-
-const IS_USED_OFFSET: usize = 1;
 
 pub use spamm_aggregator::state::FILL_BET_QUOTE_IX_DISCRIMINATOR;
 
@@ -83,9 +81,8 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    if unlikely(parsed.amount_to_fill == 0) {
-      unsafe {
-         spamm_aggregator::writers::write_u8_unchecked(mm_quote_buffer.data_mut_ptr(), IS_USED_OFFSET, 1);
-      }
+      let mut quote_buf = mm_quote_buffer.try_borrow_mut()?;
+      MMQuoteBuffer::mark_used(quote_buf.as_mut())?;
       return Ok(());
    }
 
@@ -100,11 +97,9 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       event_game_state: parsed.event_game_state,
       event_state_sequence: parsed.event_state_sequence,
    };
-   let quote = {
-      let quote_buf = mm_quote_buffer.try_borrow()?;
-      MMQuoteBuffer::decode(quote_buf.as_ref())?
-   };
-   check_quote_matches(&expected, &quote)?;
+   let mut quote_buf = mm_quote_buffer.try_borrow_mut()?;
+   let quote = MMQuoteBuffer::view_mut(quote_buf.as_mut())?;
+   check_quote_matches(&expected, quote)?;
 
    if unlikely(mm_market_data_pda.data_len() != ORACLE_SIZE as usize) {
       return Err(ProgramError::InvalidAccountData);
@@ -129,9 +124,9 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    if likely(parsed.amount_to_send > 0) {
-      let config_bump = unsafe {
-         spamm_aggregator::readers::read_u8_unchecked(mm_config_pda.data_ptr(), MM_CONFIG_PDA_BUMP_OFFSET)
-      };
+      let config_data = mm_config_pda.try_borrow()?;
+      let config_bump = MmAccountConfig::read_bump(config_data.as_ref())?;
+      drop(config_data);
       let bump_ref = [config_bump];
       let signer_seeds = [
          Seed::from(MM_ACCOUNT_CONFIG_SEED),
@@ -148,9 +143,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       .invoke_signed(&signers)?;
    }
 
-   unsafe {
-      spamm_aggregator::writers::write_u8_unchecked(mm_quote_buffer.data_mut_ptr(), IS_USED_OFFSET, 1);
-   }
+   quote.set_is_used(1)?;
 
    unsafe {
       add_bettor_and_stake(

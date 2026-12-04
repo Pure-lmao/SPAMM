@@ -13,7 +13,10 @@
 use pinocchio::{AccountView, Address, ProgramResult, cpi::{Seed, Signer}, error::ProgramError};
 use pinocchio_log::log;
 use pinocchio_token::instructions::Transfer;
-use spamm_aggregator::{helpers::{get_token_account_balance, verify_mint, verify_signer, verify_token_account, verify_token_program}, state::{MM_ACCOUNT_CONFIG_SEED, mm_account_config::MM_CONFIG_PDA_BUMP_OFFSET}};
+use spamm_aggregator::{
+   helpers::{get_token_account_balance, verify_mint, verify_signer, verify_token_account, verify_token_program},
+   state::{MmAccountConfig, MM_ACCOUNT_CONFIG_SEED},
+};
 
 use crate::mm_helpers::verify_mm_config_auth;
 
@@ -46,8 +49,8 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], _data: &[u8])
    }
 
    let mm_config_pda_data = config_pda.try_borrow()?;
-
-   let config_bump_seed = [mm_config_pda_data[MM_CONFIG_PDA_BUMP_OFFSET]];
+   let bump = MmAccountConfig::read_bump(mm_config_pda_data.as_ref())?;
+   let config_bump_seed = [bump];
    let config_pda_seeds = [
       Seed::from(MM_ACCOUNT_CONFIG_SEED),
       Seed::from(&config_bump_seed),

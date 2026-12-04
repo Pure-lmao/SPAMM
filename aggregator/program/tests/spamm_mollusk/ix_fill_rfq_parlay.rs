@@ -89,6 +89,7 @@ fn fill_rfq_parlay_two_legs_success() {
       max_stake,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -123,6 +124,7 @@ fn fill_rfq_parlay_bad_signature_rejected() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -153,6 +155,7 @@ fn fill_rfq_parlay_odds_below_scale_rejected() {
       max_stake: 50_000_000,
       odds_scaled: bad_odds,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -185,6 +188,7 @@ fn fill_rfq_parlay_leg_odds_product_mismatch_rejected() {
       max_stake: 50_000_000,
       odds_scaled: wrong_combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -217,6 +221,7 @@ fn fill_rfq_parlay_expired_quote() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: 0,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -249,6 +254,7 @@ fn fill_rfq_parlay_amount_exceeds_max_stake() {
       max_stake,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -282,6 +288,7 @@ fn fill_rfq_parlay_replay_bet_id() {
       max_stake,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -323,6 +330,7 @@ fn fill_rfq_parlay_wrong_user_in_signed_message() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -363,6 +371,7 @@ fn fill_rfq_parlay_paused() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -394,6 +403,7 @@ fn fill_rfq_parlay_bad_mm_config() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -439,6 +449,7 @@ fn fill_rfq_parlay_max_legs_success() {
       max_stake,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: n,
       legs: Box::new(table),
    };
@@ -474,6 +485,7 @@ fn craft_rfq_parlay_wire_with_num_legs(
       max_stake,
       odds_scaled,
       offer_expiry,
+      maker_salt: crate::common::RFQ_MAKER_SALT,
       num_legs: 2,
       legs: Box::new(legs),
    };
@@ -481,7 +493,7 @@ fn craft_rfq_parlay_wire_with_num_legs(
    data
       .write_wire_with_signature(signature, &mut w)
       .expect("rfq parlay wire");
-   w[FillRfqParlayIxData::NUM_LEGS_OFFSET] = num_legs;
+   w[spamm_aggregator::state::FILL_RFQ_PARLAY_IX_HEADER_LEN - 1] = num_legs;
    w
 }
 
@@ -558,6 +570,7 @@ fn fill_rfq_parlay_event_rule_violation() {
       max_stake: 50_000_000,
       odds_scaled,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -590,6 +603,7 @@ fn fill_rfq_parlay_insufficient_liquidity() {
       max_stake: 50_000_000,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };
@@ -625,6 +639,7 @@ fn fill_rfq_parlay_grade_settle_e2e() {
       max_stake,
       odds_scaled: combined,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       num_legs: 2,
       legs: Box::new(table),
    };

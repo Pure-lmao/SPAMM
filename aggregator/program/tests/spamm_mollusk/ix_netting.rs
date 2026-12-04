@@ -18,11 +18,14 @@ fn netting_scope_bytes() -> Vec<u8> {
    data
 }
 
+use spamm_aggregator::errors::SpammError;
+
 use crate::common::{
-   admin, assert_ok_record_cu, assert_program_err, assert_netting_pda_initialized, bet_pda_for, bet_token_ata,
-   config_pda, event_id_soccer, fill_bet_instruction, market_spread_pregame, mm_admin, mm_config_pda,
-   mm_program_id, netting_pda_for_event, read_netting_lines_snapshot, read_netting_soccer_header_and_lines,
-   record_cu_success, rent_sysvar_pubkey, system_owned_empty, user, wrong_signer, Env,
+   admin, assert_ok_record_cu, assert_program_err, assert_spamm_err, assert_netting_pda_initialized,
+   bet_pda_for, bet_token_ata, config_pda, event_id_soccer, fill_bet_instruction, market_spread_pregame,
+   mm_admin, mm_config_pda, mm_program_id, netting_pda_for_event, read_netting_lines_snapshot,
+   read_netting_soccer_header_and_lines, record_cu_success, rent_sysvar_pubkey, system_owned_empty, user,
+   wrong_signer, Env,
 };
 
 #[test]
@@ -69,7 +72,7 @@ fn create_netting_twice_fails() {
       ],
    );
    let r = env.run_ix(ix);
-   assert_program_err(&r, ProgramError::InvalidAccountData);
+   assert_spamm_err(&r, SpammError::AccountAlreadyExists);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Settle a graded boosted single (disc 114).
+//! Settle a graded boosted single.
 //! `settle_fillers` pays stake and market-maker profit as a normal bet.
 //! The issuer ATA then pays `actual_profit * boost_bps / 10000`.
 //! `actual_profit` is what the market-maker liability ATAs paid on this settle.
@@ -46,7 +46,7 @@ use crate::{
       verify_config_pda, verify_mint, verify_signer, verify_token_account, verify_token_program,
    },
    instructions::settle_bet::{
-      decode_settle_bet_ticket, settle_fillers, sum_mm_profit_paid, unwind_fillers_encumbrance_after_settle,
+      decode_settle_bet_ticket, settle_fillers, unwind_fillers_encumbrance_after_settle,
       user_stake_from_bet_ata, validate_settle_bet_ticket,
    },
    state::{BetFiller, BET_ACCOUNT_SEED},
@@ -82,7 +82,11 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    verify_clock_sysvar(clock_sysvar)?;
 
    let mut fillers_buf = [const { MaybeUninit::<BetFiller>::uninit() }; MAX_NUMBER_OF_MMS];
-   let ticket = decode_settle_bet_ticket(bet_account, &mut fillers_buf, false)?;
+   let ticket = decode_settle_bet_ticket(
+      bet_account,
+      &mut fillers_buf,
+      Some(crate::errors::SpammError::InvalidBoost),
+   )?;
    let header = ticket.header;
    verify_mint(mint, &header.market_id.mint)?;
    let num_fillers = header.num_fillers as usize;
@@ -106,7 +110,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
 
    let amount_to_stake_dest = user_stake_from_bet_ata(header.result, header.amount)?;
    let bet_ata_start = get_token_account_balance(bet_ata)?;
-   settle_fillers(
+   let actual_profit = settle_fillers(
       &header,
       fillers,
       amount_to_stake_dest,
@@ -125,7 +129,6 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    unwind_fillers_encumbrance_after_settle(&header, fillers, filler_accounts)?;
    crate::helpers::close_pda_return_rent(bet_account, bet_feepayer)?;
 
-   let actual_profit = sum_mm_profit_paid(header.result, fillers)?;
    let now = clock_unix_timestamp_u32(clock_sysvar)?;
    let pay = apply_boost_settle_state(
       header.result,

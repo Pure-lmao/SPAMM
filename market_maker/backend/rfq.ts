@@ -2,12 +2,17 @@ import { sleep } from "bun";
 import { address } from "@solana/kit";
 import {
    encodeRfqSignatureBase64,
+   getBetData,
+   getParlayData,
    marketIdFromJson,
+   newRfqMakerSalt,
    productParlayOdds,
    RFQ_MM_WS_PATH,
    RFQ_NETWORK_DOMAIN,
    signMmHelloAuth,
    signRfqBetQuote,
+   signRfqCashoutParlayQuote,
+   signRfqCashoutQuote,
    signRfqParlayQuote,
    type RfqWsCashoutRequestMessage,
    type RfqWsRequestMessage,
@@ -144,7 +149,7 @@ async function handleMessage(
    }
    if (type === "rfq.cashout.request") {
       const req = raw as RfqWsCashoutRequestMessage;
-      console.log("skip cashout rfq", req.requestId);
+      await quoteCashout(ws, clients, req);
       return;
    }
    if (type !== "rfq.request") {
@@ -185,6 +190,7 @@ async function quoteBet(
 
    if (legs.length === 1) {
       const leg = legs[0]!;
+      const makerSalt = newRfqMakerSalt();
       const signed = await signRfqBetQuote(RFQ_SIGNER, {
          networkDomain: RFQ_NETWORK_DOMAIN,
          user,
@@ -196,6 +202,7 @@ async function quoteBet(
          maxStake,
          oddsScaled: leg.oddsScaled,
          offerExpiry,
+         makerSalt,
          mmProgramId: MM_PROGRAM,
       });
       ws.send(JSON.stringify({
@@ -205,6 +212,7 @@ async function quoteBet(
          maxStake: maxStake.toString(),
          oddsScaled: signed.offer.oddsScaled.toString(),
          offerExpiry,
+         makerSalt: makerSalt.toString(),
          signature: encodeRfqSignatureBase64(signed.signature),
          legOddsScaled: [signed.offer.oddsScaled.toString()],
       }));
@@ -213,6 +221,7 @@ async function quoteBet(
    }
 
    const oddsScaled = productParlayOdds(legs);
+   const makerSalt = newRfqMakerSalt();
    const signed = await signRfqParlayQuote(RFQ_SIGNER, {
       networkDomain: RFQ_NETWORK_DOMAIN,
       user,
@@ -220,6 +229,7 @@ async function quoteBet(
       maxStake,
       oddsScaled,
       offerExpiry,
+      makerSalt,
       mmProgramId: MM_PROGRAM,
       numLegs: legs.length,
       legs,
@@ -231,10 +241,115 @@ async function quoteBet(
       maxStake: maxStake.toString(),
       oddsScaled: signed.offer.oddsScaled.toString(),
       offerExpiry,
+      makerSalt: makerSalt.toString(),
       signature: encodeRfqSignatureBase64(signed.signature),
       legOddsScaled: legs.map((leg) => leg.oddsScaled.toString()),
    }));
    console.log("quoted parlay", req.requestId, signed.offer.oddsScaled.toString(), "legs", legs.length);
+}
+
+async function quoteCashout(
+   ws: WebSocket,
+   clients: ReturnType<typeof createRpcClients>,
+   req: RfqWsCashoutRequestMessage,
+): Promise<void> {
+   const offerExpiry = Math.floor(Date.now() / 1000) + OFFER_TTL_SECS;
+   const user = address(req.user);
+   const origBetId = BigInt(req.origBetId);
+   const cashoutId = BigInt(req.cashoutId);
+   const amount = BigInt(req.amount);
+   const makerSalt = newRfqMakerSalt();
+
+   if (req.snapshots.length === 1) {
+      const snap = req.snapshots[0]!;
+      const bet = await withRpcRetry(() => getBetData(clients.rpc, { user, betId: origBetId }));
+      const market = await withRpcRetry(() => getMmMarketData(clients.rpc, MM_PROGRAM, bet.marketId));
+      const currentOdds = oddsForSide(market.odds0, market.odds1, market.odds2, bet.side);
+      if (currentOdds <= ODDS_SCALE) {
+         throw new Error(`no live odds for cashout mkt=${bet.marketId.mkt} side=${bet.side}`);
+      }
+      const cashedPayout = (bet.payout * amount) / bet.amount;
+      const maxPayment = (cashedPayout * ODDS_SCALE) / currentOdds;
+      const signed = await signRfqCashoutQuote(RFQ_SIGNER, {
+         networkDomain: RFQ_NETWORK_DOMAIN,
+         user,
+         origBetId,
+         cashoutId,
+         amount,
+         maxPayment,
+         offerExpiry,
+         makerSalt,
+         eventStateSequence: snap.eventStateSequence,
+         eventGameState: snap.eventGameState,
+         marketId: bet.marketId,
+         side: bet.side,
+         origAmount: bet.amount,
+         origPayout: bet.payout,
+         origTimestamp: bet.timestamp,
+         mmProgramId: MM_PROGRAM,
+      });
+      ws.send(JSON.stringify({
+         type: "rfq.cashout.quote",
+         requestId: req.requestId,
+         mmProgramId: MM_PROGRAM,
+         maxPayment: maxPayment.toString(),
+         offerExpiry,
+         makerSalt: makerSalt.toString(),
+         signature: encodeRfqSignatureBase64(signed.signature),
+      }));
+      console.log("quoted cashout", req.requestId, maxPayment.toString());
+      return;
+   }
+
+   const parlay = await withRpcRetry(() => getParlayData(clients.rpc, { user, betId: origBetId }));
+   if (req.snapshots.length !== parlay.numLegs) {
+      throw new Error(`cashout snapshots (${req.snapshots.length}) != parlay legs (${parlay.numLegs})`);
+   }
+   let combinedOdds = ODDS_SCALE;
+   for (const leg of parlay.legs) {
+      const market = await withRpcRetry(() => getMmMarketData(clients.rpc, MM_PROGRAM, leg.marketId));
+      const legOdds = oddsForSide(market.odds0, market.odds1, market.odds2, leg.side);
+      if (legOdds <= ODDS_SCALE) {
+         throw new Error(`no live odds for parlay cashout mkt=${leg.marketId.mkt} side=${leg.side}`);
+      }
+      combinedOdds = (combinedOdds * legOdds) / ODDS_SCALE;
+   }
+   const cashedPayout = (parlay.payout * amount) / parlay.amount;
+   const maxPayment = (cashedPayout * ODDS_SCALE) / combinedOdds;
+   const legs = parlay.legs.map((leg, i) => ({
+      marketId: leg.marketId,
+      side: leg.side,
+      eventStateSequence: req.snapshots[i]!.eventStateSequence,
+      eventGameState: req.snapshots[i]!.eventGameState,
+      oddsScaled: leg.oddsScaled,
+   }));
+   const signed = await signRfqCashoutParlayQuote(RFQ_SIGNER, {
+      networkDomain: RFQ_NETWORK_DOMAIN,
+      user,
+      origBetId,
+      cashoutId,
+      amount,
+      maxPayment,
+      offerExpiry,
+      makerSalt,
+      fillerAddress: parlay.fillerAddress,
+      origAmount: parlay.amount,
+      origPayout: parlay.payout,
+      origTimestamp: parlay.timestamp,
+      mmProgramId: MM_PROGRAM,
+      numLegs: parlay.numLegs,
+      legs,
+   });
+   ws.send(JSON.stringify({
+      type: "rfq.cashout.quote",
+      requestId: req.requestId,
+      mmProgramId: MM_PROGRAM,
+      maxPayment: maxPayment.toString(),
+      offerExpiry,
+      makerSalt: makerSalt.toString(),
+      signature: encodeRfqSignatureBase64(signed.signature),
+   }));
+   console.log("quoted parlay cashout", req.requestId, maxPayment.toString(), "legs", parlay.numLegs);
 }
 
 if (import.meta.main === true) {

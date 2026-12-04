@@ -1,9 +1,10 @@
 //! Signed-quote RFQ fill for a single bet (one MM, no quote buffer).
 //!
-//! Accounts: **13** fixed + **8** MM (same fixed prefix as [`super::fill_bet`]).
+//! Accounts: **13** fixed + **9** MM.
+//!
 //! **Fixed (13)**
-//! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 0. `feepayer` (writable signer)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable)
 //! 4. `bet_pda` (writable)
@@ -16,18 +17,21 @@
 //! 11. `system_program` (readonly)
 //! 12. `clock_sysvar` (readonly)
 //!
-//! **MM (8)**
+//! **MM (9)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
-//! 2. `mm_event_state_pda` (writable) — verified via `verify_event_state` before MM `fill_bet_rfq` (MM CPI may still ignore it)
-//! 3. `mm_market_data_pda` (writable) — verified via `verify_mm_market_data_pda` before MM `fill_bet_rfq` (MM may write on fill)
+//! 2. `mm_event_state_pda` (writable)
+//! 3. `mm_market_data_pda` (writable)
 //! 4. `mm_encumbrance_pda` (writable)
 //! 5. `mm_liability_token_account` (writable)
 //! 6. `mm_token_account` (writable)
-//! 7. `mm_netting_pda` (writable) — real netting PDA, or system program if none
+//! 7. `mm_netting_pda` (writable) — netting PDA or system program
+//! 8. `mm_info_pda` (writable)
+//!
+//! Data: [`FillRfqBetIxData`] + ed25519 signature.
 
 use pinocchio::{
-   AccountView, Address, ProgramResult, cpi::{Signer, invoke_signed},
+   AccountView, Address, ProgramResult, cpi::{Seed, Signer, invoke_signed},
    error::ProgramError, hint::unlikely,
    instruction::{InstructionAccount, InstructionView},
 };
@@ -35,13 +39,28 @@ use pinocchio_log::log;
 
 use crate::{
    errors::SpammError, helpers::{
-      min_amount_for_decimals,
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused, get_encumbrance, get_token_account_balance, signal_signer_is_real, verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_netting_pda_or_placeholder, verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program, verify_token_account, verify_token_program,
-      fill_helpers::{compute_liability_shortfall, create_single_bet_account, require_exact_token_increase},
-      freebet_helpers::{odds_in_freebet_range, require_freebet_mm_allowed, require_freebet_operator_allowed, verify_freebet_for_fill},
-   }, instructions::fill_bet::FillBetStake, readers::read_address_ref_unchecked, rfq_verify::verify_rfq_ed25519_signature, state::{
-      BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, BetFiller, FILL_BET_RFQ_IX_DISCRIMINATOR, FillRfqBetIxData, FillRfqIxData, MM_CONFIG_PDA_RFQ_SIGNER_OFFSET, PromoType, account_bet::BetResult, account_netting::{NettingCalc, apply_netting, calculate_netting, ensure_netting_space_for_market}, build_rfq_bet_message, validate_amount_over_min, other::{MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET, config_signer_seeds}, rfq_message::RFQ_BET_MESSAGE_LEN,
-   }, writers::write_u64_le_unchecked,
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused,
+      fill_helpers::{
+         compute_liability_shortfall, create_single_bet_account, require_exact_token_increase,
+      }, freebet_helpers::{
+         odds_in_freebet_range, require_freebet_mm_allowed, require_freebet_operator_allowed,
+         verify_freebet_for_fill,
+      }, get_encumbrance, get_token_account_balance, min_amount_for_decimals,
+      require_positive_reserved_profit, verify_associated_token_program,
+      verify_clock_sysvar, verify_config_pda, verify_event_state, verify_mint, verify_mm_config_pda,
+      verify_mm_encumbrance_pda, verify_mm_info_pda, verify_mm_market_data_pda,
+      verify_mm_program_executable, verify_netting_pda_or_placeholder, verify_rent_sysvar,
+      verify_signal_signer, verify_signer, verify_system_program, verify_token_account,
+      verify_token_program,
+   }, instructions::fill_bet::FillBetStake, rfq_verify::verify_rfq_ed25519_signature, state::{
+      BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, BetFiller, FILL_BET_RFQ_IX_DISCRIMINATOR,
+      FillRfqBetIxData, FillRfqIxData, MM_INFO_SEED, MmAccountConfig, PromoType,
+      account_bet::BetResult,
+      account_mm_info::consume_rfq_maker_salt,
+      account_netting::{NettingCalc, apply_netting, calculate_netting},
+      build_rfq_bet_message, other::MmEncumbrancePdaData, rfq_message::RFQ_BET_MESSAGE_LEN,
+      validate_amount_over_min,
+   },
 };
 
 pub const FILL_RFQ_BET_IX_DISCRIMINATOR: u8 = 12;
@@ -54,9 +73,7 @@ fn verify_rfq_bet_ed25519(
    parsed: &FillRfqBetIxData,
    signature: &[u8; 64],
 ) -> Result<(), ProgramError> {
-   let rfq_signer = unsafe {
-      read_address_ref_unchecked(mm_config_pda.data_ptr(), MM_CONFIG_PDA_RFQ_SIGNER_OFFSET)
-   };
+   let rfq_signer = MmAccountConfig::read_rfq_signer(mm_config_pda.try_borrow()?.as_ref())?;
    let mut message = [0u8; RFQ_BET_MESSAGE_LEN];
    build_rfq_bet_message(
       &mut message,
@@ -69,9 +86,10 @@ fn verify_rfq_bet_ed25519(
       parsed.max_stake,
       parsed.odds_scaled,
       parsed.offer_expiry,
+      parsed.maker_salt,
       mm_program,
    )?;
-   verify_rfq_ed25519_signature(rfq_signer, signature, &message)
+   verify_rfq_ed25519_signature(&rfq_signer, signature, &message)
 }
 
 #[inline(never)]
@@ -151,6 +169,7 @@ pub(crate) fn run_fill_rfq_bet(
       mm_liability_token_account,
       mm_token_account,
       mm_netting_pda,
+      mm_info_pda,
    ] = mm_accounts else {
       log!("fill_rfq_bet: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -201,6 +220,7 @@ pub(crate) fn run_fill_rfq_bet(
       log!("fill_rfq_bet: invalid mm config pda");
       return Err(SpammError::MmNotRegistered.into());
    }
+   let mm_info_bump = verify_mm_info_pda(mm_info_pda, mm_program_account, true)?;
 
    verify_rfq_bet_ed25519(
       user.address(),
@@ -208,6 +228,12 @@ pub(crate) fn run_fill_rfq_bet(
       mm_config_pda,
       &parsed,
       &signature,
+   )?;
+   consume_rfq_maker_salt(
+      mm_info_pda,
+      now,
+      parsed.offer_expiry,
+      parsed.maker_salt,
    )?;
 
    if unlikely(!verify_mm_market_data_pda(
@@ -273,25 +299,24 @@ pub(crate) fn run_fill_rfq_bet(
       return Err(ProgramError::InvalidAccountData);
    };
 
+   let Ok(gross_margin_u64) = calc_potential_profit(amount, odds_scaled) else {
+      log!("fill_rfq_bet: failed to calc potential profit");
+      return Err(ProgramError::InvalidInstructionData);
+   };
+   require_positive_reserved_profit(amount, gross_margin_u64)?;
+
    let netting_calc: Option<NettingCalc> =
       if !mm_netting_pda.is_data_empty() {
-         ensure_netting_space_for_market(mm_netting_pda, &market_id, feepayer, rent_sysvar)?;
          calculate_netting(
             mm_netting_pda,
             &market_id,
             side,
-            amount,
-            odds_scaled,
+            gross_margin_u64,
          )
       } else {
          None
       };
    let is_potentially_netted = netting_calc.is_some();
-
-   let Ok(gross_margin_u64) = calc_potential_profit(amount, odds_scaled) else {
-      log!("fill_rfq_bet: failed to calc potential profit");
-      return Err(ProgramError::InvalidInstructionData);
-   };
    let delta = if is_potentially_netted {
       u64::try_from(netting_calc.map(|c| c.delta).unwrap_or(0)).map_err(|_| {
          log!("fill_rfq_bet: netting delta does not fit u64");
@@ -314,11 +339,10 @@ pub(crate) fn run_fill_rfq_bet(
    let mut fill_ix_buf = [0u8; FillRfqIxData::WIRE_LEN];
    fill_ix_data.write_wire(&mut fill_ix_buf)?;
 
-   let signal_is_signer = signal_signer_is_real(signal_signer);
    let fill_rfq_ix_account_metas = [
       InstructionAccount::new(user.address(), false, false),
-      InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
-      InstructionAccount::new(config_pda.address(), false, true),
+      InstructionAccount::new(signal_signer.address(), false, false),
+      InstructionAccount::new(mm_info_pda.address(), false, true),
       InstructionAccount::new(mm_market_data_pda.address(), true, false),
       InstructionAccount::new(mm_event_state_pda.address(), true, false),
       InstructionAccount::new(mm_config_pda.address(), true, false),
@@ -330,7 +354,7 @@ pub(crate) fn run_fill_rfq_bet(
    let fill_rfq_invoke_accounts = [
       user.as_ref(),
       signal_signer.as_ref(),
-      config_pda.as_ref(),
+      mm_info_pda.as_ref(),
       mm_market_data_pda.as_ref(),
       mm_event_state_pda.as_ref(),
       mm_config_pda.as_ref(),
@@ -339,7 +363,12 @@ pub(crate) fn run_fill_rfq_bet(
       mint.as_ref(),
       token_program.as_ref(),
    ];
-   let seeds = config_signer_seeds();
+   let mm_info_bump_seed = [mm_info_bump];
+   let seeds = [
+      Seed::from(MM_INFO_SEED),
+      Seed::from(mm_program_account.address().as_ref()),
+      Seed::from(&mm_info_bump_seed),
+   ];
    invoke_signed(
       &InstructionView {
          program_id: mm_program_account.address(),
@@ -357,15 +386,12 @@ pub(crate) fn run_fill_rfq_bet(
    )?;
 
    if let Some(NettingCalc { write: netting_write, .. }) = netting_calc {
-      apply_netting(mm_netting_pda, &netting_write)?;
+      apply_netting(mm_netting_pda, &netting_write, feepayer, rent_sysvar)?;
    }
 
-   unsafe {
-      write_u64_le_unchecked(
-         mm_encumbrance_pda.data_mut_ptr(),
-         MM_ENCUMBRANCE_PDA_ENCUMBRANCE_OFFSET,
-         new_outstanding_liability,
-      );
+   {
+      let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
+      MmEncumbrancePdaData::write_encumbrance(enc_data.as_mut(), new_outstanding_liability)?;
    }
 
    let filled_payout = calc_potential_payout(amount, odds_scaled)?;

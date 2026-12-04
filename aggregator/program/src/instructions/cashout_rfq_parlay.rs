@@ -1,10 +1,10 @@
 //! RFQ cashout of a parlay ticket.
 //!
-//! Accounts: **18** then **exactly 5** MM accounts (no per-leg PDAs).
+//! Accounts: **18** fixed + **6** MM.
 //!
 //! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
 //! 3. `user` (readonly signer)
 //! 4. `user_ata` (writable)
@@ -22,29 +22,42 @@
 //! 16. `system_program` (readonly)
 //! 17. `clock_sysvar` (readonly)
 //!
-//! **MM (5)**
+//! **MM (6)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
 //! 2. `mm_encumbrance_pda` (writable)
 //! 3. `mm_liability_token_account` (writable)
 //! 4. `mm_token_account` (writable)
+//! 5. `mm_info_pda` (writable)
+//!
+//! Data: [`FillRfqParlayCashoutIxData`] + ed25519 signature.
 
 use pinocchio::{
-   AccountView, ProgramResult, cpi::{Signer, invoke_signed},
+   AccountView, ProgramResult, cpi::{Seed, Signer, invoke_signed},
    error::ProgramError, instruction::{InstructionAccount, InstructionView},
 };
 use pinocchio_log::log;
 
 use crate::{
-   errors::SpammError, helpers::{
-      clock_unix_timestamp_u32, get_token_account_balance, signal_signer_is_real, verify_mm_config_pda, verify_mm_program_executable, verify_token_account,
+   constants::{MAX_RFQ_PARLAY_LEGS, RFQ_NETWORK_DOMAIN},
+   errors::SpammError,
+   helpers::{
       cashout_helpers::{
-         accept_cashout_payment, cashout_payment_dest, finish_cashout_parlay, maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow, pay_cashout_from_free_liability,
-         validate_parlay_cashout_orig_ticket, verify_cashout_fill_preamble, CashoutFillPreamble, verify_cashout_mm_encumbrance,
-         verify_ticket_feepayer, ParlayCashoutOrigTicket,
+         CashoutFillPreamble, OpenLiveCashoutEscrow, ParlayCashoutOrigTicket, accept_cashout_payment,
+         cashout_payment_dest, finish_cashout_parlay, maybe_open_live_cashout_escrow,
+         pay_cashout_from_free_liability, validate_parlay_cashout_orig_ticket,
+         verify_cashout_fill_preamble, verify_cashout_mm_encumbrance, verify_ticket_feepayer,
       },
-   }, readers::read_address_ref_unchecked, rfq_verify::verify_rfq_ed25519_signature, state::{
-      CashoutSnapshot, FILL_CASHOUT_PARLAY_RFQ_IX_DISCRIMINATOR, FillRfqIxData, FillRfqParlayCashoutIxData, MM_CONFIG_PDA_RFQ_SIGNER_OFFSET, RFQ_CASHOUT_PARLAY_MESSAGE_LEN, build_rfq_cashout_parlay_message, other::config_signer_seeds, rfq_cashout_parlay_message_len,
+      clock_unix_timestamp_u32, get_token_account_balance, verify_mm_config_pda, verify_mm_info_pda,
+      verify_mm_program_executable, verify_token_account,
+   },
+   rfq_verify::verify_rfq_ed25519_signature_parts,
+   state::{
+      account_mm_info::consume_rfq_maker_salt, CashoutSnapshot, FillRfqIxData,
+      FillRfqParlayCashoutIxData, MM_INFO_SEED, MmAccountConfig, ParlayBetAccountData,
+      ParlayLegQuoted, RfqCashoutParlayMessageHeader, FILL_CASHOUT_PARLAY_RFQ_IX_DISCRIMINATOR,
+      PARLAY_LEG_QUOTED_LEN, RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN, RFQ_CASHOUT_PARLAY_MESSAGE_KIND,
+      write_parlay_leg_quoted,
    },
 };
 
@@ -91,27 +104,29 @@ fn run_fill_rfq_parlay_cashout(accounts: &mut [AccountView], data: &[u8]) -> Pro
       clock_unix_timestamp_u32(clock_sysvar)?
    };
    let mut ticket = ParlayCashoutOrigTicket::blank();
-   let (encumbrance_pda_bump, meta) =
-      decode_validate_rfq_parlay_cashout(accounts, data, now, &mut ticket)?;
-   let parsed = FillRfqParlayCashoutIxData::decode_with_signature(data)?.0;
+   let mut snapshots = [CashoutSnapshot::zeroed(); crate::constants::MAX_RFQ_PARLAY_LEGS];
+   let (encumbrance_pda_bump, mm_info_bump, meta) =
+      decode_validate_rfq_parlay_cashout(accounts, data, now, &mut ticket, &mut snapshots)?;
    finish_rfq_parlay_cashout_after_ticket(
       accounts,
       now,
       &ticket,
       encumbrance_pda_bump,
+      mm_info_bump,
       meta,
-      &parsed.snapshots,
+      &snapshots[..meta.num_legs as usize],
    )
 }
 
-/// Owns decoded RFQ ix (~448B) + verifies ed25519 on a deeper frame; writes ticket via out-param.
+/// Owns decoded RFQ ix (~448B) + verifies ed25519 on a deeper frame; writes ticket + snapshots via out-params.
 #[inline(never)]
 fn decode_validate_rfq_parlay_cashout(
    accounts: &mut [AccountView],
    data: &[u8],
    now: u32,
    ticket: &mut ParlayCashoutOrigTicket,
-) -> Result<(u8, RfqParlayCashoutIxMeta), ProgramError> {
+   snapshots_out: &mut [CashoutSnapshot; crate::constants::MAX_RFQ_PARLAY_LEGS],
+) -> Result<(u8, u8, RfqParlayCashoutIxMeta), ProgramError> {
    let (fixed, mm_rest) = accounts.split_at_mut(18);
    let ticket_feepayer = &fixed[2];
    let user = &fixed[3];
@@ -127,14 +142,18 @@ fn decode_validate_rfq_parlay_cashout(
       max_payment: parsed.max_payment,
       num_legs: parsed.num_legs,
    };
-   if mm_rest.len() != 5 {
+   let num_legs = ix_data_meta.num_legs as usize;
+   snapshots_out[..num_legs].copy_from_slice(&parsed.snapshots[..num_legs]);
+   let [
+      mm_program,
+      mm_config,
+      mm_encumbrance_pda,
+      mm_liability_token_account,
+      mm_token_account,
+      mm_info_pda,
+   ] = mm_rest else {
       return Err(ProgramError::NotEnoughAccountKeys);
-   }
-   let mm_program = &mm_rest[0];
-   let mm_config = &mm_rest[1];
-   let mm_encumbrance_pda = &mm_rest[2];
-   let mm_liability_token_account = &mm_rest[3];
-   let mm_token_account = &mm_rest[4];
+   };
 
    validate_parlay_cashout_orig_ticket(
       user,
@@ -150,10 +169,11 @@ fn decode_validate_rfq_parlay_cashout(
       ticket,
    )?;
    verify_ticket_feepayer(ticket_feepayer, &ticket.orig_feepayer)?;
+   verify_mm_program_executable(mm_program)?;
    if !verify_mm_config_pda(mm_config, mm_program) {
       return Err(SpammError::MmNotRegistered.into());
    }
-   verify_mm_program_executable(mm_program)?;
+   let mm_info_bump = verify_mm_info_pda(mm_info_pda, mm_program, true)?;
    if !verify_token_account(false, mm_token_account, mm_config, mint, token_program, true)? {
       return Err(ProgramError::InvalidAccountData);
    }
@@ -172,8 +192,22 @@ fn decode_validate_rfq_parlay_cashout(
    if !accept_cashout_payment(parsed.max_payment, parsed.min_payout, ticket.payout_removed) {
       return Err(SpammError::SlippageExceeded.into());
    }
-   verify_rfq_parlay_cashout_sig(user.address(), mm_program.address(), mm_config, &parsed, &sig)?;
-   Ok((encumbrance_pda_bump, ix_data_meta))
+   verify_rfq_parlay_cashout_sig(
+      user.address(),
+      mm_program.address(),
+      mm_config,
+      bet_pda,
+      ticket,
+      &parsed,
+      &sig,
+   )?;
+   consume_rfq_maker_salt(
+      mm_info_pda,
+      now,
+      parsed.offer_expiry,
+      parsed.maker_salt,
+   )?;
+   Ok((encumbrance_pda_bump, mm_info_bump, ix_data_meta))
 }
 
 /// Ticket borrowed from `run_fill_rfq_parlay_cashout`; ix scalars from `meta` (no second decode).
@@ -183,6 +217,7 @@ fn finish_rfq_parlay_cashout_after_ticket(
    now: u32,
    ticket: &ParlayCashoutOrigTicket,
    encumbrance_pda_bump: u8,
+   mm_info_bump: u8,
    meta: RfqParlayCashoutIxMeta,
    snapshots: &[CashoutSnapshot],
 ) -> ProgramResult {
@@ -217,6 +252,7 @@ fn finish_rfq_parlay_cashout_after_ticket(
    let mm_encumbrance_pda = &mm_rest[2];
    let mm_liability_token_account = &mm_rest[3];
    let mm_token_account = &mm_rest[4];
+   let mm_info_pda = &mm_rest[5];
 
    maybe_open_live_cashout_escrow(&mut OpenLiveCashoutEscrow {
       delay: ticket.delay,
@@ -258,7 +294,8 @@ fn finish_rfq_parlay_cashout_after_ticket(
       payment_dest,
       mint,
       token_program,
-      config_pda,
+      mm_info_pda,
+      mm_info_bump,
       amount_to_send,
    )?;
    finish_cashout_parlay(
@@ -305,7 +342,8 @@ fn invoke_fill_rfq_parlay_cashout_mm(
    payment_dest: &AccountView,
    mint: &AccountView,
    token_program: &AccountView,
-   config_pda: &AccountView,
+   mm_info_pda: &AccountView,
+   mm_info_bump: u8,
    amount_to_send: u64,
 ) -> ProgramResult {
    let cpi = FillRfqIxData {
@@ -314,18 +352,22 @@ fn invoke_fill_rfq_parlay_cashout_mm(
    };
    let mut cpi_buf = [0u8; FillRfqIxData::WIRE_LEN];
    cpi.write_wire(&mut cpi_buf)?;
-   let signal_is_signer = signal_signer_is_real(signal_signer);
    let metas = [
       InstructionAccount::new(user.address(), false, false),
-      InstructionAccount::new(signal_signer.address(), false, signal_is_signer),
-      InstructionAccount::new(config_pda.address(), false, true),
+      InstructionAccount::new(signal_signer.address(), false, false),
+      InstructionAccount::new(mm_info_pda.address(), false, true),
       InstructionAccount::new(mm_config.address(), false, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
       InstructionAccount::new(payment_dest.address(), true, false),
       InstructionAccount::new(mint.address(), false, false),
       InstructionAccount::new(token_program.address(), false, false),
    ];
-   let seeds = config_signer_seeds();
+   let mm_info_bump_seed = [mm_info_bump];
+   let seeds = [
+      Seed::from(MM_INFO_SEED),
+      Seed::from(mm_program.address().as_ref()),
+      Seed::from(&mm_info_bump_seed),
+   ];
    invoke_signed(
       &InstructionView {
          program_id: mm_program.address(),
@@ -335,7 +377,7 @@ fn invoke_fill_rfq_parlay_cashout_mm(
       &[
          user.as_ref(),
          signal_signer.as_ref(),
-         config_pda.as_ref(),
+         mm_info_pda.as_ref(),
          mm_config.as_ref(),
          mm_token_account.as_ref(),
          payment_dest.as_ref(),
@@ -346,29 +388,79 @@ fn invoke_fill_rfq_parlay_cashout_mm(
    )
 }
 
+/// Legs wire lives on the program heap (Solana) / BSS scratch (host) so this frame stays under 4KiB.
+#[inline(always)]
+fn rfq_cashout_parlay_legs_scratch() -> &'static mut [u8] {
+   const LEN: usize = MAX_RFQ_PARLAY_LEGS * PARLAY_LEG_QUOTED_LEN;
+   #[cfg(target_os = "solana")]
+   {
+      // Program heap base (`no_allocator!` / bump region). Safe: verify finishes before any CPI.
+      const HEAP: usize = 0x300000000;
+      unsafe { core::slice::from_raw_parts_mut(HEAP as *mut u8, LEN) }
+   }
+   #[cfg(not(target_os = "solana"))]
+   {
+      static mut SCRATCH: [u8; LEN] = [0u8; LEN];
+      unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) }
+   }
+}
+
+/// Header on stack + legs on heap; verify via parts (same pattern as `fill_rfq_parlay`).
 #[inline(never)]
 fn verify_rfq_parlay_cashout_sig(
    user: &pinocchio::Address,
    mm_program: &pinocchio::Address,
    mm_config: &AccountView,
+   bet_pda: &AccountView,
+   ticket: &ParlayCashoutOrigTicket,
    parsed: &FillRfqParlayCashoutIxData,
    sig: &[u8; 64],
 ) -> ProgramResult {
    let n = parsed.num_legs as usize;
-   let msg_len = rfq_cashout_parlay_message_len(n);
-   let mut msg = [0u8; RFQ_CASHOUT_PARLAY_MESSAGE_LEN];
-   build_rfq_cashout_parlay_message(
-      &mut msg[..msg_len],
-      user,
-      parsed.orig_bet_id,
-      parsed.cashout_id,
-      parsed.amount,
-      parsed.max_payment,
-      parsed.offer_expiry,
-      mm_program,
-      parsed.num_legs,
-      &parsed.snapshots[..n],
-   )?;
-   let rfq_signer = unsafe { read_address_ref_unchecked(mm_config.data_ptr(), MM_CONFIG_PDA_RFQ_SIGNER_OFFSET) };
-   verify_rfq_ed25519_signature(rfq_signer, sig, &msg[..msg_len])
+   let mut header = [0u8; RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN];
+   RfqCashoutParlayMessageHeader {
+      network_domain: RFQ_NETWORK_DOMAIN,
+      kind: RFQ_CASHOUT_PARLAY_MESSAGE_KIND,
+      user: *user,
+      orig_bet_id: parsed.orig_bet_id,
+      cashout_id: parsed.cashout_id,
+      amount: parsed.amount,
+      max_payment: parsed.max_payment,
+      offer_expiry: parsed.offer_expiry,
+      maker_salt: parsed.maker_salt,
+      filler_address: ticket.orig_filler,
+      orig_amount: ticket.orig_amount,
+      orig_payout: ticket.orig_payout,
+      orig_timestamp: ticket.orig_timestamp,
+      mm_program_id: *mm_program,
+      num_legs: parsed.num_legs,
+   }
+   .write_header(&mut header)?;
+
+   let legs_out = rfq_cashout_parlay_legs_scratch();
+   {
+      let raw = bet_pda.try_borrow()?;
+      for i in 0..n {
+         let leg = ParlayBetAccountData::decode_leg(raw.as_ref(), i)?;
+         let quoted = ParlayLegQuoted {
+            market_id: leg.market_id,
+            side: leg.side,
+            event_state_sequence: parsed.snapshots[i].event_state_sequence,
+            event_game_state: parsed.snapshots[i].event_game_state,
+            odds_scaled: leg.odds_scaled,
+         };
+         let off = i * PARLAY_LEG_QUOTED_LEN;
+         write_parlay_leg_quoted(
+            &mut legs_out[off..off + PARLAY_LEG_QUOTED_LEN],
+            core::slice::from_ref(&quoted),
+         )?;
+      }
+   }
+
+   let rfq_signer = MmAccountConfig::read_rfq_signer(mm_config.try_borrow()?.as_ref())?;
+   verify_rfq_ed25519_signature_parts(
+      &rfq_signer,
+      sig,
+      &[&header, &legs_out[..n * PARLAY_LEG_QUOTED_LEN]],
+   )
 }

@@ -15,17 +15,15 @@ pub fn handler(ctx: Context<FillParlayQuote>, rest: WireRest) -> Result<()> {
    invoked_via_aggregator(ctx.accounts.agg_config.as_ref())?;
    let full = rest.with_disc(FILL_QUOTE_PARLAY_IX_DISCRIMINATOR);
    let ix = FillParlayQuoteIxData::decode(&full).map_err(|_| ProgramError::InvalidInstructionData)?;
-   let quote = {
-      let buf = ctx.accounts.parlay_buffer.try_borrow_data()?;
-      MMParlayQuoteBuffer::decode(buf.as_ref()).map_err(|_| ProgramError::InvalidAccountData)?
-   };
-   let n = quote.num_legs as usize;
-   if quote.is_used != 0
-      || !pk_eq_addr(ctx.accounts.user.key, &quote.user_address)
+   let mut buf = ctx.accounts.parlay_buffer.try_borrow_mut_data()?;
+   let quote = MMParlayQuoteBuffer::view_mut(&mut buf).map_err(|_| ProgramError::InvalidAccountData)?;
+   let n = quote.num_legs() as usize;
+   if quote.is_used() != 0
+      || !pk_eq_addr(ctx.accounts.user.key, quote.user_address())
       || n < 2
       || n > MAX_PARLAY_LEGS
-      || ix.amount_to_fill > quote.max_amount
-      || quote.odds_scaled != ix.odds_scaled
+      || ix.amount_to_fill > quote.max_amount()
+      || quote.odds_scaled() != ix.odds_scaled
    {
       return Err(TemplateError::QuoteMismatch.into());
    }
@@ -37,6 +35,6 @@ pub fn handler(ctx: Context<FillParlayQuote>, rest: WireRest) -> Result<()> {
       ctx.accounts.token_program.as_ref(),
       ix.amount_to_send,
    )?;
-   ctx.accounts.parlay_buffer.try_borrow_mut_data()?[MMParlayQuoteBuffer::IS_USED_OFFSET] = 1;
+   quote.set_is_used(1).map_err(|_| ProgramError::InvalidAccountData)?;
    Ok(())
 }

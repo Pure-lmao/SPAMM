@@ -1,35 +1,42 @@
 use core::mem::MaybeUninit;
 
 use pinocchio::{
-   AccountView, Address, ProgramResult, address::address_eq, error::ProgramError, hint::unlikely, sysvars::{
-      clock::CLOCK_ID, rent::RENT_ID,
-   },
+   address::address_eq,
+   error::ProgramError,
+   hint::unlikely,
+   sysvars::{clock::CLOCK_ID, rent::RENT_ID},
+   AccountView, Address, ProgramResult,
 };
 use pinocchio_associated_token_account::ID as ASSOCIATED_TOKEN_PROGRAM_ID;
 use pinocchio_log::log;
 use pinocchio_system::ID as SYSTEM_ID;
 use pinocchio_token::ID as TOKEN_PROGRAM_ID;
+use zeropod::Layout;
 
 use super::derive_pdas::{
-   derive_bet_pda, derive_cashout_pda, derive_cashout_parlay_pda, derive_encumbrance_pda,
-   derive_event_state_pda, derive_mm_config_pda, derive_mm_market_data_pda, derive_netting_pda,
-   derive_parlay_pda,
+   derive_bet_pda, derive_cashout_parlay_pda, derive_cashout_pda, derive_encumbrance_pda,
+   derive_event_state_pda, derive_legacy_rfq_register_pda, derive_mm_config_pda,
+   derive_mm_info_pda, derive_mm_market_data_pda, derive_netting_pda, derive_parlay_pda,
 };
 use crate::{
-   ID, constants::{
-      ADDRESS_LEN, CONFIG_PDA, MAX_MINT_DECIMALS, MAX_NUMBER_OF_MMS_PROXY, MIN_MINT_DECIMALS, MM_LIST_PDA,
-   }, errors::SpammError, readers::{read_address_ref_unchecked, read_u8_unchecked, read_u16_le_unchecked, read_u64_le_unchecked}, 
-   state::{
-      EVENT_STATE_BUMP_OFFSET, EVENT_STATE_DISCRIMINATOR, EVENT_STATE_GAME_STATE_OFFSET, EVENT_STATE_HEADER_LEN, 
-      EVENT_STATE_SEQUENCE_OFFSET, EventGameState, EventId, MARKET_ID_LEN, MM_CONFIG_PDA_HEADER_LEN, 
-      MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR, MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR, 
-      MM_QUOTE_BUFFER_LEN, NETTING_PDA_DISCRIMINATOR, NETTING_PDA_MIN_LEN, 
-      mm_account_config::{MM_CONFIG_PDA_ADMIN_OFFSET, MM_CONFIG_PDA_BUMP_OFFSET}, other::{
-         CONFIG_PDA_AUTHORITY_OFFSET, CONFIG_PDA_STATUS_OFFSET, MM_ENCUMBRANCE_PDA_BUMP_OFFSET,
-         MM_ENCUMBRANCE_PDA_LEN, MM_MARKET_DATA_PDA_BUMP_OFFSET,
-         MM_MARKET_DATA_PDA_MIN_LEN,
-      },
+   constants::{
+      ADDRESS_LEN, CONFIG_PDA, MAX_MINT_DECIMALS, MAX_NUMBER_OF_MMS_PROXY, MIN_MINT_DECIMALS,
+      MM_LIST_PDA,
    },
+   errors::SpammError,
+   readers::{read_address_ref_unchecked, read_u8_unchecked},
+   state::{
+      other::{
+         ConfigPdaData, EventStateData, MmEncumbrancePdaData, MmMarketDataPdaData,
+         MM_ENCUMBRANCE_PDA_LEN, MM_MARKET_DATA_PDA_MIN_LEN,
+      },
+      EventGameState, EventId, MmAccountConfig, MmInfoHeader, EVENT_STATE_DISCRIMINATOR,
+      EVENT_STATE_HEADER_LEN, LEGACY_RFQ_REGISTER_LEN, MARKET_ID_LEN, MM_CONFIG_PDA_HEADER_LEN,
+      MM_INFO_DISCRIMINATOR, MM_INFO_HEADER_LEN, MM_INFO_LEN, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR,
+      MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
+      NETTING_PDA_DISCRIMINATOR, NETTING_PDA_MIN_LEN,
+   },
+   ID,
 };
 
 #[inline(always)]
@@ -50,34 +57,45 @@ pub fn verify_signal_signer(signal_signer: &AccountView) -> ProgramResult {
    verify_signer(signal_signer)
 }
 
-/// True when the signal account is a real signer, not the system-program placeholder.
+/// True when the signal account is not the system-program placeholder.
+/// Outer ix still uses [`verify_signal_signer`]; MM CPIs never set the signer bit.
 #[inline(always)]
+#[allow(dead_code)]
 pub fn signal_signer_is_real(signal_signer: &AccountView) -> bool {
    !address_eq(signal_signer.address(), &SYSTEM_ID)
 }
 
-/// Unused means empty data and not owned by this program.
+/// Unused means empty data and owned by the system program (lamports may be non-zero).
 #[inline(always)]
 pub fn ensure_pda_unused(pda: &AccountView, label: &str) -> ProgramResult {
-   if unlikely(pda.data_len() > 0 || address_eq(pda.owner(), &ID)) {
+   if unlikely(pda.data_len() != 0 || !pda.owned_by(&SYSTEM_ID)) {
       log!("{}: pda already initialized", label);
       return Err(SpammError::AccountAlreadyExists.into());
    }
    Ok(())
 }
 
-/// Existing single-bet ticket PDA: one `derive_bet_pda` with the stored bump.
+/// Single-bet ticket PDA seeds, verified against a raw account address.
+///
+/// Only reads the address, so it can be called while the account's data is
+/// (mutably) borrowed.
 #[inline(always)]
-pub fn verify_bet_pda(
-   pda: &AccountView,
+pub fn verify_bet_pda_address(
+   address: &Address,
    owner: &Address,
    bet_id: u64,
    bump: u8,
 ) -> ProgramResult {
-   if unlikely(!address_eq(pda.address(), &derive_bet_pda(owner, bet_id, bump))) {
+   if unlikely(!address_eq(address, &derive_bet_pda(owner, bet_id, bump))) {
       return Err(ProgramError::InvalidSeeds);
    }
    Ok(())
+}
+
+/// Existing single-bet ticket PDA: one `derive_bet_pda` with the stored bump.
+#[inline(always)]
+pub fn verify_bet_pda(pda: &AccountView, owner: &Address, bet_id: u64, bump: u8) -> ProgramResult {
+   verify_bet_pda_address(pda.address(), owner, bet_id, bump)
 }
 
 /// Parlay ticket PDA seeds, verified against a raw account address.
@@ -92,7 +110,10 @@ pub fn verify_parlay_pda_address(
    bet_id: u64,
    bump: u8,
 ) -> ProgramResult {
-   if unlikely(!address_eq(address, &derive_parlay_pda(owner, bet_id, bump))) {
+   if unlikely(!address_eq(
+      address,
+      &derive_parlay_pda(owner, bet_id, bump),
+   )) {
       return Err(ProgramError::InvalidSeeds);
    }
    Ok(())
@@ -109,6 +130,26 @@ pub fn verify_parlay_pda(
    verify_parlay_pda_address(pda.address(), owner, bet_id, bump)
 }
 
+/// Cashout ticket PDA seeds, verified against a raw account address.
+///
+/// Only reads the address, so it can be called while the account's data is
+/// (mutably) borrowed.
+#[inline(always)]
+pub fn verify_cashout_pda_address(
+   address: &Address,
+   mm: &Address,
+   cashout_id: u64,
+   bump: u8,
+) -> ProgramResult {
+   if unlikely(!address_eq(
+      address,
+      &derive_cashout_pda(mm, cashout_id, bump),
+   )) {
+      return Err(ProgramError::InvalidSeeds);
+   }
+   Ok(())
+}
+
 /// Existing cashout ticket PDA: one `derive_cashout_pda` with the stored bump.
 #[inline(always)]
 pub fn verify_cashout_pda(
@@ -117,10 +158,7 @@ pub fn verify_cashout_pda(
    cashout_id: u64,
    bump: u8,
 ) -> ProgramResult {
-   if unlikely(!address_eq(pda.address(), &derive_cashout_pda(mm, cashout_id, bump))) {
-      return Err(ProgramError::InvalidSeeds);
-   }
-   Ok(())
+   verify_cashout_pda_address(pda.address(), mm, cashout_id, bump)
 }
 
 /// Cashout-parlay ticket PDA seeds, verified against a raw account address.
@@ -135,7 +173,10 @@ pub fn verify_cashout_parlay_pda_address(
    cashout_id: u64,
    bump: u8,
 ) -> ProgramResult {
-   if unlikely(!address_eq(address, &derive_cashout_parlay_pda(mm, cashout_id, bump))) {
+   if unlikely(!address_eq(
+      address,
+      &derive_cashout_parlay_pda(mm, cashout_id, bump),
+   )) {
       return Err(ProgramError::InvalidSeeds);
    }
    Ok(())
@@ -171,7 +212,7 @@ pub fn verify_mint(mint: &AccountView, expected: &Address) -> Result<u8, Program
       log!("verify_mint: mint address mismatch");
       return Err(ProgramError::InvalidAccountData);
    }
-   if unlikely(!address_eq(mint.owner(), &TOKEN_PROGRAM_ID)) {
+   if unlikely(!mint.owned_by(&TOKEN_PROGRAM_ID)) {
       log!("verify_mint: mint owner");
       return Err(ProgramError::InvalidAccountOwner);
    }
@@ -214,7 +255,10 @@ pub fn min_amount_for_decimals(decimals: u8) -> u64 {
 }
 
 pub fn verify_associated_token_program(associated_token_program: &AccountView) -> ProgramResult {
-   if unlikely(!address_eq(associated_token_program.address(), &ASSOCIATED_TOKEN_PROGRAM_ID)) {
+   if unlikely(!address_eq(
+      associated_token_program.address(),
+      &ASSOCIATED_TOKEN_PROGRAM_ID,
+   )) {
       log!("verify_associated_token_program: associated token program must be the associated token program");
       return Err(ProgramError::IncorrectProgramId);
    }
@@ -263,7 +307,7 @@ pub fn verify_mm_market_data_pda(
    mm_program_account: &AccountView,
    market_wire: &[u8; MARKET_ID_LEN],
 ) -> bool {
-   if unlikely(!address_eq(mm_market_data_pda.owner(), mm_program_account.address())) {
+   if unlikely(!mm_market_data_pda.owned_by(mm_program_account.address())) {
       return false;
    }
 
@@ -271,18 +315,19 @@ pub fn verify_mm_market_data_pda(
       return false;
    }
 
-   let bump = unsafe {
-      read_u8_unchecked(mm_market_data_pda.data_ptr(), MM_MARKET_DATA_PDA_BUMP_OFFSET)
+   let data = unsafe {
+      core::slice::from_raw_parts(mm_market_data_pda.data_ptr(), mm_market_data_pda.data_len())
    };
-   let expected_pda = derive_mm_market_data_pda(
-      mm_program_account.address(),
-      market_wire,
-      bump,
-   );
+   if unlikely(data[0] != crate::state::MM_MARKET_DATA_PDA_DISCRIMINATOR) {
+      return false;
+   }
+   let Ok(bump) = MmMarketDataPdaData::read_bump(data) else {
+      return false;
+   };
+   let expected_pda = derive_mm_market_data_pda(mm_program_account.address(), market_wire, bump);
 
    address_eq(mm_market_data_pda.address(), &expected_pda)
 }
-
 
 pub fn verify_token_account(
    throw_error: bool,
@@ -296,7 +341,7 @@ pub fn verify_token_account(
    const TOKEN_ACCOUNT_MINT_OFFSET: usize = 0;
    const TOKEN_ACCOUNT_OWNER_OFFSET: usize = ADDRESS_LEN;
 
-   if unlikely(!address_eq(token_account.owner(), token_program.address())) {
+   if unlikely(!token_account.owned_by(token_program.address())) {
       if throw_error {
          log!("verify_token_account: token account must be owned by the token program");
          return Err(ProgramError::InvalidAccountOwner);
@@ -312,12 +357,10 @@ pub fn verify_token_account(
       return Ok(false);
    }
 
-   let token_account_mint = unsafe {
-      read_address_ref_unchecked(token_account.data_ptr(), TOKEN_ACCOUNT_MINT_OFFSET)
-   };
-   let token_account_owner = unsafe {
-      read_address_ref_unchecked(token_account.data_ptr(), TOKEN_ACCOUNT_OWNER_OFFSET)
-   };
+   let token_account_mint =
+      unsafe { read_address_ref_unchecked(token_account.data_ptr(), TOKEN_ACCOUNT_MINT_OFFSET) };
+   let token_account_owner =
+      unsafe { read_address_ref_unchecked(token_account.data_ptr(), TOKEN_ACCOUNT_OWNER_OFFSET) };
 
    if unlikely(!address_eq(token_account_mint, mint.address())) {
       if throw_error {
@@ -336,8 +379,8 @@ pub fn verify_token_account(
    if must_be_ata {
       let (expected, _) = Address::find_program_address(
          &[
-            owner.address().as_ref(), 
-            token_program.address().as_ref(), 
+            owner.address().as_ref(),
+            token_program.address().as_ref(),
             mint.address().as_ref(),
          ],
          &ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -353,6 +396,56 @@ pub fn verify_token_account(
    Ok(true)
 }
 
+/// Verify `mm_info` PDA ownership, layout, discriminator, seeds, and optionally `!blacklisted`.
+/// Returns the stored bump on success.
+pub fn verify_mm_info_pda(
+   mm_info_pda: &AccountView,
+   mm_program_account: &AccountView,
+   require_not_blacklisted: bool,
+) -> Result<u8, ProgramError> {
+   if unlikely(!mm_info_pda.owned_by(&ID)) {
+      return Err(ProgramError::InvalidAccountOwner);
+   }
+   if unlikely(mm_info_pda.data_len() != MM_INFO_LEN) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   let data =
+      unsafe { core::slice::from_raw_parts(mm_info_pda.data_ptr(), mm_info_pda.data_len()) };
+   if unlikely(data[0] != MM_INFO_DISCRIMINATOR) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   let header = unsafe { MmInfoHeader::view_unchecked(&data[..MM_INFO_HEADER_LEN]) };
+   let bump = header.bump();
+   let expected = derive_mm_info_pda(mm_program_account.address(), bump);
+   if unlikely(!address_eq(mm_info_pda.address(), &expected)) {
+      return Err(ProgramError::InvalidSeeds);
+   }
+   if require_not_blacklisted && unlikely(header.blacklisted() != 0) {
+      return Err(SpammError::MmBlacklisted.into());
+   }
+   Ok(bump)
+}
+
+/// Verify a legacy `["rfq_register", mm_program]` PDA for migration in `create_mm_auth`.
+pub fn verify_legacy_rfq_register_pda(
+   rfq_register_pda: &AccountView,
+   mm_program_account: &AccountView,
+) -> bool {
+   if unlikely(!rfq_register_pda.owned_by(&ID)) {
+      return false;
+   }
+   if unlikely(rfq_register_pda.data_len() != LEGACY_RFQ_REGISTER_LEN) {
+      return false;
+   }
+   let disc = unsafe { read_u8_unchecked(rfq_register_pda.data_ptr(), 0) };
+   if unlikely(disc != MM_INFO_DISCRIMINATOR) {
+      return false;
+   }
+   let bump = unsafe { read_u8_unchecked(rfq_register_pda.data_ptr(), 1) };
+   let expected = derive_legacy_rfq_register_pda(mm_program_account.address(), bump);
+   address_eq(rfq_register_pda.address(), &expected)
+}
+
 pub fn verify_netting_pda(
    netting_pda: &AccountView,
    mm_program_account: &AccountView,
@@ -360,7 +453,7 @@ pub fn verify_netting_pda(
    operator: &Address,
    mint: &Address,
 ) -> bool {
-   if unlikely(!address_eq(netting_pda.owner(), &ID)) {
+   if unlikely(!netting_pda.owned_by(&ID)) {
       return false;
    }
    if unlikely(netting_pda.data_len() < NETTING_PDA_MIN_LEN) {
@@ -382,7 +475,7 @@ pub fn verify_netting_pda(
 }
 
 /// `fill_bet` netting slot: either the real netting PDA for this MM + event, or the system program
-/// id as a placeholder when no netting account exists yet (same as devnet clients).
+/// id as a placeholder when no netting account exists yet.
 #[inline]
 pub fn verify_netting_pda_or_placeholder(
    netting_pda: &AccountView,
@@ -394,7 +487,13 @@ pub fn verify_netting_pda_or_placeholder(
    if address_eq(netting_pda.address(), &SYSTEM_ID) {
       return true;
    }
-   verify_netting_pda(netting_pda, mm_program_account, event_id_wire, operator, mint)
+   verify_netting_pda(
+      netting_pda,
+      mm_program_account,
+      event_id_wire,
+      operator,
+      mint,
+   )
 }
 
 pub fn verify_config_pda(config_pda: &AccountView, check_status: bool) -> ProgramResult {
@@ -404,7 +503,9 @@ pub fn verify_config_pda(config_pda: &AccountView, check_status: bool) -> Progra
    }
 
    if check_status {
-      let config_status = unsafe { read_u8_unchecked(config_pda.data_ptr(), CONFIG_PDA_STATUS_OFFSET) };
+      let data =
+         unsafe { core::slice::from_raw_parts(config_pda.data_ptr(), config_pda.data_len()) };
+      let config_status = ConfigPdaData::read_status(data)?;
       if unlikely(config_status == 0) {
          log!("verify_config_pda: config pda status must not be PAUSED");
          return Err(SpammError::ProgramPaused.into());
@@ -426,36 +527,19 @@ pub fn verify_mm_list_pda(mm_list_pda: &AccountView) -> ProgramResult {
 
 pub fn verify_authority(authority: &AccountView, config_pda: &AccountView) -> ProgramResult {
    // config pda data must already be verified as the real config pda
-   let config_auth = unsafe {
-      read_address_ref_unchecked(config_pda.data_ptr(), CONFIG_PDA_AUTHORITY_OFFSET)
-   };
+   let data = unsafe { core::slice::from_raw_parts(config_pda.data_ptr(), config_pda.data_len()) };
+   let config_auth = ConfigPdaData::read_authority(data)?;
 
-   if unlikely(!address_eq(authority.address(), config_auth)) {
+   if unlikely(!address_eq(authority.address(), &config_auth)) {
       log!("verify_authority: authority must be the config pda authority");
       return Err(ProgramError::IncorrectAuthority);
    }
    Ok(())
 }
 
-/// Market operator or aggregator config authority (grading).
-#[inline(always)]
-pub fn verify_market_operator_or_authority(
-   authority: &AccountView,
-   config_pda: &AccountView,
-   operator: &Address,
-) -> ProgramResult {
-   if address_eq(authority.address(), operator) {
-      return Ok(());
-   }
-   verify_authority(authority, config_pda)
-}
-
 /// MM-owned quote buffer PDA: exact length and [`MM_QUOTE_BUFFER_DISCRIMINATOR`] (stamped at MM `init_program`).
-pub fn verify_quote_buffer(
-   quote_buffer: &AccountView,
-   mm_program_account: &AccountView
-) -> bool {
-   if unlikely(!address_eq(quote_buffer.owner(), mm_program_account.address())) {
+pub fn verify_quote_buffer(quote_buffer: &AccountView, mm_program_account: &AccountView) -> bool {
+   if unlikely(!quote_buffer.owned_by(mm_program_account.address())) {
       return false;
    }
 
@@ -475,9 +559,9 @@ pub fn verify_quote_buffer(
 #[inline(always)]
 pub fn verify_parlay_quote_buffer(
    quote_buffer: &AccountView,
-   mm_program_account: &AccountView
+   mm_program_account: &AccountView,
 ) -> bool {
-   if unlikely(!address_eq(quote_buffer.owner(), mm_program_account.address())) {
+   if unlikely(!quote_buffer.owned_by(mm_program_account.address())) {
       return false;
    }
 
@@ -501,7 +585,7 @@ pub fn verify_event_state(
    event_game_state: &EventGameState,
    event_state_sequence: u16,
 ) -> bool {
-   if unlikely(!address_eq(event_state_pda.owner(), mm_program_account.address())) {
+   if unlikely(!event_state_pda.owned_by(mm_program_account.address())) {
       #[cfg(feature = "log")]
       log!("verify_event_state: fail owner (event_state owner != mm program id)");
       return false;
@@ -528,15 +612,18 @@ pub fn verify_event_state(
       );
       return false;
    }
-   let bump = unsafe { read_u8_unchecked(ptr, EVENT_STATE_BUMP_OFFSET) };
-   let stored_sequence = unsafe { read_u16_le_unchecked(ptr, EVENT_STATE_SEQUENCE_OFFSET) };
-   let stored_game = unsafe { read_u64_le_unchecked(ptr, EVENT_STATE_GAME_STATE_OFFSET) };
+   let data = unsafe { core::slice::from_raw_parts(ptr, event_state_pda.data_len()) };
+   let Ok(bump) = EventStateData::read_bump(data) else {
+      return false;
+   };
+   let Ok(stored_sequence) = EventStateData::read_sequence(data) else {
+      return false;
+   };
+   let Ok(stored_game) = EventStateData::read_game_state_u64(data) else {
+      return false;
+   };
 
-   let expected_pda = derive_event_state_pda(
-      mm_program_account.address(),
-      event_id_wire,
-      bump,
-   );
+   let expected_pda = derive_event_state_pda(mm_program_account.address(), event_id_wire, bump);
    if unlikely(!address_eq(event_state_pda.address(), &expected_pda)) {
       #[cfg(feature = "log")]
       log!(
@@ -570,7 +657,7 @@ pub fn verify_event_state(
 }
 
 pub fn verify_mm_config_pda(mm_config_pda: &AccountView, mm_program_account: &AccountView) -> bool {
-   if unlikely(!address_eq(mm_config_pda.owner(), &mm_program_account.address())) {
+   if unlikely(!mm_config_pda.owned_by(mm_program_account.address())) {
       return false;
    }
 
@@ -578,8 +665,13 @@ pub fn verify_mm_config_pda(mm_config_pda: &AccountView, mm_program_account: &Ac
       return false;
    }
 
-   let stored_bump = unsafe { 
-      read_u8_unchecked(mm_config_pda.data_ptr(), MM_CONFIG_PDA_BUMP_OFFSET) 
+   let data =
+      unsafe { core::slice::from_raw_parts(mm_config_pda.data_ptr(), mm_config_pda.data_len()) };
+   if unlikely(data[0] != crate::state::MM_ACCOUNT_CONFIG_DISCRIMINATOR) {
+      return false;
+   }
+   let Ok(stored_bump) = MmAccountConfig::read_bump(data) else {
+      return false;
    };
 
    let expected_address = derive_mm_config_pda(mm_program_account.address(), stored_bump);
@@ -587,13 +679,17 @@ pub fn verify_mm_config_pda(mm_config_pda: &AccountView, mm_program_account: &Ac
    if unlikely(!address_eq(mm_config_pda.address(), &expected_address)) {
       return false;
    }
-   
-   return true;
+
+   true
 }
 
 #[inline(always)]
-pub fn verify_mm_admin(admin: &AccountView, mm_program_account: &AccountView, config_pda: &AccountView) -> ProgramResult {
-   if unlikely(!address_eq(config_pda.owner(), &mm_program_account.address())) {
+pub fn verify_mm_admin(
+   admin: &AccountView,
+   mm_program_account: &AccountView,
+   config_pda: &AccountView,
+) -> ProgramResult {
+   if unlikely(!config_pda.owned_by(mm_program_account.address())) {
       log!("verify_mm_admin: config pda must be owned by the mm program");
       return Err(ProgramError::InvalidAccountOwner);
    }
@@ -603,12 +699,13 @@ pub fn verify_mm_admin(admin: &AccountView, mm_program_account: &AccountView, co
       return Err(ProgramError::InvalidAccountData);
    }
 
-   let stored_bump = unsafe {
-      read_u8_unchecked(config_pda.data_ptr(), MM_CONFIG_PDA_BUMP_OFFSET)
-   };
-   let stored_admin = unsafe {
-      read_address_ref_unchecked(config_pda.data_ptr(), MM_CONFIG_PDA_ADMIN_OFFSET)
-   };
+   let data = unsafe { core::slice::from_raw_parts(config_pda.data_ptr(), config_pda.data_len()) };
+   if unlikely(data[0] != crate::state::MM_ACCOUNT_CONFIG_DISCRIMINATOR) {
+      log!("verify_mm_admin: invalid config pda discriminator");
+      return Err(ProgramError::InvalidAccountData);
+   }
+   let stored_bump = MmAccountConfig::read_bump(data)?;
+   let stored_admin = MmAccountConfig::read_admin(data)?;
 
    let expected_address = derive_mm_config_pda(mm_program_account.address(), stored_bump);
 
@@ -617,7 +714,7 @@ pub fn verify_mm_admin(admin: &AccountView, mm_program_account: &AccountView, co
       return Err(ProgramError::InvalidSeeds);
    }
 
-   if unlikely(!address_eq(admin.address(), stored_admin)) {
+   if unlikely(!address_eq(admin.address(), &stored_admin)) {
       log!("verify_mm_admin: signer does not match config admin");
       return Err(ProgramError::IncorrectAuthority);
    }
@@ -630,7 +727,7 @@ pub fn verify_mm_encumbrance_pda(
    mm_program_account: &AccountView,
    mint: &Address,
 ) -> Option<u8> {
-   if unlikely(!address_eq(mm_encumbrance_pda.owner(), &ID)) {
+   if unlikely(!mm_encumbrance_pda.owned_by(&ID)) {
       #[cfg(feature = "log")]
       log!("verify_mm_encumbrance_pda: encumbrance pda must be owned by the program");
       return None;
@@ -642,8 +739,14 @@ pub fn verify_mm_encumbrance_pda(
       return None;
    }
 
-   let stored_bump = unsafe { 
-      read_u8_unchecked(mm_encumbrance_pda.data_ptr(), MM_ENCUMBRANCE_PDA_BUMP_OFFSET) 
+   let data = unsafe {
+      core::slice::from_raw_parts(mm_encumbrance_pda.data_ptr(), mm_encumbrance_pda.data_len())
+   };
+   if unlikely(data[0] != crate::state::MM_ENCUMBRANCE_PDA_DISCRIMINATOR) {
+      return None;
+   }
+   let Ok(stored_bump) = MmEncumbrancePdaData::read_bump(data) else {
+      return None;
    };
    let expected_address = derive_encumbrance_pda(mm_program_account.address(), mint, stored_bump);
 

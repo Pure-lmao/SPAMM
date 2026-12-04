@@ -1,5 +1,5 @@
 use pinocchio::error::ProgramError;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use super::other::EventGameState;
 
@@ -14,7 +14,19 @@ pub struct FillCashoutIxData {
    pub event_game_state: EventGameState,
 }
 
-pub const FILL_CASHOUT_IX_DATA_LEN: usize = <FillCashoutIxData as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(FillCashoutIxData;
+   orig_bet_id: 8,
+   cashout_id: 8,
+   amount: 8,
+   min_payout: 8,
+   event_state_sequence: 2,
+   event_game_state: 8,
+);
+
+pub const FILL_CASHOUT_IX_DATA_LEN: usize = match FillCashoutIxData::SIZE {
+   Some(n) => n,
+   None => panic!("FillCashoutIxData must be fixed-size"),
+};
 
 impl FillCashoutIxData {
    #[inline(always)]
@@ -22,16 +34,9 @@ impl FillCashoutIxData {
       if data.len() != FILL_CASHOUT_IX_DATA_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         orig_bet_id: zc.orig_bet_id.get(),
-         cashout_id: zc.cashout_id.get(),
-         amount: zc.amount.get(),
-         min_payout: zc.min_payout.get(),
-         event_state_sequence: zc.event_state_sequence.get(),
-         event_game_state: EventGameState::from_zc(&zc.event_game_state),
-      })
+      // SAFETY: length checked for fixed wire size.
+      let fill_cashout_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(fill_cashout_view))
    }
 
    #[inline(always)]
@@ -39,17 +44,7 @@ impl FillCashoutIxData {
       if out.len() != FILL_CASHOUT_IX_DATA_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = FillCashoutIxDataZc {
-         orig_bet_id: self.orig_bet_id.into(),
-         cashout_id: self.cashout_id.into(),
-         amount: self.amount.into(),
-         min_payout: self.min_payout.into(),
-         event_state_sequence: self.event_state_sequence.into(),
-         event_game_state: self.event_game_state.to_zc(),
-      };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 }

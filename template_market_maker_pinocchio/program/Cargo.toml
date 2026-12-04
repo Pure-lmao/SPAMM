@@ -14,14 +14,14 @@ default = ["bpf-entrypoint"]
 bpf-entrypoint = []
 
 [dependencies]
-pinocchio = { version = "0.11.1", default-features = false, features = ["cpi", "copy"] }
+pinocchio = { version = "0.12", default-features = false, features = ["cpi", "copy"] }
 pinocchio-log = { version = "0.5.1", default-features = false, features = ["macro"] }
-pinocchio-system = { version = "0.6.0", default-features = false }
-pinocchio-token = { version = "0.6.0", default-features = false }
-pinocchio-associated-token-account = "0.4.0"
-solana-define-syscall = { version = "5.0", features = ["unstable-static-syscalls"] }
+pinocchio-system = { version = "0.7", default-features = false }
+pinocchio-token = { version = "0.8", default-features = false }
+pinocchio-associated-token-account = "0.5"
+solana-define-syscall = { version = "5.4", features = ["unstable-static-syscalls"] }
 spamm_aggregator = { path = "../../aggregator/program", default-features = false }
-zeropod = { version = "0.3.4", features = ["solana-address"] }
+zeropod = { version = "0.4.0", default-features = false, features = ["solana-address", "solana-program-error"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [

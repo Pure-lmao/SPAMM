@@ -41,7 +41,10 @@ fn register_mm_twice_fails() {
    env.bootstrap_default_mm_spread();
    let ix = env.agg_ix(2, vec![], register_metas(mm_admin(), mm_program_id()));
    let r = env.run_ix(ix);
-   assert_program_err(&r, ProgramError::InvalidAccountData);
+   assert_program_err(
+      &r,
+      ProgramError::Custom(spamm_aggregator::SpammError::AccountAlreadyExists as u32),
+   );
 }
 
 #[test]
@@ -147,6 +150,7 @@ fn register_mm_wrong_mint_rejected() {
    let mid = market_spread_pregame(eid);
    let body = oracle_body_two_outcome(20_000, 20_000);
    env.prepare_mm_for_register(&[(mid, body.as_slice())]);
+   env.upsert(crate::common::mm_info_pda(), crate::common::system_owned_empty());
    let reg = env.run_ix(env.agg_ix(2, vec![], register_metas(mm_admin(), mm_program_id())));
    assert!(reg.program_result.is_ok(), "register_mm {:?}", reg);
    let fake_mint = Pubkey::new_from_array([0xC5; 32]);
@@ -170,6 +174,7 @@ fn register_mm_wrong_mint_rejected() {
          AccountMeta::new_readonly(associated_token::ID, false),
          AccountMeta::new_readonly(crate::common::rent_sysvar_pubkey(), false),
          AccountMeta::new_readonly(sys, false),
+         AccountMeta::new(crate::common::mm_info_pda(), false),
       ],
    );
    let r = env.run_ix(ix);
@@ -203,10 +208,116 @@ fn register_mm_corrupted_mm_list_header_rejected() {
    env.prepare_mm_for_register(&[(mid, body.as_slice())]);
    env.upsert(encumbrance_pda(), crate::common::system_owned_empty());
    env.upsert(liability_token_ata(), crate::common::system_owned_empty());
+   env.upsert(crate::common::mm_info_pda(), crate::common::system_owned_empty());
    let mut bad = crate::common::system_owned_empty();
    bad.data = vec![0u8; 4];
    env.upsert(mm_list_pda(), bad);
    let ix = env.agg_ix(2, vec![], register_metas(mm_admin(), mm_program_id()));
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidAccountData);
+}
+
+#[test]
+fn register_mm_starts_blacklisted_and_set_mm_blacklist_toggles() {
+   use spamm_aggregator::state::MmInfoHeader;
+   let mut env = Env::new();
+   env.bootstrap_agg_only();
+   let eid = event_id_soccer();
+   let mid = market_spread_pregame(eid);
+   let body = oracle_body_two_outcome(20_000, 20_000);
+   env.prepare_mm_for_register(&[(mid, body.as_slice())]);
+   env.upsert(crate::common::mm_info_pda(), crate::common::system_owned_empty());
+   let reg = env.run_ix(env.agg_ix(2, vec![], register_metas(mm_admin(), mm_program_id())));
+   assert!(reg.program_result.is_ok(), "register_mm {:?}", reg);
+
+   let info = env.get_account(&crate::common::mm_info_pda()).expect("mm_info");
+   assert_eq!(MmInfoHeader::read_blacklisted(&info.data).unwrap(), 1);
+
+   let unbl = env.set_mm_blacklist_execute(mm_program_id(), false);
+   assert!(unbl.program_result.is_ok(), "set_mm_blacklist(0) {:?}", unbl);
+   let info = env.get_account(&crate::common::mm_info_pda()).expect("mm_info");
+   assert_eq!(MmInfoHeader::read_blacklisted(&info.data).unwrap(), 0);
+
+   let bl = env.set_mm_blacklist_execute(mm_program_id(), true);
+   assert!(bl.program_result.is_ok(), "set_mm_blacklist(1) {:?}", bl);
+   let info = env.get_account(&crate::common::mm_info_pda()).expect("mm_info");
+   assert_eq!(MmInfoHeader::read_blacklisted(&info.data).unwrap(), 1);
+}
+
+#[test]
+fn create_mm_auth_migrates_legacy_rfq_and_vaults() {
+   use spamm_aggregator::state::{
+      other::MM_ENCUMBRANCE_PDA_LEN, MmInfo, RfqRegisterLine, LEGACY_RFQ_REGISTER_HEADER_LEN,
+      LEGACY_RFQ_REGISTER_LEN, MM_INFO_DISCRIMINATOR, RFQ_REGISTER_LINE_LEN,
+   };
+   let mut env = Env::new();
+   env.bootstrap_default_mm_spread();
+
+   let enc = env.get_account(&encumbrance_pda()).expect("enc");
+   assert_eq!(enc.data.len(), MM_ENCUMBRANCE_PDA_LEN);
+
+   // Simulate pre-migration state: remove mm_info and create a legacy ["rfq_register", mm_program] PDA with 1 salt.
+   env.upsert(crate::common::mm_info_pda(), crate::common::system_owned_empty());
+
+   let legacy_pk = crate::common::legacy_rfq_register_pda_for(&mm_program_id());
+   let (_, legacy_bump) = Pubkey::find_program_address(
+      &[b"rfq_register", mm_program_id().as_ref()],
+      &crate::common::agg_program_id(),
+   );
+   let mut legacy_data = vec![0u8; LEGACY_RFQ_REGISTER_LEN];
+   legacy_data[0] = MM_INFO_DISCRIMINATOR;
+   legacy_data[1] = legacy_bump;
+   let sample_line = RfqRegisterLine {
+      expiry: 1_900_000_000,
+      maker_salt: 42_424_242,
+   };
+   zeropod::write(
+      &sample_line,
+      &mut legacy_data
+         [LEGACY_RFQ_REGISTER_HEADER_LEN..LEGACY_RFQ_REGISTER_HEADER_LEN + RFQ_REGISTER_LINE_LEN],
+   )
+   .unwrap();
+   env.upsert(
+      legacy_pk,
+      solana_account::Account {
+         lamports: 10_000_000,
+         data: legacy_data,
+         owner: crate::common::agg_program_id(),
+         executable: false,
+         rent_epoch: 0,
+      },
+   );
+
+   let sys = mollusk_svm::program::keyed_account_for_system_program().0;
+   let ix = env.agg_ix(
+      253,
+      vec![0],
+      vec![
+         AccountMeta::new(crate::common::admin(), true),
+         AccountMeta::new_readonly(mm_program_id(), false),
+         AccountMeta::new_readonly(crate::common::config_pda(), false),
+         AccountMeta::new_readonly(mm_list_pda(), false),
+         AccountMeta::new(crate::common::mm_info_pda(), false),
+         AccountMeta::new(legacy_pk, false),
+         AccountMeta::new_readonly(crate::common::rent_sysvar_pubkey(), false),
+         AccountMeta::new_readonly(sys, false),
+         AccountMeta::new_readonly(crate::common::mint_pubkey(), false),
+         AccountMeta::new_readonly(encumbrance_pda(), false),
+      ],
+   );
+   let r = env.run_ix(ix);
+   assert!(r.program_result.is_ok(), "create_mm_auth {:?}", r);
+
+   let info_acct = env.get_account(&crate::common::mm_info_pda()).expect("mm_info");
+   let info = MmInfo::decode(&info_acct.data).expect("decode mm_info");
+   assert_eq!(info.blacklisted, 0);
+   assert_eq!(info.open_vaults, 1);
+   assert_eq!(info.lines[0].expiry, 1_900_000_000);
+   assert_eq!(info.lines[0].maker_salt, 42_424_242);
+
+   let legacy_after = env.get_account(&legacy_pk);
+   assert!(
+      legacy_after.is_none() || legacy_after.unwrap().lamports == 0,
+      "legacy rfq_register should be closed"
+   );
 }

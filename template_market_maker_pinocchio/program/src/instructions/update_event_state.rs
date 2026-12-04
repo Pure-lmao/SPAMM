@@ -2,13 +2,13 @@ use pinocchio::{
    account::AccountView, address::address_eq, error::ProgramError, hint::unlikely, Address, ProgramResult,
 };
 use pinocchio_log::log;
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 
 use crate::checks::admin_is;
 use spamm_aggregator::{
    helpers::verify_signer,
    state::{
-      EventGameState, EventId, EventStateData, EVENT_STATE_BUMP_OFFSET, EVENT_STATE_DISCRIMINATOR,
+      EventGameState, EventId, EventStateData, EVENT_STATE_DISCRIMINATOR,
       EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED,
    },
 };
@@ -23,9 +23,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
    let event_id = EventId::decode(&data[..event_len]).ok_or(ProgramError::InvalidInstructionData)?;
    let sequence = u16::from_le_bytes([data[event_len], data[event_len + 1]]);
-   let gs = <EventGameState as ZeroPodFixed>::from_bytes(&data[event_len + 2..])
-      .map_err(|_| ProgramError::InvalidInstructionData)?;
-   let game_state = EventGameState::from_zc(gs);
+   let game_state = EventGameState::decode(&data[event_len + 2..])?;
 
    let [
       admin,       // `verify_signer`; `admin_is`
@@ -40,7 +38,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       log!("update_event_state: admin");
       return Err(ProgramError::IncorrectAuthority);
    }
-   if unlikely(!address_eq(event_state.owner(), program_id)) {
+   if unlikely(!event_state.owned_by(program_id)) {
       return Err(ProgramError::InvalidAccountOwner);
    }
    if unlikely(event_state.data_len() != EVENT_STATE_HEADER_LEN) {
@@ -48,31 +46,26 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    let wire = event_id.as_wire_bytes();
-   let bump = event_state.try_borrow()?[EVENT_STATE_BUMP_OFFSET];
+   let event_state_address = *event_state.address();
+   let mut body = event_state.try_borrow_mut()?;
+   // SAFETY: length checked above.
+   let event_state_view = unsafe { EventStateData::view_unchecked_mut(body.as_mut()) };
    let expected = Address::derive_address(
       &[EVENT_STATE_SEED, wire.as_slice()],
-      Some(bump),
+      Some(event_state_view.bump()),
       program_id,
    );
-   if unlikely(!address_eq(event_state.address(), &expected)) {
+   if unlikely(!address_eq(&event_state_address, &expected)) {
       return Err(ProgramError::InvalidSeeds);
    }
-
-   let mut body = event_state.try_borrow_mut()?;
-   let header = <EventStateData as ZeroPodFixed>::from_bytes_mut(&mut body)
-      .map_err(|_| ProgramError::InvalidAccountData)?;
-   if unlikely(header.discriminator != EVENT_STATE_DISCRIMINATOR) {
+   if unlikely(event_state_view.discriminator() != EVENT_STATE_DISCRIMINATOR) {
       return Err(ProgramError::InvalidAccountData);
    }
-   let Some(stored) = EventId::from_zc(&header.event_id) else {
-      return Err(ProgramError::InvalidAccountData);
-   };
-   if unlikely(
-      stored.event != event_id.event || stored.league != event_id.league || stored.sport != event_id.sport,
-   ) {
+   let stored = EventId::own(event_state_view.event_id());
+   if unlikely(!stored.eq(&event_id)) {
       return Err(ProgramError::InvalidAccountData);
    }
-   header.sequence = sequence.into();
-   header.game_state = game_state.to_zc();
+   event_state_view.set_sequence(sequence)?;
+   event_state_view.set_game_state(&game_state)?;
    Ok(())
 }

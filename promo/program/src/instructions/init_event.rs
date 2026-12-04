@@ -21,7 +21,7 @@ use pinocchio_system::instructions::CreateAccount;
 
 use spamm_aggregator::helpers::{get_rent, verify_rent_sysvar, verify_signer, verify_system_program};
 use spamm_aggregator::state::{
-   EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, EventGameState, EventStateDataZc
+   EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, EventGameState, EventStateData
 };
 use spamm_aggregator::writers::write_arbitrary_bytes_unchecked;
 
@@ -94,19 +94,16 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
          log!("init_event: event state data short");
          return Err(ProgramError::InvalidAccountData);
       }
-      let initial = EventStateDataZc {
+      let initial = EventStateData {
          discriminator: EVENT_STATE_DISCRIMINATOR,
          bump,
-         event_id: event_id.to_zc(),
-         sequence: 0u16.into(),
-         game_state: EventGameState::zeroed().to_zc(),
+         event_id,
+         sequence: 0,
+         game_state: EventGameState::zeroed(),
       };
-      unsafe {
-         core::ptr::write(
-            data.as_mut_ptr().cast::<EventStateDataZc>(),
-            initial,
-         );
-         if body_len > 0 {
+      zeropod::write(&initial, &mut data[..EVENT_STATE_HEADER_LEN])?;
+      if body_len > 0 {
+         unsafe {
             write_arbitrary_bytes_unchecked(data.as_mut_ptr(), EVENT_STATE_HEADER_LEN, event_body);
          }
       }

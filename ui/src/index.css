@@ -522,11 +522,17 @@ h1 {
    min-width: 0;
 }
 
+.events-table td.match-main {
+   overflow: hidden;
+}
+
 .events-table .match-main .teams__home,
 .events-table .match-main .teams__away {
    display: block;
    line-height: 1.35;
    white-space: nowrap;
+   overflow: hidden;
+   text-overflow: ellipsis;
    max-width: 100%;
 }
 
@@ -1313,12 +1319,6 @@ h1 {
       padding-inline: 0.3rem;
    }
 
-   .events-table .thead-row-sub th:nth-child(1) .th-sub-inner--grid-3,
-   .events-table .thead-row-sub th:nth-child(1) .th-sub-inner--grid-2 {
-      margin-left: auto;
-      margin-right: auto;
-   }
-
    .events-table .thead-row-sub th:nth-child(1) .th-sub-inner--grid-3 {
       gap: 0.22rem;
    }
@@ -1329,6 +1329,20 @@ h1 {
 
    .events-table tbody td:nth-child(2) .odds-buttons {
       gap: 0.22rem;
+   }
+}
+
+/* Phones: keep 1X2 against the names so Away stays on screen. Two-way ML stays centered. */
+@media (max-width: 720px) {
+   .events-table tbody td.odds-cell:nth-child(2) .odds-buttons:has(.odd-btn:nth-child(3)),
+   .events-table tbody td.odds-cell:nth-child(2) .odds-stack:has(.odd-btn:nth-child(3)) {
+      margin-left: 0;
+      margin-right: auto;
+   }
+
+   .events-table .thead-row-sub th:nth-child(1) .th-sub-inner--grid-3 {
+      margin-left: 0;
+      margin-right: auto;
    }
 }
 
@@ -1855,12 +1869,6 @@ h1 {
       min-width: 0;
       min-height: 4.5rem;
    }
-
-   .bet-slip-tray .bet-modal-mm-list li {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-   }
 }
 
 .bet-slip-tray__return {
@@ -1926,12 +1934,47 @@ h1 {
    margin: 0;
 }
 
+.bet-slip-tray .bet-modal-mm-list {
+   padding-left: 0;
+   list-style: none;
+}
+
+.bet-slip-tray__mm-row {
+   display: flex;
+   flex-wrap: wrap;
+   align-items: baseline;
+   column-gap: 0.35rem;
+   row-gap: 0.1rem;
+   min-width: 0;
+   word-break: normal;
+}
+
+.bet-slip-tray__mm-row-meta {
+   min-width: 0;
+   white-space: nowrap;
+}
+
 .bet-slip-tray__mm-row--best {
    color: var(--text);
 }
 
+.bet-slip-tray__mm-row-price {
+   display: inline-flex;
+   flex: 0 0 auto;
+   align-items: baseline;
+   gap: 0.35rem;
+   white-space: nowrap;
+}
+
+.bet-slip-tray__mm-row-best {
+   flex: 0 0 auto;
+   white-space: nowrap;
+   color: var(--muted);
+}
+
 .bet-slip-tray__quote-odds {
    appearance: none;
+   flex: 0 0 auto;
    border: 0;
    margin: 0;
    padding: 0;
@@ -1941,6 +1984,8 @@ h1 {
    cursor: pointer;
    text-decoration: underline;
    text-underline-offset: 2px;
+   white-space: nowrap;
+   word-break: normal;
 }
 
 .bet-slip-tray__quote-odds:hover {

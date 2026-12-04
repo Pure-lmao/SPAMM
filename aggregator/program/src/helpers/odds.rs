@@ -1,4 +1,5 @@
-use pinocchio::error::ProgramError;
+use pinocchio::{error::ProgramError, hint::unlikely};
+use pinocchio_log::log;
 
 use crate::constants::ODDS_SCALE;
 
@@ -10,6 +11,17 @@ pub fn calc_potential_profit(amount: u64, odds_scaled: u32) -> Result<u64, Progr
       .try_into().map_err(|_| ProgramError::ArithmeticOverflow)?;
 
    Ok(profit)
+}
+
+/// Open stake must reserve >0 profit so encumbrance/netting track the ticket.
+/// Rejects `amount > 0 && reserved == 0` (1.0× odds or dust that floors to 0).
+#[inline(always)]
+pub fn require_positive_reserved_profit(amount: u64, reserved: u64) -> Result<(), ProgramError> {
+   if unlikely(amount > 0 && reserved == 0) {
+      log!("require_positive_reserved_profit: zero reserved with open stake");
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   Ok(())
 }
 
 pub fn calc_potential_payout(amount: u64, odds_scaled: u32) -> Result<u64, ProgramError> {
@@ -29,6 +41,16 @@ mod tests {
    #[test]
    fn profit_is_zero_when_odds_equal_scale() {
       assert_eq!(calc_potential_profit(10_000_000, 10_000).unwrap(), 0);
+   }
+
+   #[test]
+   fn require_positive_reserved_rejects_zero_with_stake() {
+      assert!(require_positive_reserved_profit(0, 0).is_ok());
+      assert!(require_positive_reserved_profit(100, 1).is_ok());
+      assert_eq!(
+         require_positive_reserved_profit(100, 0).unwrap_err(),
+         ProgramError::InvalidInstructionData
+      );
    }
 
    #[test]

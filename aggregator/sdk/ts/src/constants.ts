@@ -33,6 +33,13 @@ export const RFQ_NETWORK_MAINNET = 1;
 export const RFQ_NETWORK_DEVNET = 2;
 export const RFQ_NETWORK_LOCAL = 3;
 
+/**
+ * Matches on-chain `RFQ_NETWORK_DOMAIN` for this SDK build.
+ * Aggregator program ID below is the **devnet** deploy, so quotes use {@link RFQ_NETWORK_DEVNET}.
+ * Mainnet builds must switch this to {@link RFQ_NETWORK_MAINNET}.
+ */
+export const RFQ_NETWORK_DOMAIN = RFQ_NETWORK_DEVNET;
+
 /** RFQ signed-message kind byte (after `networkDomain`). See `types.ts` for wire layouts. */
 export const RFQ_BET_MESSAGE_KIND = 1;
 export const RFQ_PARLAY_MESSAGE_KIND = 2;
@@ -114,6 +121,13 @@ export const BET_ACCOUNT_SEED = 'bet' as const;
 /** Parlay bet PDA first seed (`aggregator::state::account_parlay_bet::PARLAY_BET_ACCOUNT_SEED`). */
 export const PARLAY_BET_ACCOUNT_SEED = 'parlay' as const;
 export const NETTING_PDA_SEED = 'netting' as const;
+/** Per-MM aggregator auth / info / RFQ register PDA (`account_mm_info::MM_INFO_SEED`). */
+export const MM_INFO_SEED = 'mm_info' as const;
+export const MM_INFO_RFQ_LINES = 20 as const;
+/** Legacy RFQ register PDA seed (`account_mm_info::LEGACY_RFQ_REGISTER_SEED`; migration only). */
+export const LEGACY_RFQ_REGISTER_SEED = 'rfq_register' as const;
+/** @deprecated Use {@link MM_INFO_RFQ_LINES}. */
+export const RFQ_REGISTER_LINES = MM_INFO_RFQ_LINES;
 export const MM_ENCUMBRANCE_PDA_SEED = 'encumbrance' as const;
 export const MM_ACCOUNT_CONFIG_SEED = 'config' as const;
 export const EVENT_STATE_SEED = 'event_state' as const;

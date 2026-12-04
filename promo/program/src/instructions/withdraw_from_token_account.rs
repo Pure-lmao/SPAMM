@@ -18,7 +18,7 @@ use spamm_aggregator::{
       get_token_account_balance, verify_mint, verify_signer, verify_token_account,
       verify_token_program,
    },
-   state::{MM_ACCOUNT_CONFIG_SEED, mm_account_config::MM_CONFIG_PDA_BUMP_OFFSET},
+   state::{MmAccountConfig, MM_ACCOUNT_CONFIG_SEED},
 };
 
 use crate::mm_helpers::verify_mm_config_auth;
@@ -50,9 +50,9 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], _data: &[u8])
       return Err(ProgramError::InvalidInstructionData);
    }
 
-   let config_bump = unsafe {
-      spamm_aggregator::readers::read_u8_unchecked(config_pda.data_ptr(), MM_CONFIG_PDA_BUMP_OFFSET)
-   };
+   let config_data = config_pda.try_borrow()?;
+   let config_bump = MmAccountConfig::read_bump(config_data.as_ref())?;
+   drop(config_data);
    let bump_ref = [config_bump];
    let signer_seeds = [
       Seed::from(MM_ACCOUNT_CONFIG_SEED),

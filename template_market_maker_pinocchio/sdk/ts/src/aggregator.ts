@@ -3,9 +3,11 @@ import type { Instruction } from '@solana/instructions';
 
 import {
    getAddLineToNettingAccountIx,
+   getCloseMmMintVaultIx,
    getCloseNettingAccountIx,
    getCreateNettingAccountIx,
    getDeregisterMmIx,
+   getInitMmMintVaultIx,
    getRegisterMmIx,
    getRemoveLineFromNettingAccountIx,
    getWithdrawFromLiabilityAccountIx,
@@ -17,13 +19,38 @@ import { assertU64 } from './validate.js';
 
 const PROGRAM = PINOCCHIO_TEMPLATE_MM_PROGRAM_ID;
 
-/** Aggregator `register_mm` for this program. Creates the encumbrance PDA and liability ATA. */
+/** Aggregator `register_mm` — append this program to `mm_list` (does not open a mint vault). */
 export function getRegisterIx(mmAdmin: Address): Promise<Instruction> {
    return getRegisterMmIx(mmAdmin, PROGRAM);
 }
 
-export function getDeregisterIx(aggregatorAdmin: Address, mmAdmin: Address, mint: Address): Promise<Instruction> {
-   return getDeregisterMmIx(aggregatorAdmin, mmAdmin, PROGRAM, mint);
+/** Aggregator `init_mm_mint_vault` — open encumbrance + liability ATA for one mint (after `create_token_account`). */
+export function getInitMintVaultIx(mmAdmin: Address, mint: Address): Promise<Instruction> {
+   return getInitMmMintVaultIx(mmAdmin, PROGRAM, mint);
+}
+
+/**
+ * Aggregator `close_mm_mint_vault`.
+ * `authority` is the MM admin or aggregator config authority; rent/dust go to `mmAdmin`.
+ */
+export function getCloseMintVaultIx(
+   authority: Address,
+   mmAdmin: Address,
+   mint: Address,
+): Promise<Instruction> {
+   return getCloseMmMintVaultIx(authority, mmAdmin, PROGRAM, mint);
+}
+
+/**
+ * Aggregator `deregister_mm` — remove from `mm_list` and close `mm_info` (close mint vaults first).
+ * @param signer - which account signs (`'aggregator'` default, or `'mm'` for self-deregister)
+ */
+export function getDeregisterIx(
+   aggregatorAdmin: Address,
+   mmAdmin: Address,
+   signer: 'aggregator' | 'mm' = 'aggregator',
+): Promise<Instruction> {
+   return getDeregisterMmIx(aggregatorAdmin, mmAdmin, PROGRAM, signer);
 }
 
 export function getCreateNettingIx(eventId: EventId, operator: Address, mint: Address, mmAdmin: Address): Promise<Instruction> {

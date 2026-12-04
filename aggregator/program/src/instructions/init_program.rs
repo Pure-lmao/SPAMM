@@ -1,29 +1,27 @@
-//! Create the aggregator config PDA (single seed [`CONFIG_PDA_SEED`]) and the MM list PDA
-//! (single seed [`MM_LIST_PDA_SEED`]).
+//! Create the aggregator config PDA and the MM list PDA.
 //!
-//! Accounts:
-//! 0. `authority` (writable signer) — pays rent; stored as initial `authority` in config
-//! 1. `config_pda` (writable) — must be uninitialized; address must match derived PDA
-//! 2. `mm_list_pda` (writable) — must be uninitialized; address must match derived PDA
+//! Accounts (5):
+//! 0. `authority` (writable signer) — pays rent; stored as initial config authority
+//! 1. `config_pda` (writable)
+//! 2. `mm_list_pda` (writable)
 //! 3. `rent_sysvar` (readonly)
 //! 4. `system_program` (readonly)
 //!
-//! Instruction data (after router discriminator): empty.
+//! Data: none.
 
 use pinocchio::{
    AccountView, ProgramResult, address::address_eq, cpi::{Seed, Signer},
    error::ProgramError, hint::unlikely,
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
-
 use crate::{
    ID,
    constants::{
       CONFIG_PDA_BUMP, CONFIG_PDA_SEED, MM_LIST_BUMP, MM_LIST_PDA, MM_LIST_PDA_SEED
    },
    helpers::{
-      get_rent, verify_config_pda, verify_rent_sysvar, verify_signer, verify_system_program
+      create_pda_account, ensure_pda_unused, get_rent, verify_config_pda, verify_rent_sysvar,
+      verify_signer, verify_system_program,
    },
    state::{
       CONFIG_PDA_DISCRIMINATOR, CONFIG_PDA_LEN, ConfigPdaData,
@@ -57,13 +55,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    //-----CONFIG PDA-----
 
-   if unlikely(
-      config_pda.lamports() > 0 || config_pda.data_len() != 0,
-   ) {
-      log!("init_program: config pda must be uninitialized");
-      return Err(ProgramError::InvalidAccountData);
-   }
-
+   ensure_pda_unused(config_pda, "init_program config")?;
    verify_config_pda(&config_pda, false)?;
 
    let config_bump_seed = [CONFIG_PDA_BUMP];
@@ -74,14 +66,14 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let config_signer = Signer::from(&signer_seeds);
 
    let config_space = CONFIG_PDA_LEN as u64;
-   CreateAccount {
-      from: authority,
-      to: config_pda,
-      lamports: get_rent(rent_sysvar, config_space)?,
-      space: config_space,
-      owner: &ID,
-   }
-   .invoke_signed(&[config_signer])?;
+   create_pda_account(
+      authority,
+      config_pda,
+      get_rent(rent_sysvar, config_space)?,
+      config_space,
+      &ID,
+      &[config_signer],
+   )?;
 
    let body = ConfigPdaData {
       discriminator: CONFIG_PDA_DISCRIMINATOR,
@@ -94,12 +86,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    //-----MM LIST PDA-----
 
-   if unlikely(
-      mm_list_pda.lamports() > 0 || mm_list_pda.data_len() != 0,
-   ) {
-      log!("init_program: mm_list pda must be uninitialized");
-      return Err(ProgramError::InvalidAccountData);
-   }
+   ensure_pda_unused(mm_list_pda, "init_program mm_list")?;
 
    if unlikely(!address_eq(mm_list_pda.address(), &MM_LIST_PDA)) {
       log!("init_program: mm_list pda address mismatch");
@@ -114,14 +101,14 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let mm_list_signers = [Signer::from(&mm_list_signer_seeds)];
 
    let mm_list_space = MM_LIST_HEADER_LEN as u64;
-   CreateAccount {
-      from: authority,
-      to: mm_list_pda,
-      lamports: get_rent(rent_sysvar, mm_list_space)?,
-      space: mm_list_space,
-      owner: &ID,
-   }
-   .invoke_signed(&mm_list_signers)?;
+   create_pda_account(
+      authority,
+      mm_list_pda,
+      get_rent(rent_sysvar, mm_list_space)?,
+      mm_list_space,
+      &ID,
+      &mm_list_signers,
+   )?;
 
    unsafe {
       let p = mm_list_pda.data_mut_ptr();

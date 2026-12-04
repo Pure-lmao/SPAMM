@@ -3,15 +3,19 @@
 //! Seeds: **`["cashout_parlay", filling_mm, cashout_id_le]`**.
 //! Layout: fixed [`CashoutParlayHeader`] + trailing [`CashoutParlayLeg`] × `num_legs`.
 
-use core::mem::{MaybeUninit, offset_of};
+use core::mem::MaybeUninit;
 
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
-   constants::MAX_RFQ_PARLAY_LEGS, readers::{read_address_ref_unchecked, read_u8_unchecked, read_u32_le_unchecked}, state::{
-      EventGameState, account_bet::BetResult, account_parlay_bet::ParlayLegSettleView, ids::{EventId, MARKET_ID_MINT_OFFSET, MARKET_ID_OPERATOR_OFFSET, MarketId},
-   }, writers::write_u8_unchecked,
+   constants::{ADDRESS_LEN, MAX_RFQ_PARLAY_LEGS},
+   state::{
+      EventGameState, MARKET_ID_LEN,
+      account_bet::BetResult,
+      account_parlay_bet::ParlayLegSettleView,
+      ids::{EventId, MarketId},
+   },
 };
 
 pub const CASHOUT_PARLAY_ACCOUNT_SEED: &[u8] = b"cashout_parlay";
@@ -30,37 +34,21 @@ pub struct CashoutParlayLeg {
    pub result: BetResult,
 }
 
-pub const CASHOUT_PARLAY_LEG_LEN: usize = <CashoutParlayLeg as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(CashoutParlayLeg;
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   orig_event_state_sequence: 2,
+   orig_event_game_state: 8,
+   cashout_event_state_sequence: 2,
+   cashout_event_game_state: 8,
+   odds_scaled: 4,
+   result: 1,
+);
 
-impl CashoutParlayLeg {
-   #[inline(always)]
-   pub fn to_zc(&self) -> CashoutParlayLegZc {
-      CashoutParlayLegZc {
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         orig_event_state_sequence: self.orig_event_state_sequence.into(),
-         orig_event_game_state: self.orig_event_game_state.to_zc(),
-         cashout_event_state_sequence: self.cashout_event_state_sequence.into(),
-         cashout_event_game_state: self.cashout_event_game_state.to_zc(),
-         odds_scaled: self.odds_scaled.into(),
-         result: self.result.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &CashoutParlayLegZc) -> Option<Self> {
-      Some(Self {
-         market_id: MarketId::from_zc(&z.market_id)?,
-         side: z.side,
-         orig_event_state_sequence: z.orig_event_state_sequence.get(),
-         orig_event_game_state: EventGameState::from_zc(&z.orig_event_game_state),
-         cashout_event_state_sequence: z.cashout_event_state_sequence.get(),
-         cashout_event_game_state: EventGameState::from_zc(&z.cashout_event_game_state),
-         odds_scaled: z.odds_scaled.get(),
-         result: BetResult::from_u8(z.result.get()).ok()?,
-      })
-   }
-}
+pub const CASHOUT_PARLAY_LEG_LEN: usize = match CashoutParlayLeg::SIZE {
+   Some(n) => n,
+   None => panic!("CashoutParlayLeg must be fixed-size"),
+};
 
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
@@ -81,15 +69,26 @@ pub struct CashoutParlayHeader {
    pub num_legs: u8,
 }
 
-pub const CASHOUT_PARLAY_HEADER_LEN: usize = <CashoutParlayHeader as ZeroPodFixed>::SIZE;
-pub const CASHOUT_PARLAY_BUMP_OFFSET: usize = offset_of!(CashoutParlayHeaderZc, bump);
-pub const CASHOUT_PARLAY_RESULT_OFFSET: usize =
-   offset_of!(CashoutParlayHeaderZc, result);
-pub const CASHOUT_PARLAY_LEG_RESULT_OFFSET: usize =
-   offset_of!(CashoutParlayLegZc, result);
-pub const CASHOUT_PARLAY_LEG_ODDS_OFFSET: usize =
-   offset_of!(CashoutParlayLegZc, odds_scaled);
+crate::assert_wire_fields!(CashoutParlayHeader;
+   discriminator: 1,
+   bump: 1,
+   mm: ADDRESS_LEN,
+   feepayer: ADDRESS_LEN,
+   orig_owner: ADDRESS_LEN,
+   orig_bet_id: 8,
+   cashout_id: 8,
+   amount: 8,
+   payout: 8,
+   timestamp: 4,
+   result: 1,
+   original_filler_address: ADDRESS_LEN,
+   num_legs: 1,
+);
 
+pub const CASHOUT_PARLAY_HEADER_LEN: usize = match CashoutParlayHeader::SIZE {
+   Some(n) => n,
+   None => panic!("CashoutParlayHeader must be fixed-size"),
+};
 pub const CASHOUT_PARLAY_ACCOUNT_MIN_LEN: usize =
    CASHOUT_PARLAY_HEADER_LEN + 2 * CASHOUT_PARLAY_LEG_LEN;
 pub const CASHOUT_PARLAY_ACCOUNT_MAX_LEN: usize =
@@ -119,63 +118,59 @@ pub struct CashoutParlayAccountData {
 
 impl CashoutParlayAccountData {
    #[inline(always)]
-   fn header_to_zc(h: &CashoutParlayHeader) -> CashoutParlayHeaderZc {
-      CashoutParlayHeaderZc {
-         discriminator: h.discriminator,
-         bump: h.bump,
-         mm: h.mm,
-         feepayer: h.feepayer,
-         orig_owner: h.orig_owner,
-         orig_bet_id: h.orig_bet_id.into(),
-         cashout_id: h.cashout_id.into(),
-         amount: h.amount.into(),
-         payout: h.payout.into(),
-         timestamp: h.timestamp.into(),
-         result: h.result.into(),
-         original_filler_address: h.original_filler_address,
-         num_legs: h.num_legs,
+   fn validate_header_bytes(data: &[u8]) -> Result<(), ProgramError> {
+      if unlikely(data.len() < CASHOUT_PARLAY_ACCOUNT_MIN_LEN || data[0] != CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR) {
+         return Err(ProgramError::InvalidAccountData);
       }
+      let view = CashoutParlayHeader::view(&data[..CASHOUT_PARLAY_HEADER_LEN])
+         .map_err(|_| ProgramError::InvalidAccountData)?;
+      let n = view.num_legs() as usize;
+      if unlikely(n < 2 || n > MAX_RFQ_PARLAY_LEGS || data.len() != cashout_parlay_account_len(n)) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn header_view(data: &[u8]) -> Result<&CashoutParlayHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: validated above.
+      Ok(unsafe { CashoutParlayHeader::view_unchecked(&data[..CASHOUT_PARLAY_HEADER_LEN]) })
+   }
+
+   #[inline(always)]
+   pub fn header_view_mut(data: &mut [u8]) -> Result<&mut CashoutParlayHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: validated above.
+      Ok(unsafe { CashoutParlayHeader::view_unchecked_mut(&mut data[..CASHOUT_PARLAY_HEADER_LEN]) })
    }
 
    #[inline(always)]
    pub fn decode_header(data: &[u8]) -> Result<CashoutParlayHeader, ProgramError> {
-      if unlikely(data.len() < CASHOUT_PARLAY_ACCOUNT_MIN_LEN) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data[0] != CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      let zc = <CashoutParlayHeader as ZeroPodFixed>::from_bytes(&data[..CASHOUT_PARLAY_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      let header = CashoutParlayHeader {
-         discriminator: zc.discriminator,
-         bump: zc.bump,
-         mm: zc.mm,
-         feepayer: zc.feepayer,
-         orig_owner: zc.orig_owner,
-         orig_bet_id: zc.orig_bet_id.get(),
-         cashout_id: zc.cashout_id.get(),
-         amount: zc.amount.get(),
-         payout: zc.payout.get(),
-         timestamp: zc.timestamp.get(),
-         result: BetResult::from_u8(zc.result.get())?,
-         original_filler_address: zc.original_filler_address,
-         num_legs: zc.num_legs,
-      };
-      let n = header.num_legs as usize;
-      if unlikely(n < 2 || n > MAX_RFQ_PARLAY_LEGS) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data.len() != cashout_parlay_account_len(n)) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      Ok(header)
+      Ok(CashoutParlayHeader::own(Self::header_view(data)?))
+   }
+
+   /// Caller must have validated `data.len() == cashout_parlay_account_len(n)` and `leg_i < n`.
+   #[inline(always)]
+   pub unsafe fn leg_view_unchecked(data: &[u8], leg_i: usize) -> &CashoutParlayLegView {
+      let off = CASHOUT_PARLAY_HEADER_LEN + leg_i * CASHOUT_PARLAY_LEG_LEN;
+      // SAFETY: caller guarantees `off + CASHOUT_PARLAY_LEG_LEN <= data.len()`.
+      unsafe { CashoutParlayLeg::view_unchecked(&data[off..off + CASHOUT_PARLAY_LEG_LEN]) }
+   }
+
+   /// Caller must have validated `data.len() == cashout_parlay_account_len(n)` and `leg_i < n`.
+   #[inline(always)]
+   pub unsafe fn leg_view_mut_unchecked(data: &mut [u8], leg_i: usize) -> &mut CashoutParlayLegView {
+      let off = CASHOUT_PARLAY_HEADER_LEN + leg_i * CASHOUT_PARLAY_LEG_LEN;
+      // SAFETY: caller guarantees `off + CASHOUT_PARLAY_LEG_LEN <= data.len()`.
+      unsafe { CashoutParlayLeg::view_unchecked_mut(&mut data[off..off + CASHOUT_PARLAY_LEG_LEN]) }
    }
 
    #[inline(always)]
    fn leg_offset(leg_i: usize) -> Result<usize, ProgramError> {
       CASHOUT_PARLAY_HEADER_LEN
-         .checked_add(leg_i.checked_mul(CASHOUT_PARLAY_LEG_LEN).ok_or(ProgramError::ArithmeticOverflow)?).ok_or(ProgramError::ArithmeticOverflow)
+         .checked_add(leg_i.checked_mul(CASHOUT_PARLAY_LEG_LEN).ok_or(ProgramError::ArithmeticOverflow)?)
+         .ok_or(ProgramError::ArithmeticOverflow)
    }
 
    #[inline(always)]
@@ -192,8 +187,9 @@ impl CashoutParlayAccountData {
    #[inline(always)]
    pub fn read_leg_result(data: &[u8], leg_i: usize) -> Result<BetResult, ProgramError> {
       let off = Self::ensure_leg_in_bounds(data, leg_i)?;
-      let byte = unsafe { read_u8_unchecked(data.as_ptr(), off + CASHOUT_PARLAY_LEG_RESULT_OFFSET) };
-      BetResult::from_u8(byte)
+      let leg_view = CashoutParlayLeg::view(&data[off..off + CASHOUT_PARLAY_LEG_LEN])
+         .map_err(|_| ProgramError::InvalidAccountData)?;
+      Ok(BetResult::own(leg_view.result()))
    }
 
    #[inline(always)]
@@ -203,26 +199,26 @@ impl CashoutParlayAccountData {
       result: BetResult,
    ) -> Result<(), ProgramError> {
       let off = Self::ensure_leg_in_bounds(data, leg_i)?;
-      unsafe {
-         write_u8_unchecked(
-            data.as_mut_ptr(),
-            off + CASHOUT_PARLAY_LEG_RESULT_OFFSET,
-            result as u8,
-         );
-      }
+      // SAFETY: leg bounds checked.
+      let leg_view = unsafe { CashoutParlayLeg::view_unchecked_mut(&mut data[off..off + CASHOUT_PARLAY_LEG_LEN]) };
+      leg_view.set_result(&result)?;
       Ok(())
    }
 
    #[inline(always)]
    pub fn read_leg_operator<'a>(data: &'a [u8], leg_i: usize) -> Result<&'a Address, ProgramError> {
-      let market_id_offset = Self::ensure_leg_in_bounds(data, leg_i)?;
-      unsafe { Ok(read_address_ref_unchecked(data.as_ptr(), market_id_offset + MARKET_ID_OPERATOR_OFFSET)) }
+      let off = Self::ensure_leg_in_bounds(data, leg_i)?;
+      // SAFETY: leg bounds checked.
+      let leg_view = unsafe { CashoutParlayLeg::view_unchecked(&data[off..off + CASHOUT_PARLAY_LEG_LEN]) };
+      Ok(leg_view.market_id().operator())
    }
 
    #[inline(always)]
    pub fn read_leg_mint<'a>(data: &'a [u8], leg_i: usize) -> Result<&'a Address, ProgramError> {
-      let market_id_offset = Self::ensure_leg_in_bounds(data, leg_i)?;
-      unsafe { Ok(read_address_ref_unchecked(data.as_ptr(), market_id_offset + MARKET_ID_MINT_OFFSET)) }
+      let off = Self::ensure_leg_in_bounds(data, leg_i)?;
+      // SAFETY: leg bounds checked.
+      let leg_view = unsafe { CashoutParlayLeg::view_unchecked(&data[off..off + CASHOUT_PARLAY_LEG_LEN]) };
+      Ok(leg_view.market_id().mint())
    }
 
    #[inline(always)]
@@ -231,13 +227,11 @@ impl CashoutParlayAccountData {
       leg_i: usize,
    ) -> Result<ParlayLegSettleView, ProgramError> {
       let off = Self::ensure_leg_in_bounds(data, leg_i)?;
-      let event_id = EventId::decode(&data[off..off + EventId::WIRE_SIZE])
-         .ok_or(ProgramError::InvalidAccountData)?;
-      let odds_scaled =
-         unsafe { read_u32_le_unchecked(data.as_ptr(), off + CASHOUT_PARLAY_LEG_ODDS_OFFSET) };
-      let result = BetResult::from_u8(unsafe {
-         read_u8_unchecked(data.as_ptr(), off + CASHOUT_PARLAY_LEG_RESULT_OFFSET)
-      })?;
+      let leg_view = CashoutParlayLeg::view(&data[off..off + CASHOUT_PARLAY_LEG_LEN])
+         .map_err(|_| ProgramError::InvalidAccountData)?;
+      let event_id = EventId::own(leg_view.market_id().event_id());
+      let odds_scaled = leg_view.odds_scaled();
+      let result = BetResult::own(leg_view.result());
       Ok(ParlayLegSettleView {
          event_id,
          odds_scaled,
@@ -250,18 +244,19 @@ impl CashoutParlayAccountData {
       if unlikely(data.len() < CASHOUT_PARLAY_HEADER_LEN) {
          return Err(ProgramError::InvalidAccountData);
       }
-      unsafe {
-         write_u8_unchecked(data.as_mut_ptr(), CASHOUT_PARLAY_RESULT_OFFSET, result as u8);
-      }
+      // SAFETY: header length checked.
+      let cashout_parlay_view =
+         unsafe { CashoutParlayHeader::view_unchecked_mut(&mut data[..CASHOUT_PARLAY_HEADER_LEN]) };
+      cashout_parlay_view.set_result(&result)?;
       Ok(())
    }
 
    #[inline(always)]
    pub fn decode_leg(data: &[u8], leg_i: usize) -> Result<CashoutParlayLeg, ProgramError> {
       let off = Self::ensure_leg_in_bounds(data, leg_i)?;
-      let zc = <CashoutParlayLeg as ZeroPodFixed>::from_bytes(&data[off..off + CASHOUT_PARLAY_LEG_LEN])
+      let leg_view = CashoutParlayLeg::view(&data[off..off + CASHOUT_PARLAY_LEG_LEN])
          .map_err(|_| ProgramError::InvalidAccountData)?;
-      CashoutParlayLeg::from_zc(zc).ok_or(ProgramError::InvalidAccountData)
+      Ok(CashoutParlayLeg::own(leg_view))
    }
 
    pub fn decode_legs_into(
@@ -292,20 +287,14 @@ impl CashoutParlayAccountData {
       if unlikely(out.len() != expected || n < 2 || n > MAX_RFQ_PARLAY_LEGS) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let hzc = Self::header_to_zc(header);
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(header, &mut out[..CASHOUT_PARLAY_HEADER_LEN])?;
       for i in 0..n {
          let off = CASHOUT_PARLAY_HEADER_LEN + i * CASHOUT_PARLAY_LEG_LEN;
          let mut leg = leg_at(i)?;
          if header.result == BetResult::Pending {
             leg.result = BetResult::Pending;
          }
-         let zc = leg.to_zc();
-         unsafe {
-            core::ptr::write(out.as_mut_ptr().add(off).cast(), zc);
-         }
+         zeropod::write(&leg, &mut out[off..off + CASHOUT_PARLAY_LEG_LEN])?;
       }
       Ok(())
    }
@@ -321,20 +310,14 @@ impl CashoutParlayAccountData {
       if unlikely(out.len() != expected || n < 2 || n > MAX_RFQ_PARLAY_LEGS || legs.len() < n) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let hzc = Self::header_to_zc(header);
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(header, &mut out[..CASHOUT_PARLAY_HEADER_LEN])?;
       for i in 0..n {
          let off = CASHOUT_PARLAY_HEADER_LEN + i * CASHOUT_PARLAY_LEG_LEN;
          let mut leg = legs[i];
          if header.result == BetResult::Pending {
             leg.result = BetResult::Pending;
          }
-         let zc = leg.to_zc();
-         unsafe {
-            core::ptr::write(out.as_mut_ptr().add(off).cast(), zc);
-         }
+         zeropod::write(&leg, &mut out[off..off + CASHOUT_PARLAY_LEG_LEN])?;
       }
       Ok(())
    }

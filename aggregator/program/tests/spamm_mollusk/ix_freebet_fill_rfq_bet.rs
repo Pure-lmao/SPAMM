@@ -45,6 +45,7 @@ fn freebet_fill_rfq_bet_success() {
       max_stake: 50_000_000,
       odds_scaled,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
    };
    let bet = bet_pda_for(&user(), bet_id);
    let bat = bet_token_ata(&bet);
@@ -96,6 +97,7 @@ fn freebet_fill_rfq_bet_wrong_user() {
       max_stake: 50_000_000,
       odds_scaled: 20_000,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
    };
    let mut ix = freebet_fill_rfq_bet_instruction(
       FREEBET_ID_BASIC,

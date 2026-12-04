@@ -7,31 +7,34 @@
 //!
 //! Data: [BetResult; number_of_bets]
 
-use pinocchio::{AccountView, ProgramResult, address::address_eq, error::ProgramError, hint::unlikely};
+use pinocchio::{error::ProgramError, hint::unlikely, AccountView, ProgramResult};
 use pinocchio_log::log;
 
 use crate::{
-   ID, helpers::{verify_config_pda, verify_market_operator_or_authority, verify_signer}, readers::read_u8_unchecked, state::{
-      CASHOUT_ACCOUNT_DISCRIMINATOR, CASHOUT_ACCOUNT_MIN_LEN, CASHOUT_RESULT_OFFSET, PARLAY_BET_ACCOUNT_DISCRIMINATOR, account_bet::{
-         BET_ACCOUNT_DISCRIMINATOR, BET_ACCOUNT_MIN_LEN, BET_RESULT_OFFSET, BetAccountData, BetResult,
-      }, account_cashout::CashoutAccountData,
-   }, writers::write_u8_unchecked,
+   helpers::{
+      verify_authority, verify_bet_pda_address, verify_cashout_pda_address, verify_config_pda,
+      verify_signer,
+   },
+   state::{
+      account_bet::{BetAccountData, BetResult, BET_ACCOUNT_DISCRIMINATOR},
+      CashoutAccountData, CASHOUT_ACCOUNT_DISCRIMINATOR, CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR,
+      PARLAY_BET_ACCOUNT_DISCRIMINATOR,
+   },
+   ID,
 };
+use zeropod::ZeroPod;
 
 pub const GRADE_BETS_IX_DISCRIMINATOR: u8 = 100;
 
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-   let [
-      authority,
-      config_pda,
-      bet_accounts @ ..,
-   ] = accounts else {
+   let [authority, config_pda, bet_accounts @ ..] = accounts else {
       log!("grade_bets: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
    verify_signer(&authority)?;
    verify_config_pda(&config_pda, true)?;
+   let is_config_authority = verify_authority(&authority, &config_pda).is_ok();
 
    let number_of_bets = bet_accounts.len();
    let data_len = data.len();
@@ -41,65 +44,70 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    }
 
    for i in 0..data_len {
-      if unlikely(!address_eq(bet_accounts[i].owner(), &ID)) {
+      let acc = &mut bet_accounts[i];
+      if unlikely(!acc.owned_by(&ID)) {
          log!("grade_bets: account must be owned by this program");
          return Err(ProgramError::InvalidAccountOwner);
       }
-      let acc_len = bet_accounts[i].data_len();
-      let acc_mut_ptr = bet_accounts[i].data_mut_ptr();
-      let disc = if acc_len > 0 {
-         unsafe { read_u8_unchecked(acc_mut_ptr, 0) }
-      } else {
+
+      let acc_address = *acc.address();
+      let mut borrowed = acc.try_borrow_mut()?;
+      let acc_data = borrowed.as_mut();
+      if unlikely(acc_data.is_empty()) {
          log!("grade_bets: account data is empty");
          return Err(ProgramError::InvalidAccountData);
-      };
-      if unlikely(disc == PARLAY_BET_ACCOUNT_DISCRIMINATOR) {
-         log!("grade_bets: use grade_parlay for parlay accounts");
+      }
+
+      let Some(new_result) = BetResult::try_from_grade_byte(data[i]) else {
+         log!("grade_bets: invalid grade byte");
          return Err(ProgramError::InvalidInstructionData);
-      }
+      };
 
-      let is_cashout = disc == CASHOUT_ACCOUNT_DISCRIMINATOR;
-      if unlikely(!is_cashout && disc != BET_ACCOUNT_DISCRIMINATOR) {
-         log!("grade_bets: expected bet or cashout discriminator");
-         return Err(ProgramError::InvalidAccountData);
-      }
-
-      if is_cashout {
-         if unlikely(acc_len < CASHOUT_ACCOUNT_MIN_LEN) {
+      match acc_data[0] {
+         CASHOUT_ACCOUNT_DISCRIMINATOR => {
+            let header = CashoutAccountData::header_view_mut(acc_data)?;
+            verify_cashout_pda_address(
+               &acc_address,
+               header.mm(),
+               header.cashout_id(),
+               header.bump(),
+            )?;
+            if !is_config_authority
+               && !pinocchio::address::address_eq(authority.address(), header.market_id().operator())
+            {
+               return Err(ProgramError::IncorrectAuthority);
+            }
+            header.set_result(&new_result)?;
+         }
+         BET_ACCOUNT_DISCRIMINATOR => {
+            let header = BetAccountData::header_view_mut(acc_data)?;
+            verify_bet_pda_address(
+               &acc_address,
+               header.owner(),
+               header.bet_id(),
+               header.bump(),
+            )?;
+            if !is_config_authority
+               && !pinocchio::address::address_eq(authority.address(), header.market_id().operator())
+            {
+               return Err(ProgramError::IncorrectAuthority);
+            }
+            let cur_result = BetResult::own(header.result());
+            if unlikely(
+               cur_result == BetResult::CashedOut && new_result != BetResult::RolledBack,
+            ) {
+               log!("grade_bets: CashedOut original only accepts RolledBack");
+               return Err(ProgramError::InvalidInstructionData);
+            }
+            header.set_result(&new_result)?;
+         }
+         PARLAY_BET_ACCOUNT_DISCRIMINATOR | CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR => {
+            log!("grade_bets: use grade_parlay for parlay accounts");
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         _ => {
+            log!("grade_bets: expected bet or cashout discriminator");
             return Err(ProgramError::InvalidAccountData);
-         }
-         
-         let operator = unsafe { CashoutAccountData::read_operator(acc_mut_ptr) };
-         verify_market_operator_or_authority(&authority, &config_pda, operator)?;
-
-         if BetResult::try_from_grade_byte(data[i]).is_none() {
-            log!("grade_bets: invalid cashout grade byte");
-            return Err(ProgramError::InvalidInstructionData);
-         }
-         unsafe {
-            write_u8_unchecked(acc_mut_ptr, CASHOUT_RESULT_OFFSET, data[i]);
-         }
-         continue;
-      } else {
-         if unlikely(acc_len < BET_ACCOUNT_MIN_LEN) {
-            log!("grade_bets: bet account data length mismatch: {}", acc_len);
-            return Err(ProgramError::InvalidAccountData);
-         }
-
-         let operator = unsafe { BetAccountData::read_operator(acc_mut_ptr) };
-         verify_market_operator_or_authority(&authority, &config_pda, operator)?;
-
-         let current = unsafe { read_u8_unchecked(acc_mut_ptr, BET_RESULT_OFFSET) };
-         let Some(new_result) = BetResult::try_from_grade_byte(data[i]) else {
-            log!("grade_bets: invalid bet result byte");
-            return Err(ProgramError::InvalidInstructionData);
-         };
-         if unlikely(current == BetResult::CashedOut as u8 && new_result != BetResult::RolledBack) {
-            log!("grade_bets: CashedOut original only accepts RolledBack");
-            return Err(ProgramError::InvalidInstructionData);
-         }
-         unsafe {
-            write_u8_unchecked(acc_mut_ptr, BET_RESULT_OFFSET, data[i]);
          }
       }
    }

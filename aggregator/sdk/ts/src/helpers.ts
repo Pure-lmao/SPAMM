@@ -22,6 +22,8 @@ import {
    MM_LIST_PDA_SEED,
    MM_PARLAY_QUOTE_BUFFER_SEED,
    MM_QUOTE_BUFFER_SEED,
+   LEGACY_RFQ_REGISTER_SEED,
+   MM_INFO_SEED,
    NETTING_PDA_SEED,
    PARLAY_BET_ACCOUNT_SEED,
    SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -205,6 +207,30 @@ export async function getNettingPda(
 }
 
 /**
+ * Derives the per-MM **`mm_info` PDA** (`["mm_info", mm_program]`).
+ */
+export async function getMmInfoPda(
+   mmProgramId: Address,
+): Promise<readonly [Address, ProgramDerivedAddressBump]> {
+   return await getProgramDerivedAddress({
+      programAddress: AGGREGATOR_PROGRAM_ID,
+      seeds: [MM_INFO_SEED, addressEncoder.encode(mmProgramId)],
+   });
+}
+
+/**
+ * Derives the legacy **RFQ register PDA** (`["rfq_register", mm_program]`) for `create_mm_auth` migration.
+ */
+export async function getLegacyRfqRegisterPda(
+   mmProgramId: Address,
+): Promise<readonly [Address, ProgramDerivedAddressBump]> {
+   return await getProgramDerivedAddress({
+      programAddress: AGGREGATOR_PROGRAM_ID,
+      seeds: [LEGACY_RFQ_REGISTER_SEED, addressEncoder.encode(mmProgramId)],
+   });
+}
+
+/**
  * Derives the **event state PDA** on the **MM program** (`["event_state", event_id_wire]`).
  *
  * **Rust:** `EVENT_STATE_SEED` + `event_id.as_wire_bytes()` owned by MM program (`verify_event_state`).
@@ -269,15 +295,21 @@ export async function getParlayBetPda(
 }
 
 /**
- * Derives the **cashout escrow PDA** (`["cashout_escrow", user, orig_bet_id_le]`).
+ * Derives the **cashout escrow PDA** (`["cashout_escrow", user, orig_bet_id_le, is_parlay_u8]`).
  */
 export async function getCashoutEscrowPda(
    user: Address,
    origBetId: bigint,
+   isParlay: boolean,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
       programAddress: AGGREGATOR_PROGRAM_ID,
-      seeds: [CASHOUT_ESCROW_SEED, addressEncoder.encode(user), encodeBetIdLe(origBetId)],
+      seeds: [
+         CASHOUT_ESCROW_SEED,
+         addressEncoder.encode(user),
+         encodeBetIdLe(origBetId),
+         new Uint8Array([isParlay ? 1 : 0]),
+      ],
    });
 }
 

@@ -26,24 +26,21 @@ pub fn process(
       log!("fill_parlay_quote: accounts");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
-   verify_invoked_via_aggregator(agg_config)?;
+   verify_invoked_via_aggregator(agg_config, program_id)?;
    let ix = FillParlayQuoteIxData::decode(full_data)?;
-   let quote = {
-      let buf = parlay_buffer.try_borrow()?;
-      MMParlayQuoteBuffer::decode(buf.as_ref())?
-   };
-   let n = quote.num_legs as usize;
-   if unlikely(quote.is_used != 0 || !address_eq(&quote.user_address, user.address())) {
+   let mut buf = parlay_buffer.try_borrow_mut()?;
+   let quote = MMParlayQuoteBuffer::view_mut(buf.as_mut())?;
+   let n = quote.num_legs() as usize;
+   if unlikely(quote.is_used() != 0 || !address_eq(quote.user_address(), user.address())) {
       return Err(ProgramError::InvalidAccountData);
    }
    if unlikely(n < 2 || n > MAX_PARLAY_LEGS) {
       return Err(ProgramError::InvalidAccountData);
    }
-   if unlikely(ix.amount_to_fill > quote.max_amount || quote.odds_scaled != ix.odds_scaled) {
+   if unlikely(ix.amount_to_fill > quote.max_amount() || quote.odds_scaled() != ix.odds_scaled) {
       return Err(ProgramError::InvalidInstructionData);
    }
    transfer_from_config(program_id, config, source, liability, ix.amount_to_send)?;
-   let mut buf = parlay_buffer.try_borrow_mut()?;
-   buf[MMParlayQuoteBuffer::IS_USED_OFFSET] = 1;
+   quote.set_is_used(1)?;
    Ok(())
 }

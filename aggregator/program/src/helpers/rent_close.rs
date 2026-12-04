@@ -1,10 +1,11 @@
 use core::mem::MaybeUninit;
 
 use pinocchio::{
-   AccountView, ProgramResult, cpi::{CpiAccount, Signer}, error::ProgramError, hint::unlikely,
+   AccountView, Address, ProgramResult, cpi::{CpiAccount, Signer}, error::ProgramError, hint::unlikely,
    instruction::InstructionAccount,
 };
 use pinocchio_log::log;
+use pinocchio_system::instructions::{Allocate, Assign, CreateAccount, Transfer as SystemTransfer};
 use pinocchio_token::instructions::{Batch, CloseAccount, IntoBatch, Transfer as TokenTransfer};
 
 use crate::{
@@ -56,6 +57,49 @@ pub fn close_pda_return_rent(
    Ok(())
 }
 
+/// Create a program-owned PDA. If `to` already holds lamports, tops up rent then
+/// `Allocate` + `Assign` instead of `CreateAccount` (prefunded / dusted addresses).
+#[inline(never)]
+pub fn create_pda_account(
+   from: &AccountView,
+   to: &AccountView,
+   lamports: u64,
+   space: u64,
+   owner: &Address,
+   signers: &[Signer],
+) -> ProgramResult {
+   if to.lamports() == 0 {
+      return CreateAccount {
+         from,
+         to,
+         lamports,
+         space,
+         owner,
+      }
+      .invoke_signed(signers);
+   }
+
+   let top_up = lamports.saturating_sub(to.lamports());
+   if top_up > 0 {
+      SystemTransfer {
+         from,
+         to,
+         lamports: top_up,
+      }
+      .invoke()?;
+   }
+   Allocate {
+      account: to,
+      space,
+   }
+   .invoke_signed(signers)?;
+   Assign {
+      account: to,
+      owner,
+   }
+   .invoke_signed(signers)
+}
+
 #[inline(always)]
 pub fn safe_close_ata(
    ata: &mut AccountView,
@@ -81,7 +125,8 @@ pub fn safe_close_ata(
       TokenTransfer::new(ata, token_dest, authority, token_balance).into_batch(&mut batch)?;
    }
    CloseAccount::new(ata, lamport_dest, authority).into_batch(&mut batch)?;
-   batch.invoke_signed(signers)?;
+   // SAFETY: ATA/authority accounts validated by caller before batching.
+   unsafe { batch.invoke_signed_unchecked(signers)? };
    Ok(())
 }
 

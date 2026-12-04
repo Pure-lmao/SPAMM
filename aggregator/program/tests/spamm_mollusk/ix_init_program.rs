@@ -8,10 +8,12 @@ use spl_token_interface::state::Mint;
 
 use mollusk_svm_programs_token::token;
 
+use spamm_aggregator::errors::SpammError;
+
 use crate::common::{
-   admin, assert_program_err, bet_feepayer, config_pda, init_program_account_metas, init_program_ix_data, mm_admin,
-   mint_pubkey, mm_list_pda, read_config_authority_status, record_cu_success, rich_signer_account,
-   system_owned_empty, user, wrong_signer, Env,
+   admin, assert_program_err, assert_spamm_err, bet_feepayer, config_pda, init_program_account_metas,
+   init_program_ix_data, mm_admin, mint_pubkey, mm_list_pda, read_config_authority_status,
+   record_cu_success, rich_signer_account, system_owned_empty, user, wrong_signer, Env,
 };
 
 fn seed_funded_actors(env: &mut Env) {
@@ -66,7 +68,7 @@ fn init_program_fails_reinit() {
    let sys_pk = mollusk_svm::program::keyed_account_for_system_program().0;
    let ix = env.agg_ix(0, init_program_ix_data(), init_program_account_metas(admin(), true, sys_pk));
    let r = env.run_ix(ix);
-   assert_program_err(&r, ProgramError::InvalidAccountData);
+   assert_spamm_err(&r, SpammError::AccountAlreadyExists);
 }
 
 #[test]

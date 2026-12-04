@@ -16,8 +16,16 @@ use pinocchio::{AccountView, ProgramResult, cpi::{Seed, Signer}, error::ProgramE
 use pinocchio_log::log;
 use pinocchio_token::instructions::Transfer;
 
-use crate::{helpers::{get_encumbrance, get_token_account_balance, verify_config_pda, verify_mint, verify_mm_admin, verify_mm_encumbrance_pda, verify_signer, verify_token_account, verify_token_program}, 
-readers::read_u64_le_unchecked, state::other::MM_ENCUMBRANCE_PDA_SEED};
+use crate::{
+   errors::SpammError,
+   helpers::{
+      get_encumbrance, get_token_account_balance, verify_config_pda, verify_mint, verify_mm_admin,
+      verify_mm_encumbrance_pda, verify_mm_program_executable, verify_signer, verify_token_account,
+      verify_token_program,
+   },
+   readers::read_u64_le_unchecked,
+   state::other::MM_ENCUMBRANCE_PDA_SEED,
+};
 
 
 pub const WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR: u8 = 150;
@@ -41,6 +49,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    verify_signer(&mm_authority)?;
    verify_config_pda(config_pda, true)?;
+   verify_mm_program_executable(mm_program_account)?;
    verify_mm_admin(mm_authority, mm_program_account, mm_config_pda)?;
    verify_mint(mint, mint.address())?;
    verify_token_program(token_program)?;
@@ -65,12 +74,17 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let amount = unsafe {
       read_u64_le_unchecked(data.as_ptr(), 0)
    };
+   if amount == 0 {
+      log!("withdraw_from_liability_account: amount must be > 0");
+      return Err(ProgramError::InvalidInstructionData);
+   }
 
    let liability_balance = get_token_account_balance(mm_liability_token_account)?;
 
    let encumbrance = get_encumbrance(mm_encumbrance_pda)?;
    let free_balance = liability_balance
-      .checked_sub(encumbrance).ok_or(ProgramError::ArithmeticOverflow)?;
+      .checked_sub(encumbrance)
+      .ok_or(SpammError::LiabilityUnderwater)?;
 
    if amount > free_balance {
       log!("withdraw_from_liability_account: amount is greater than free balance");

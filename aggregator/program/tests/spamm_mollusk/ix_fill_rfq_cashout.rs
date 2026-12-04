@@ -62,6 +62,11 @@ fn fill_rfq_cashout_pregame_full_success() {
       RFQ_OFFER_EXPIRY,
       1,
       &gs,
+      &bd.market_id,
+      bd.side,
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
    );
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -72,6 +77,7 @@ fn fill_rfq_cashout_pregame_full_success() {
       min_payout: 1,
       max_payment,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       event_state_sequence: 1,
       event_game_state: gs,
    };
@@ -114,6 +120,11 @@ fn fill_rfq_cashout_full_free_liability() {
       RFQ_OFFER_EXPIRY,
       1,
       &gs,
+      &bd.market_id,
+      bd.side,
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
    );
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -128,6 +139,7 @@ fn fill_rfq_cashout_full_free_liability() {
       min_payout: 1,
       max_payment,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       event_state_sequence: 1,
       event_game_state: gs,
    };
@@ -181,6 +193,11 @@ fn fill_rfq_cashout_partial_free_liability() {
       RFQ_OFFER_EXPIRY,
       1,
       &gs,
+      &bd.market_id,
+      bd.side,
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
    );
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -195,6 +212,7 @@ fn fill_rfq_cashout_partial_free_liability() {
       min_payout: 1,
       max_payment,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       event_state_sequence: 1,
       event_game_state: gs,
    };
@@ -234,6 +252,7 @@ fn fill_rfq_cashout_slippage_rejected() {
    let bet = bet_pda_for(&user(), bet_id);
    let bat = bet_token_ata(&bet);
    let mid = market_spread_pregame(event_id_soccer());
+   let bd = decode_bet(&env, &bet);
    let cashout_id = 9202u64;
    let gs = EventGameState::zeroed();
    let max_payment = 100u64;
@@ -247,6 +266,11 @@ fn fill_rfq_cashout_slippage_rejected() {
       RFQ_OFFER_EXPIRY,
       1,
       &gs,
+      &bd.market_id,
+      bd.side,
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
    );
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -257,6 +281,7 @@ fn fill_rfq_cashout_slippage_rejected() {
       min_payout,
       max_payment,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       event_state_sequence: 1,
       event_game_state: gs,
    };
@@ -283,6 +308,7 @@ fn fill_rfq_cashout_bad_signature() {
    let bet = bet_pda_for(&user(), bet_id);
    let bat = bet_token_ata(&bet);
    let mid = market_spread_pregame(event_id_soccer());
+   let bd = decode_bet(&env, &bet);
    let cashout_id = 9203u64;
    let gs = EventGameState::zeroed();
    let mut sig = sign_rfq_cashout_quote(
@@ -294,6 +320,11 @@ fn fill_rfq_cashout_bad_signature() {
       RFQ_OFFER_EXPIRY,
       1,
       &gs,
+      &bd.market_id,
+      bd.side,
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
    );
    sig[0] ^= 0xff;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
@@ -305,6 +336,7 @@ fn fill_rfq_cashout_bad_signature() {
       min_payout: 1,
       max_payment: 1_000_000,
       offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
       event_state_sequence: 1,
       event_game_state: gs,
    };

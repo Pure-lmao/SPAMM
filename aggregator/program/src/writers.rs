@@ -1,6 +1,6 @@
 use core::ptr::write_unaligned;
 
-use crate::state::{NettingLine, NettingLineZc};
+use crate::state::{NettingLine, NETTING_LINE_LEN};
 
 #[inline(always)]
 pub unsafe fn write_u8_unchecked(ptr: *mut u8, offset: usize, value: u8) {
@@ -36,14 +36,9 @@ pub unsafe fn write_i64_le_unchecked(ptr: *mut u8, offset: usize, value: i64) {
 pub unsafe fn write_netting_line_unchecked(
    ptr: *mut u8, offset: usize, value: NettingLine
 ) {
-   let zc = NettingLineZc {
-      period: value.period,
-      mkt: value.mkt.into(),
-      open_0: value.open_0.into(),
-      open_1: value.open_1.into(),
-   };
-   // SAFETY: caller guarantees `offset..offset+NETTING_LINE_LEN` is in-bounds (`NettingLineZc` wire size).
-   unsafe { write_unaligned(ptr.add(offset) as *mut NettingLineZc, zc) };
+   // SAFETY: caller guarantees `offset..offset+NETTING_LINE_LEN` is writable.
+   let out = unsafe { core::slice::from_raw_parts_mut(ptr.add(offset), NETTING_LINE_LEN) };
+   let _ = zeropod::write(&value, out);
 }
 
 #[inline(always)]

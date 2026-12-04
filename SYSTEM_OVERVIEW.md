@@ -22,9 +22,9 @@ SPAMMs are Solana programs that **quote sports bets**. The **aggregator** routes
 | Path | Competition | Authenticity |
 | --- | --- | --- |
 | **Auction** | Re-`get_quote` on-chain; fill best odds first (singles ≤5 MMs; parlays **1** MM) | Quote **buffer** written on quote, checked on fill |
-| **RFQ** | Off-chain signed firm quote; one MM | **ed25519** vs on-chain `rfq_signer` |
+| **RFQ** | Off-chain signed firm quote; one MM | **ed25519** vs on-chain `rfq_signer` + per-offer **`maker_salt`** consumed into `mm_info` |
 
-Also: **cashout** (novate a stake slice to a filling MM), **freebets** (issuer ATA funds stake; profit to user / stake back to issuer on win), **boosts** (user pays stake; issuer ATA pays extra profit on a win).
+Also: **cashout** (novate a stake slice to a filling MM), **freebets** (issuer ATA funds stake; profit to user / stake back to issuer on win), **boosts** (user pays stake; issuer ATA pays extra profit on a win). Outer fill/quote txs may pass a **`signal_signer`** (system program = none; else a tx signer) for platform identity — authenticated on the outer ix, CPI’d to the SPAMM **without** the signer bit.
 
 ---
 
@@ -41,11 +41,11 @@ User stake → **bet ATA** (authority = bet PDA). MM profit collateral → **lia
 | `aggregator/program` | Aggregator. Router: `lib.rs` → `instructions/mod.rs`. Ix bodies: `state/ix_*.rs` + `ix_common.rs`. CPI packets: `state/mm_*.rs`. Shared: `helpers/`. |
 | `aggregator/sdk/ts` | Kit SDK: codecs, ix builders, PDAs, RFQ builders, errors |
 | `aggregator/client` | Dev scripts only — not the protocol |
-| `market_maker/program` | Example SPAMM (framework CPI surface; stub pricing) |
-| `market_maker/sdk/ts` | Example MM builders |
-| `market_maker/backend` | Example: API → `init_event` / `init_market` / odds updates |
+| `market_maker/program` | Legacy example SPAMM (prefer templates for new work) |
+| `template_market_maker_pinocchio/` | Clean Pinocchio SPAMM template + SDK |
+| `template_market_maker_anchor/` | Anchor port of the template (heavier CU; illustrative) |
 | `api/` | Catalog, live `EventGameState`+sequence, RFQ hub |
-| `.cursor/rules/mollusk-tests.mdc` | How to build-sbf + run Mollusk tests |
+| `.agents/rules/mollusk-tests.md` | How to build-sbf + run Mollusk tests |
 
 ---
 
@@ -53,7 +53,7 @@ User stake → **bet ATA** (authority = bet PDA). MM profit collateral → **lia
 
 | Actor | Trust |
 | --- | --- |
-| Aggregator authority | Pause, deregister, grade fallback, admin tooling |
+| Aggregator authority | Pause, blacklist/unblacklist MMs, deregister, grade fallback, admin tooling |
 | Market operator | Honest grades on markets bearing their pubkey in `MarketId` |
 | MM admin / `rfq_signer` | Odds quality / firm RFQ — **not** custody of user stake |
 | Feepayer | Rent for bet PDA/ATA; returned on close |
@@ -75,7 +75,7 @@ User stake → **bet ATA** (authority = bet PDA). MM profit collateral → **lia
 
 ## Accounts at a glance
 
-**Aggregator-owned** (discs **0–99**): config `["config"]`, mm_list, bet/parlay, bet ATA, encumbrance `["encumbrance", mm, mint]` (one per mint, `init_mm_mint_vault`; also `open_cashout_tickets`, close requires 0), liability ATA, netting `["netting", mm, event, operator, mint]`, cashout escrow/account/parlay, promo issuer `["promo_issuer", auth]`, freebet `["freebet", auth, mint, id]`, boost `["boost", auth, mint, id]`. Full table: README “Accounts at a Glance”.
+**Aggregator-owned** (discs **0–99**): config `["config"]`, mm_list, bet/parlay, bet ATA, encumbrance `["encumbrance", mm, mint]` (one per mint, `init_mm_mint_vault`; also `open_cashout_tickets`, close requires 0), liability ATA, netting `["netting", mm, event, operator, mint]`, cashout escrow `["cashout_escrow", user, orig_bet_id, is_parlay_u8]` / cashout account/parlay, **MM info** `["mm_info", mm]` (disc **13**; `blacklisted`, `open_vaults`, and 20× `(expiry, maker_salt)` RFQ salt slots; per-MM CPI signer for all aggregator→MM fill CPIs), promo issuer `["promo_issuer", auth]`, freebet `["freebet", auth, mint, id]`, boost `["boost", auth, mint, id]`. Full table: README “Accounts at a Glance”.
 
 **MM-owned** (discs **≥100**): config `["config"]` (`admin`, `rfq_signer`), quote buffers (`102` / `103`), event state `104`, market data `100` (`["market_data", body, operator, mint]`), MM collateral ATA (one per mint, `create_token_account`). Quote buffers are **one per MM program** — concurrent auction quotes race.
 
@@ -85,6 +85,7 @@ User stake → **bet ATA** (authority = bet PDA). MM profit collateral → **lia
 | Quote proxy MMs | ≤20 (return-data limited) |
 | Auction / buffer parlay legs | 20 |
 | RFQ parlay legs | 40 |
+| `mm_info` RFQ salt slots per MM | 20 |
 | Promo whitelist MMs / operators | 10 / 5 (`0` = any); freebets and boosts |
 
 ---
@@ -95,9 +96,9 @@ User stake → **bet ATA** (authority = bet PDA). MM profit collateral → **lia
 
 **Auction parlay** → same with `fill_parlay` / one MM / **no netting** / legs 2..=20.
 
-**RFQ** → MM `rfq_signer` + `/ws/mm` hello → `POST /api/rfq` → signed quote → `fill_rfq_bet` / `fill_rfq_parlay`. Domain byte + kind `1`–`4` in `state/rfq_message.rs`. Open-quote signature covers `max_stake`, **not** fill `amount`. RFQ parlay: **no** per-leg PDAs.
+**RFQ** → `register_mm` creates `mm_info` (`blacklisted = 1` until authority clears via `set_mm_blacklist`) → `rfq_signer` + `/ws/mm` hello → `POST /api/rfq` → signed quote (`maker_salt` unique per offer) → `fill_rfq_*` checks `!blacklisted`, consumes salt into `mm_info` (dup → `RfqMakerIdAlreadyUsed`; full → `RfqRegisterFull`) then CPIs the MM (signed by `mm_info`). Domain byte + kind `1`–`4` in `state/rfq_message.rs`. Open-quote signature covers `max_stake` (+ `maker_salt`), **not** fill `amount`. RFQ parlay: **no** per-leg PDAs.
 
-**Cashout** → novate slice to `["cashout"|"cashout_parlay", filling_mm, cashout_id]`. Auction `90`/`91`, RFQ `92`/`93`. Payment = free liability first, then MM `amount_to_send` remainder. Pregame → user; live → escrow + `LIVE_CASHOUT_DELAY` → `claim_cashout_escrow` / `revert_cashout` on rollback. Opening a cashout increments the filling MM’s `open_cashout_tickets`; settle and revert decrement it. **Freebets and boosts cannot cash out.** Settle cashouts pay filling MM **liability ATA**.
+**Cashout** → novate slice to `["cashout"|"cashout_parlay", filling_mm, cashout_id]`. Auction `90`/`91`, RFQ `92`/`93` (RFQ also consumes `maker_salt`). Payment = free liability first, then MM `amount_to_send` remainder. Pregame → user; live → escrow `["cashout_escrow", user, orig_bet_id, is_parlay]` + `LIVE_CASHOUT_DELAY` → `claim_cashout_escrow` / `revert_cashout` on rollback. Opening a cashout increments the filling MM’s `open_cashout_tickets`; settle and revert decrement it. **Freebets and boosts cannot cash out.** Settle cashouts pay filling MM **liability ATA**.
 
 **Freebet** → issuer ATA funds stake (`freebet_fill_*` `20–23`: `freebet_id` prefix + fill body; RFQ sig still **unprefixed**). The ticket stores that freebet PDA in `promo_account`. All-or-nothing amount. Settle `112`/`113` matches that PDA: leftovers → issuer; profit → user; reinstate on void/half.
 
@@ -109,7 +110,7 @@ User stake → **bet ATA** (authority = bet PDA). MM profit collateral → **lia
 
 ## Discriminators (ranges)
 
-**Aggregator:** `0–5` admin/register/vaults · `10–13` fills · `20–23` freebet fills · `30–33` boosted fills · `90–95` cashout · `100–101` grade · `110–115` settle · `130–133` netting · `150` withdraw liability · `160–168` promo issuer · `200–204` proxies · `220` message · `254–255` devnet admin.
+**Aggregator:** `0–6` admin/register/vaults/blacklist · `10–13` fills · `20–23` freebet fills · `30–33` boosted fills · `90–95` cashout · `100–101` grade · `110–115` settle · `130–133` netting · `150` withdraw liability · `160–168` promo issuer · `200–204` proxies · `220` message · `253` `create_mm_auth` migration · `254–255` devnet admin.
 
 **MM:** `100–102` init/signer/ATA · `110–114` event/market · `120–123` auction quote/fill · `130–131` RFQ fill · `140–145` cashout quote/fill · `150` withdraw · `254–255` admin. Quote CPIs **must never error** — return `(0,0)` / `max_payment=0`.
 
@@ -124,9 +125,9 @@ Full names: README tables.
 | Fill / settle / cashout / promo math | `instructions/`, `helpers/fill_helpers.rs`, `helpers/cashout_helpers.rs`, `helpers/freebet_helpers.rs`, `helpers/boost_helpers.rs`, `state/promo.rs`, `state/account_netting.rs` |
 | Ids / sides / netting eligibility | `state/ids.rs`, `id-system.md`, `state/ix_common.rs` |
 | User ix wire | `state/ix_*.rs` |
-| RFQ bytes | `state/rfq_message.rs`, `sdk/ts/src/rfq.ts` |
+| RFQ bytes / salts / `mm_info` | `state/rfq_message.rs`, `state/account_mm_info.rs`, `sdk/ts/src/rfq.ts` |
 | New aggregator ix | `instructions/mod.rs` + `state/ix_*.rs` + SDK |
-| New SPAMM | README framework + `market_maker/program` handlers |
+| New SPAMM | README framework + `template_market_maker_pinocchio/` (or Anchor twin) |
 | Client txs | `aggregator/sdk/ts` only |
 
-**Tests:** Mollusk needs `cargo build-sbf` for aggregator **and** example MM, then `cargo test -p spamm_aggregator --features test-sbf --test spamm_mollusk -- --test-threads=1`. See `.cursor/rules/mollusk-tests.mdc`.
+**Tests:** Mollusk needs `cargo build-sbf` for aggregator **and** example MM, then `cargo test -p spamm_aggregator --features test-sbf --test spamm_mollusk -- --test-threads=1`. See `.agents/rules/mollusk-tests.md`.

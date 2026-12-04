@@ -1,7 +1,7 @@
 use pinocchio::error::ProgramError;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
-use crate::state::{EventGameState, MarketId};
+use crate::state::{EventGameState, MarketId, MARKET_ID_LEN};
 
 pub const FILL_BET_QUOTE_IX_DISCRIMINATOR: u8 = 121;
 
@@ -15,49 +15,32 @@ pub struct FillBetQuoteIxData {
    pub side: u8,
    pub event_game_state: EventGameState,
    pub event_state_sequence: u16,
-   pub amount_to_send: u64
+   pub amount_to_send: u64,
 }
 
+crate::assert_wire_fields!(FillBetQuoteIxData;
+   instruction_discriminator: 1,
+   amount_to_fill: 8,
+   odds_scaled: 4,
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   event_game_state: 8,
+   event_state_sequence: 2,
+   amount_to_send: 8,
+);
+
 impl FillBetQuoteIxData {
-   pub const WIRE_LEN: usize = <Self as ZeroPodFixed>::SIZE;
-
-   #[inline(always)]
-   pub fn to_zc(&self) -> FillBetQuoteIxDataZc {
-      FillBetQuoteIxDataZc {
-         instruction_discriminator: self.instruction_discriminator,
-         amount_to_fill: self.amount_to_fill.into(),
-         odds_scaled: self.odds_scaled.into(),
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         event_game_state: self.event_game_state.to_zc(),
-         event_state_sequence: self.event_state_sequence.into(),
-         amount_to_send: self.amount_to_send.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &FillBetQuoteIxDataZc) -> Option<Self> {
-      Some(Self {
-         instruction_discriminator: z.instruction_discriminator,
-         amount_to_fill: z.amount_to_fill.into(),
-         odds_scaled: z.odds_scaled.into(),
-         market_id: MarketId::from_zc(&z.market_id)?,
-         side: z.side,
-         event_game_state: EventGameState::from_zc(&z.event_game_state),
-         event_state_sequence: z.event_state_sequence.into(),
-         amount_to_send: z.amount_to_send.into(),
-      })
-   }
+   pub const WIRE_LEN: usize = match Self::SIZE {
+      Some(n) => n,
+      None => panic!("FillBetQuoteIxData must be fixed-size"),
+   };
 
    #[inline(always)]
    pub fn write_wire(&self, out: &mut [u8]) -> Result<(), ProgramError> {
       if out.len() != Self::WIRE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 
@@ -69,7 +52,8 @@ impl FillBetQuoteIxData {
       if data[0] != FILL_BET_QUOTE_IX_DISCRIMINATOR {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let z = <Self as ZeroPodFixed>::from_bytes(data).map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self::from_zc(&z).ok_or(ProgramError::InvalidInstructionData)?)
+      // SAFETY: length and discriminator checked.
+      let fill_bet_quote_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(fill_bet_quote_view))
    }
 }

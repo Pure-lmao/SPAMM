@@ -4,7 +4,6 @@ use pinocchio::{
 };
 use pinocchio_log::log;
 use pinocchio_system::instructions::CreateAccount;
-use zeropod::ZeroPodFixed;
 
 use spamm_aggregator::{
    constants::ADDRESS_LEN,
@@ -13,7 +12,7 @@ use spamm_aggregator::{
    },
    readers::read_address_unchecked,
    state::{
-      MmAccountConfig, MmAccountConfigZc, MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_ACCOUNT_CONFIG_SEED,
+      MmAccountConfig, MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_ACCOUNT_CONFIG_SEED,
       MM_CONFIG_PDA_HEADER_LEN, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR, MM_PARLAY_QUOTE_BUFFER_LEN,
       MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
    },
@@ -87,14 +86,13 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    )?;
    {
       let mut body = config_pda.try_borrow_mut()?;
-      let header = <MmAccountConfig as ZeroPodFixed>::from_bytes_mut(&mut body)
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      *header = MmAccountConfigZc {
+      let initial = MmAccountConfig {
          discriminator: MM_ACCOUNT_CONFIG_DISCRIMINATOR,
          bump: config_bump,
          admin,
          rfq_signer,
       };
+      zeropod::write(&initial, &mut body[..MM_CONFIG_PDA_HEADER_LEN])?;
    }
 
    create_pda(

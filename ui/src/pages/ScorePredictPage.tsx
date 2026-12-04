@@ -16,6 +16,7 @@ import { filledDecimalOdds } from '../betting/filledOdds';
 import { convertOdds, type OddsFormat } from '../settings/convertOdds';
 import { useSettings } from '../settings/SettingsContext';
 import { formatUsdcBaseUnitsForUi } from '../betting/usdc';
+import { clockFormat } from '../i18n/translate';
 import { fetchTodayContest } from '../scorePredict/fetchContest';
 import {
    resolveQualifyingOpenBet,
@@ -372,7 +373,12 @@ export function ScorePredictPage(): ReactElement {
                <span className="score-predict-hero__deadline">
                   <span className="score-predict-hero__deadline-label">Deadline</span>
                   <time dateTime={new Date(contest.deadline).toISOString()}>
-                     {new Date(contest.deadline).toLocaleString()}
+                     {new Date(contest.deadline).toLocaleString(undefined, {
+                        year: 'numeric',
+                        month: 'short',
+                        day: 'numeric',
+                        ...clockFormat,
+                     })}
                   </time>
                   <span className="score-predict-hero__countdown">{countdown}</span>
                </span>

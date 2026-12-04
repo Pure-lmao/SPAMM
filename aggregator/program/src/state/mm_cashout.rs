@@ -1,14 +1,14 @@
 //! MM CPI wire types for cashout quotes and fills.
 
 use pinocchio::{Address, error::ProgramError};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use super::account_parlay_bet::ParlayBetAccountData;
 use super::ix_fill_parlay_cashout::CashoutSnapshot;
 use crate::{
    constants::MAX_RFQ_PARLAY_LEGS,
    readers::read_u64_le_unchecked,
-   state::{EventGameState, MarketId, ParlayLegSel, write_parlay_leg_sels, PARLAY_LEG_SEL_LEN},
+   state::{EventGameState, MarketId, MARKET_ID_LEN, ParlayLegSel, write_parlay_leg_sels, PARLAY_LEG_SEL_LEN},
 };
 
 pub const GET_CASHOUT_QUOTE_IX_DISCRIMINATOR: u8 = 140;
@@ -52,46 +52,29 @@ pub struct GetCashoutQuoteIxData {
    pub event_state_sequence: u16,
 }
 
+crate::assert_wire_fields!(GetCashoutQuoteIxData;
+   instruction_discriminator: 1,
+   amount: 8,
+   payout: 8,
+   min_payout: 8,
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   event_game_state: 8,
+   event_state_sequence: 2,
+);
+
 impl GetCashoutQuoteIxData {
-   pub const WIRE_LEN: usize = <Self as ZeroPodFixed>::SIZE;
-
-   #[inline(always)]
-   pub fn to_zc(&self) -> GetCashoutQuoteIxDataZc {
-      GetCashoutQuoteIxDataZc {
-         instruction_discriminator: self.instruction_discriminator,
-         amount: self.amount.into(),
-         payout: self.payout.into(),
-         min_payout: self.min_payout.into(),
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         event_game_state: self.event_game_state.to_zc(),
-         event_state_sequence: self.event_state_sequence.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &GetCashoutQuoteIxDataZc) -> Option<Self> {
-      Some(Self {
-         instruction_discriminator: z.instruction_discriminator,
-         amount: z.amount.into(),
-         payout: z.payout.into(),
-         min_payout: z.min_payout.into(),
-         market_id: MarketId::from_zc(&z.market_id)?,
-         side: z.side,
-         event_game_state: EventGameState::from_zc(&z.event_game_state),
-         event_state_sequence: z.event_state_sequence.into(),
-      })
-   }
+   pub const WIRE_LEN: usize = match Self::SIZE {
+      Some(n) => n,
+      None => panic!("GetCashoutQuoteIxData must be fixed-size"),
+   };
 
    #[inline(always)]
    pub fn write_wire(&self, out: &mut [u8]) -> Result<(), ProgramError> {
       if out.len() != Self::WIRE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 
@@ -103,9 +86,9 @@ impl GetCashoutQuoteIxData {
       if data[0] != GET_CASHOUT_QUOTE_IX_DISCRIMINATOR {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let z = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self::from_zc(&z).ok_or(ProgramError::InvalidInstructionData)?)
+      // SAFETY: length and discriminator checked.
+      let get_cashout_quote_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(get_cashout_quote_view))
    }
 }
 
@@ -121,44 +104,28 @@ pub struct FillCashoutQuoteIxData {
    pub event_state_sequence: u16,
 }
 
+crate::assert_wire_fields!(FillCashoutQuoteIxData;
+   instruction_discriminator: 1,
+   amount: 8,
+   amount_to_send: 8,
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   event_game_state: 8,
+   event_state_sequence: 2,
+);
+
 impl FillCashoutQuoteIxData {
-   pub const WIRE_LEN: usize = <Self as ZeroPodFixed>::SIZE;
-
-   #[inline(always)]
-   pub fn to_zc(&self) -> FillCashoutQuoteIxDataZc {
-      FillCashoutQuoteIxDataZc {
-         instruction_discriminator: self.instruction_discriminator,
-         amount: self.amount.into(),
-         amount_to_send: self.amount_to_send.into(),
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         event_game_state: self.event_game_state.to_zc(),
-         event_state_sequence: self.event_state_sequence.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &FillCashoutQuoteIxDataZc) -> Option<Self> {
-      Some(Self {
-         instruction_discriminator: z.instruction_discriminator,
-         amount: z.amount.into(),
-         amount_to_send: z.amount_to_send.into(),
-         market_id: MarketId::from_zc(&z.market_id)?,
-         side: z.side,
-         event_game_state: EventGameState::from_zc(&z.event_game_state),
-         event_state_sequence: z.event_state_sequence.into(),
-      })
-   }
+   pub const WIRE_LEN: usize = match Self::SIZE {
+      Some(n) => n,
+      None => panic!("FillCashoutQuoteIxData must be fixed-size"),
+   };
 
    #[inline(always)]
    pub fn write_wire(&self, out: &mut [u8]) -> Result<(), ProgramError> {
       if out.len() != Self::WIRE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 
@@ -170,9 +137,9 @@ impl FillCashoutQuoteIxData {
       if data[0] != FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let z = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self::from_zc(&z).ok_or(ProgramError::InvalidInstructionData)?)
+      // SAFETY: length and discriminator checked.
+      let fill_cashout_quote_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(fill_cashout_quote_view))
    }
 }
 
@@ -191,8 +158,19 @@ pub struct GetCashoutQuoteParlayIxHeader {
    pub num_legs: u8,
 }
 
+crate::assert_wire_fields!(GetCashoutQuoteParlayIxHeader;
+   instruction_discriminator: 1,
+   amount: 8,
+   payout: 8,
+   min_payout: 8,
+   num_legs: 1,
+);
+
 pub const GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN: usize =
-   <GetCashoutQuoteParlayIxHeader as ZeroPodFixed>::SIZE;
+   match GetCashoutQuoteParlayIxHeader::SIZE {
+   Some(n) => n,
+   None => panic!("GetCashoutQuoteParlayIxHeader must be fixed-size"),
+};
 
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
@@ -202,22 +180,24 @@ pub struct FillCashoutParlayQuoteIxData {
    pub amount_to_send: u64,
 }
 
+crate::assert_wire_fields!(FillCashoutParlayQuoteIxData;
+   instruction_discriminator: 1,
+   amount: 8,
+   amount_to_send: 8,
+);
+
 impl FillCashoutParlayQuoteIxData {
-   pub const WIRE_LEN: usize = <Self as ZeroPodFixed>::SIZE;
+   pub const WIRE_LEN: usize = match Self::SIZE {
+      Some(n) => n,
+      None => panic!("FillCashoutParlayQuoteIxData must be fixed-size"),
+   };
 
    #[inline(always)]
    pub fn write_wire(&self, out: &mut [u8]) -> Result<(), ProgramError> {
       if out.len() != Self::WIRE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = FillCashoutParlayQuoteIxDataZc {
-         instruction_discriminator: self.instruction_discriminator,
-         amount: self.amount.into(),
-         amount_to_send: self.amount_to_send.into(),
-      };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 
@@ -229,13 +209,9 @@ impl FillCashoutParlayQuoteIxData {
       if data[0] != FILL_CASHOUT_PARLAY_QUOTE_IX_DISCRIMINATOR {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let z = <Self as ZeroPodFixed>::from_bytes(data)
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         instruction_discriminator: z.instruction_discriminator,
-         amount: z.amount.get(),
-         amount_to_send: z.amount_to_send.get(),
-      })
+      // SAFETY: length and discriminator checked.
+      let fill_cashout_parlay_quote_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(fill_cashout_parlay_quote_view))
    }
 }
 
@@ -247,7 +223,10 @@ pub struct ProxyCashoutQuoteData {
    pub max_payment: u64,
 }
 
-pub const PROXY_CASHOUT_QUOTE_DATA_LEN: usize = <ProxyCashoutQuoteData as ZeroPodFixed>::SIZE;
+pub const PROXY_CASHOUT_QUOTE_DATA_LEN: usize = match ProxyCashoutQuoteData::SIZE {
+   Some(n) => n,
+   None => panic!("ProxyCashoutQuoteData must be fixed-size"),
+};
 
 #[inline(always)]
 pub fn get_cashout_quote_parlay_ix_wire_len(num_legs: usize) -> usize {
@@ -267,16 +246,14 @@ pub fn write_get_cashout_quote_parlay_ix(
    if out.len() != expected || num_legs < 2 || num_legs > MAX_RFQ_PARLAY_LEGS || legs.len() < num_legs {
       return Err(ProgramError::InvalidInstructionData);
    }
-   let hzc = GetCashoutQuoteParlayIxHeaderZc {
+   let header = GetCashoutQuoteParlayIxHeader {
       instruction_discriminator: GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR,
-      amount: amount.into(),
-      payout: payout.into(),
-      min_payout: min_payout.into(),
+      amount,
+      payout,
+      min_payout,
       num_legs: num_legs as u8,
    };
-   unsafe {
-      core::ptr::write(out.as_mut_ptr().cast(), hzc);
-   }
+   zeropod::write(&header, &mut out[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN])?;
    write_parlay_leg_sels(
       &mut out[GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN..],
       &legs[..num_legs],
@@ -298,16 +275,14 @@ pub fn write_cashout_quote_parlay_from_bet(
    if out.len() != expected || num_legs < 2 || num_legs > MAX_RFQ_PARLAY_LEGS || snapshots.len() < num_legs {
       return Err(ProgramError::InvalidInstructionData);
    }
-   let hzc = GetCashoutQuoteParlayIxHeaderZc {
+   let header = GetCashoutQuoteParlayIxHeader {
       instruction_discriminator: GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR,
-      amount: amount.into(),
-      payout: payout.into(),
-      min_payout: min_payout.into(),
+      amount,
+      payout,
+      min_payout,
       num_legs: num_legs as u8,
    };
-   unsafe {
-      core::ptr::write(out.as_mut_ptr().cast(), hzc);
-   }
+   zeropod::write(&header, &mut out[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN])?;
    for i in 0..num_legs {
       let leg = ParlayBetAccountData::decode_leg(bet, i)?;
       let snap = &snapshots[i];

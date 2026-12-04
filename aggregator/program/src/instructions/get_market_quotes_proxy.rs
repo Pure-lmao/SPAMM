@@ -4,7 +4,7 @@
 //!
 //! **Fixed (3)**
 //! 0. `user` (readonly)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `clock_sysvar` (readonly)
 //!
 //! **Per MM (5 each)**

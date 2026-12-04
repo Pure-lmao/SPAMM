@@ -1,5 +1,5 @@
 use pinocchio::error::ProgramError;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 /// `fill_parlay_quote` instruction payload (bytes after the MM router discriminator), matching
 /// [`FillParlayQuoteIxData`] minus `instruction_discriminator`.
@@ -11,7 +11,10 @@ pub struct FillParlayQuoteIxPayload {
    pub amount_to_send: u64,
 }
 
-pub const FILL_QUOTE_PARLAY_IX_PAYLOAD_LEN: usize = <FillParlayQuoteIxPayload as ZeroPodFixed>::SIZE;
+pub const FILL_QUOTE_PARLAY_IX_PAYLOAD_LEN: usize = match FillParlayQuoteIxPayload::SIZE {
+   Some(n) => n,
+   None => panic!("FillParlayQuoteIxPayload must be fixed-size"),
+};
 
 impl FillParlayQuoteIxPayload {
    #[inline(always)]
@@ -19,11 +22,8 @@ impl FillParlayQuoteIxPayload {
       if data.len() != FILL_QUOTE_PARLAY_IX_PAYLOAD_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <Self as ZeroPodFixed>::from_bytes(data).map_err(|_| ProgramError::InvalidInstructionData)?;
-      Ok(Self {
-         amount_to_fill: zc.amount_to_fill.get(),
-         odds_scaled: zc.odds_scaled.get(),
-         amount_to_send: zc.amount_to_send.get(),
-      })
+      // SAFETY: length matches fixed wire size.
+      let fill_parlay_quote_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(fill_parlay_quote_view))
    }
 }

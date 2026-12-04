@@ -13,8 +13,8 @@
 //! keep the BPF stack frame within the 4 KiB limit.
 //! Return data: 8-byte LE `max_payment` (0 = no quote).
 
-use pinocchio::{error::ProgramError, AccountView, Address, hint::unlikely};
-use zeropod::ZeroPodFixed;
+use pinocchio::{AccountView, Address, hint::unlikely};
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
    instructions::quote_helpers::{
@@ -85,15 +85,14 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       let es = &leg_accounts[2 * i + 1];
       // Decode leg `i` directly from the instruction body (single slot, no staging buffer).
       let off = GET_CASHOUT_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN + i * PARLAY_LEG_SEL_LEN;
-      let leg = match <ParlayLegSel as ZeroPodFixed>::from_bytes(&data[off..off + PARLAY_LEG_SEL_LEN])
-         .map_err(|_| ProgramError::InvalidInstructionData)
-         .and_then(|zc| ParlayLegSel::from_zc(zc).ok_or(ProgramError::InvalidInstructionData))
-      {
-         Ok(l) => l,
-         Err(_) => {
-            set_cashout_return(0)?;
-            return Ok(());
-         }
+      let leg_bytes = &data[off..off + PARLAY_LEG_SEL_LEN];
+      let leg = if leg_bytes.len() == PARLAY_LEG_SEL_LEN {
+         // SAFETY: length matches fixed wire size.
+         let parlay_leg_view = unsafe { ParlayLegSel::view_unchecked(leg_bytes) };
+         ParlayLegSel::own(parlay_leg_view)
+      } else {
+         set_cashout_return(0)?;
+         return Ok(());
       };
       if unlikely(validate_quote_leg_context(&leg.market_id, leg.side, leg.event_state_sequence).is_err()) {
          set_cashout_return(0)?;

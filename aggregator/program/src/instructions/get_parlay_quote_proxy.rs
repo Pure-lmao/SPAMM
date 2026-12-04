@@ -4,7 +4,7 @@
 //!
 //! **Fixed (3)**
 //! 0. `user` (readonly)
-//! 1. `signal_signer` (readonly; signer unless system program)
+//! 1. `signal_signer` (readonly; outer signer unless system program)
 //! 2. `clock_sysvar` (readonly)
 //!
 //! **Per MM (3 + 2 × L)**
@@ -143,7 +143,10 @@ fn cpi_get_quote_parlay_for_proxy(
       odds_scaled
    );
 
-   if max_amount == 0 {
+   if max_amount == 0
+      || num_legs_ret as usize != num_legs
+      || odds_scaled < min_odds_scaled
+   {
       return None;
    }
 
@@ -162,17 +165,16 @@ fn collect_and_set_parlay_proxy_quotes(
    mm_accounts: &[AccountView],
 ) -> ProgramResult {
    let accounts_per_mm = mm_accounts_per_mm(num_legs);
-   if mm_accounts.len() < accounts_per_mm || mm_accounts.len() % accounts_per_mm != 0 {
-      log!("get_parlay_quote_proxy: mm accounts mismatch");
-      return Err(ProgramError::NotEnoughAccountKeys);
-   }
-
-   let number_of_mms = mm_accounts.len() / accounts_per_mm;
-   if number_of_mms > MAX_NUMBER_OF_MMS_PROXY {
-      log!("get_parlay_quote_proxy: too many mm accounts");
-      return Err(ProgramError::NotEnoughAccountKeys);
-   }
    reject_duplicate_mm_programs(mm_accounts, accounts_per_mm)?;
+   let number_of_mms = mm_accounts.len() / accounts_per_mm;
+   if pinocchio::hint::unlikely(
+      number_of_mms
+         .checked_mul(crate::state::proxy_parlay_quote_data_len(num_legs))
+         .map_or(true, |n| n > 1024),
+   ) {
+      log!("get_parlay_quote_proxy: return data exceeds 1024 bytes");
+      return Err(ProgramError::InvalidInstructionData);
+   }
 
    let mut quotes: [MaybeUninit<ProxyParlayQuoteData>; MAX_NUMBER_OF_MMS_PROXY] =
       [const { MaybeUninit::uninit() }; MAX_NUMBER_OF_MMS_PROXY];

@@ -1,5 +1,5 @@
 use pinocchio::error::ProgramError;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 /// Header of `get_quote_parlay` payload (bytes after the MM router discriminator).
 #[derive(Copy, Clone, ZeroPod)]
@@ -22,24 +22,28 @@ pub struct GetQuoteParlayIxHeader {
    pub num_legs: u8,
 }
 
+/// Header size of payload (without disc): amount + odds + num_legs.
+pub const GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN: usize =
+   match GetQuoteParlayIxHeaderPayload::SIZE {
+      Some(n) => n,
+      None => panic!("GetQuoteParlayIxHeaderPayload must be fixed-size"),
+   };
+
 impl GetQuoteParlayIxHeader {
    #[inline(always)]
    pub fn decode(data: &[u8]) -> Result<Self, ProgramError> {
       if data.len() < GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <GetQuoteParlayIxHeaderPayload as ZeroPodFixed>::from_bytes(
-         &data[..GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN],
-      )
-      .map_err(|_| ProgramError::InvalidInstructionData)?;
+      // SAFETY: header length checked.
+      let get_quote_parlay_view = unsafe {
+         GetQuoteParlayIxHeaderPayload::view_unchecked(&data[..GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN])
+      };
+      let header = GetQuoteParlayIxHeaderPayload::own(get_quote_parlay_view);
       Ok(Self {
-         amount: zc.amount.get(),
-         odds_scaled: zc.odds_scaled.get(),
-         num_legs: zc.num_legs,
+         amount: header.amount,
+         odds_scaled: header.odds_scaled,
+         num_legs: header.num_legs,
       })
    }
 }
-
-/// Header size of payload (without disc): amount + odds + num_legs.
-pub const GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN: usize =
-   <GetQuoteParlayIxHeaderPayload as ZeroPodFixed>::SIZE;

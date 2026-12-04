@@ -7,12 +7,12 @@ use pinocchio::{
    entrypoint::deserialize, error::ProgramError, Address,
 };
 use pinocchio_token::instructions::Transfer;
-use zeropod::ZeroPodFixed;
+use zeropod::{Layout, ZeroPod};
 use spamm_aggregator::{
    constants::ODDS_SCALE,
-   readers::read_u8_unchecked,
    state::{
-      mm_account_config::{MM_ACCOUNT_CONFIG_SEED, MM_CONFIG_PDA_BUMP_OFFSET},
+      mm_account_config::MM_ACCOUNT_CONFIG_SEED,
+      MmAccountConfig,
       mm_parlay_quote::{
          GetQuoteParlayIxHeader, MMParlayQuoteBuffer, ParlayLegQuoted, GET_QUOTE_PARLAY_IX_HEADER_LEN,
          PARLAY_LEG_SEL_LEN,
@@ -110,8 +110,9 @@ fn get_quote_parlay(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult 
    let mut hdr = [0u8; GET_QUOTE_PARLAY_IX_HEADER_LEN];
    hdr[0] = GET_QUOTE_PARLAY_IX_DISCRIMINATOR;
    hdr[1..].copy_from_slice(&data[..GET_QUOTE_PARLAY_IX_HEADER_LEN - 1]);
-   let h = <GetQuoteParlayIxHeader as ZeroPodFixed>::from_bytes(&hdr)
-      .map_err(|_| ProgramError::InvalidInstructionData)?;
+   // SAFETY: hdr is exactly GET_QUOTE_PARLAY_IX_HEADER_LEN.
+   let get_quote_parlay_view = unsafe { GetQuoteParlayIxHeader::view_unchecked(&hdr) };
+   let h = GetQuoteParlayIxHeader::own(get_quote_parlay_view);
    let n = h.num_legs as usize;
    if n < 2 || n > MAX_ADV_LEGS {
       return Err(ProgramError::InvalidInstructionData);
@@ -120,15 +121,16 @@ fn get_quote_parlay(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult 
    if data.len() < legs_off + n * PARLAY_LEG_SEL_LEN {
       return Err(ProgramError::InvalidInstructionData);
    }
-   let amount = h.amount.get();
-   let combined = lie_odds(h.odds_scaled.get());
+   let amount = h.amount;
+   let combined = lie_odds(h.odds_scaled);
    let mut legs = [ParlayLegQuoted::placeholder(); MAX_ADV_LEGS];
    let mut leg_odds = [0u32; MAX_ADV_LEGS];
    for i in 0..n {
       let start = legs_off + i * PARLAY_LEG_SEL_LEN;
-      let sel_z = <ParlayLegSel as ZeroPodFixed>::from_bytes(&data[start..start + PARLAY_LEG_SEL_LEN])
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let sel = ParlayLegSel::from_zc(&sel_z).ok_or(ProgramError::InvalidInstructionData)?;
+      let slot = &data[start..start + PARLAY_LEG_SEL_LEN];
+      // SAFETY: slot length matches fixed wire size.
+      let parlay_leg_view = unsafe { ParlayLegSel::view_unchecked(slot) };
+      let sel = ParlayLegSel::own(parlay_leg_view);
       let o = if i == 0 { combined } else { ODDS_SCALE as u32 };
       legs[i] = ParlayLegQuoted {
          market_id: sel.market_id,
@@ -189,8 +191,10 @@ fn fill_short(
    let config = &accounts[config_i];
    let from = &accounts[from_i];
    let to = &accounts[to_i];
-   let bump = unsafe { read_u8_unchecked(config.data_ptr(), MM_CONFIG_PDA_BUMP_OFFSET) };
-   let expected = Address::derive_address(&[MM_ACCOUNT_CONFIG_SEED], Some(bump), config.owner());
+   let config_data = config.try_borrow()?;
+   let bump = MmAccountConfig::read_bump(config_data.as_ref())?;
+   drop(config_data);
+   let expected = Address::derive_address(&[MM_ACCOUNT_CONFIG_SEED], Some(bump), &config.owner());
    if !address_eq(config.address(), &expected) {
       return Err(ProgramError::InvalidSeeds);
    }

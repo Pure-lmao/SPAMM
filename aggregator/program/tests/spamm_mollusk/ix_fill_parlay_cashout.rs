@@ -174,7 +174,7 @@ fn fill_parlay_cashout_live_escrow() {
       .is_ok());
    let cashout_id = 9892u64;
    let co = cashout_parlay_pda_for(&mm_program_id(), cashout_id);
-   let escrow = cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = cashout_escrow_pda_for(&user(), bet_id, true);
    upsert_cashout_accounts(&mut env, co, escrow);
    let cash = FillParlayCashoutIxData {
       orig_bet_id: bet_id,

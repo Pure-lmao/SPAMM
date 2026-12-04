@@ -1,6 +1,6 @@
 use pinocchio::Address;
 use spamm_aggregator::state::{MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_CONFIG_PDA_HEADER_LEN};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 /// Promo MM config: aggregator `MmAccountConfig` header then a local `status` flag.
 #[derive(Copy, Clone, ZeroPod)]
@@ -14,7 +14,10 @@ pub struct Config {
 }
 
 pub const CONFIG_DISCRIMINATOR: u8 = MM_ACCOUNT_CONFIG_DISCRIMINATOR;
-pub const CONFIG_SIZE: usize = <Config as ZeroPodFixed>::SIZE;
+pub const CONFIG_SIZE: usize = match Config::SIZE {
+   Some(n) => n,
+   None => panic!("Config must be fixed-size"),
+};
 pub const CONFIG_ADMIN_OFFSET: usize = 2;
 pub const STATUS_OFFSET: usize = MM_CONFIG_PDA_HEADER_LEN;
 
@@ -26,32 +29,16 @@ impl Config {
       if data.len() < CONFIG_SIZE {
          return Err(());
       }
-      <Self as ZeroPodFixed>::from_bytes(&data[..CONFIG_SIZE])
-         .map(|zc| Self::from_zc(*zc))
-         .map_err(|_| ())
+      // SAFETY: length checked.
+      let config_view = unsafe { Self::view_unchecked(&data[..CONFIG_SIZE]) };
+      Ok(Self::own(config_view))
    }
 
-   pub fn to_zc(self) -> ConfigZc {
-      ConfigZc {
-         discriminator: self.discriminator,
-         bump: self.bump,
-         admin: self.admin,
-         rfq_signer: self.rfq_signer,
-         status: self.status.into(),
+   pub fn write_to_ptr(self, dst: &mut [u8]) -> Result<(), ()> {
+      if dst.len() < CONFIG_SIZE {
+         return Err(());
       }
-   }
-
-   pub fn from_zc(zc: ConfigZc) -> Self {
-      Self {
-         discriminator: zc.discriminator,
-         bump: zc.bump,
-         admin: zc.admin,
-         rfq_signer: zc.rfq_signer,
-         status: zc.status.get(),
-      }
-   }
-
-   pub unsafe fn write_zc_to_ptr(self, dst: *mut u8) {
-      core::ptr::write(dst.cast(), self.to_zc());
+      zeropod::write(&self, &mut dst[..CONFIG_SIZE]).map_err(|_| ())?;
+      Ok(())
    }
 }

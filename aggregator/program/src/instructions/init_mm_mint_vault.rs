@@ -1,21 +1,19 @@
 //! Open one encumbrance PDA and its liability ATA for a mint.
 //!
-//! The MM must already be on the list, and its config ATA for this mint must already exist.
-//! Call once per mint. Seeds: `["encumbrance", mm_program, mint]`.
-//!
-//! Accounts (12):
+//! Accounts (13):
 //! 0. `mm_admin` (writable signer)
 //! 1. `mm_program` (readonly)
 //! 2. `mm_config_pda` (readonly)
 //! 3. `mm_list_pda` (readonly)
 //! 4. `mm_encumbrance_pda` (writable)
 //! 5. `mm_liability_token_account` (writable)
-//! 6. `mm_token_account` (readonly) — existing ATA of the MM config for this mint
+//! 6. `mm_token_account` (readonly) — MM config ATA for this mint
 //! 7. `mint` (readonly)
 //! 8. `token_program` (readonly)
 //! 9. `associated_token_program` (readonly)
 //! 10. `rent_sysvar` (readonly)
 //! 11. `system_program` (readonly)
+//! 12. `mm_info_pda` (writable)
 //!
 //! Data: none.
 
@@ -25,19 +23,18 @@ use pinocchio::{
 };
 use pinocchio_associated_token_account::instructions::CreateIdempotent as CreateATA;
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
-
 use crate::{
    ID,
    helpers::{
-      ensure_pda_unused, find_encumbrance_pda, find_mm_program_in_list, get_rent,
-      verify_associated_token_program, verify_mint, verify_mm_admin, verify_mm_list_pda,
-      verify_mm_program_executable, verify_rent_sysvar, verify_signer, verify_system_program,
-      verify_token_account, verify_token_program,
+      bump_open_vaults, create_pda_account, ensure_pda_unused, find_encumbrance_pda,
+      find_mm_program_in_list, get_rent, verify_associated_token_program, verify_mint,
+      verify_mm_admin, verify_mm_info_pda, verify_mm_list_pda, verify_mm_program_executable,
+      verify_rent_sysvar, verify_signer, verify_system_program, verify_token_account,
+      verify_token_program,
    },
    state::other::{
       MM_ENCUMBRANCE_PDA_DISCRIMINATOR, MM_ENCUMBRANCE_PDA_LEN, MM_ENCUMBRANCE_PDA_SEED,
-      MmEncumbrancePdaDataZc,
+      MmEncumbrancePdaData,
    },
 };
 
@@ -57,6 +54,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       associated_token_program,
       rent_sysvar,
       system_program,
+      mm_info_pda,
    ] = accounts else {
       log!("init_mm_mint_vault: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -71,6 +69,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    verify_mm_admin(mm_admin, mm_program, mm_config_pda)?;
    verify_mm_list_pda(mm_list_pda)?;
    find_mm_program_in_list(mm_list_pda, mm_program.address())?;
+   verify_mm_info_pda(mm_info_pda, mm_program, false)?;
    verify_rent_sysvar(rent_sysvar)?;
    verify_system_program(system_program)?;
    verify_token_program(token_program)?;
@@ -94,24 +93,24 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    ];
    let signer = Signer::from(&seeds);
 
-   CreateAccount {
-      from: mm_admin,
-      to: mm_encumbrance_pda,
-      lamports: get_rent(rent_sysvar, MM_ENCUMBRANCE_PDA_LEN as u64)?,
-      space: MM_ENCUMBRANCE_PDA_LEN as u64,
-      owner: &ID,
-   }
-   .invoke_signed(&[signer])?;
+   create_pda_account(
+      mm_admin,
+      mm_encumbrance_pda,
+      get_rent(rent_sysvar, MM_ENCUMBRANCE_PDA_LEN as u64)?,
+      MM_ENCUMBRANCE_PDA_LEN as u64,
+      &ID,
+      &[signer],
+   )?;
 
-   unsafe {
-      let p = mm_encumbrance_pda.data_mut_ptr();
-      let enc = MmEncumbrancePdaDataZc {
-         discriminator: MM_ENCUMBRANCE_PDA_DISCRIMINATOR.into(),
-         bump: bump.into(),
-         encumbrance: 0u64.into(),
-         open_cashout_tickets: 0u32.into(),
-      };
-      core::ptr::write(p.cast::<MmEncumbrancePdaDataZc>(), enc);
+   let enc = MmEncumbrancePdaData {
+      discriminator: MM_ENCUMBRANCE_PDA_DISCRIMINATOR,
+      bump,
+      encumbrance: 0,
+      open_cashout_tickets: 0,
+   };
+   {
+      let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
+      zeropod::write(&enc, enc_data.as_mut())?;
    }
 
    CreateATA {
@@ -124,5 +123,6 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    }
    .invoke()?;
 
+   bump_open_vaults(mm_info_pda, 1)?;
    Ok(())
 }

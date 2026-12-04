@@ -1,15 +1,13 @@
 import {
    address,
    createSolanaRpcSubscriptions,
-   getSignatureFromTransaction,
-   sendAndConfirmTransactionFactory,
    type Rpc,
    type SolanaRpcApi,
    type TransactionSigner,
 } from '@solana/kit';
 import { getCreatePredictionIx } from 'spamm-score-predict-sdk';
 
-import { buildSignV1Transaction, httpToWsRpcUrl, resolveAppHttpRpcUrl } from '../betting/txPipeline';
+import { broadcastUserTransaction, buildSignV1Transaction, httpToWsRpcUrl, resolveAppHttpRpcUrl } from '../betting/txPipeline';
 import { requestWalletBalanceRefresh } from '../wallet/walletBalanceRefresh';
 
 export async function submitCreatePrediction(params: {
@@ -38,11 +36,7 @@ export async function submitCreatePrediction(params: {
    });
    const httpUrl = resolveAppHttpRpcUrl();
    const subs = createSolanaRpcSubscriptions(httpToWsRpcUrl(httpUrl));
-   const sendAndConfirm = sendAndConfirmTransactionFactory({
-      rpc: params.rpc,
-      rpcSubscriptions: subs,
-   } as never);
-   await sendAndConfirm(signed as never, { commitment: 'confirmed' });
+   const signature = await broadcastUserTransaction(params.rpc, subs, signed);
    requestWalletBalanceRefresh();
-   return getSignatureFromTransaction(signed);
+   return signature;
 }

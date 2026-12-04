@@ -3,19 +3,17 @@
 //! PDA seeds: **`["parlay", user_address, bet_id_le]`** (see [`PARLAY_BET_ACCOUNT_SEED`]).
 //! Layout: fixed [`ParlayBetAccountHeader`] + trailing [`ParlayLegWire`] × `num_legs` (no padding).
 
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::MaybeUninit;
 
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
-use crate::{
-   constants::MAX_RFQ_PARLAY_LEGS, readers::{read_address_ref_unchecked, read_u8_unchecked, read_u32_le_unchecked}, state::ids::{MARKET_ID_MINT_OFFSET, MARKET_ID_OPERATOR_OFFSET}, writers::write_u8_unchecked,
-};
+use crate::constants::{ADDRESS_LEN, MAX_RFQ_PARLAY_LEGS};
 
 use super::{
    account_bet::BetResult,
-   ids::{EventId},
-   mm_parlay_quote::{ParlayLegWire, ParlayLegWireZc, PARLAY_LEG_WIRE_LEN},
+   ids::EventId,
+   mm_parlay_quote::{ParlayLegWire, ParlayLegWireView, PARLAY_LEG_WIRE_LEN},
    promo::PromoType,
 };
 
@@ -43,20 +41,30 @@ pub struct ParlayBetAccountHeader {
    pub num_legs: u8,
 }
 
-pub const PARLAY_BET_HEADER_LEN: usize = <ParlayBetAccountHeader as ZeroPodFixed>::SIZE;
-pub const PARLAY_BET_AMOUNT_OFFSET: usize =
-   offset_of!(ParlayBetAccountHeaderZc, amount);
-pub const PARLAY_BET_PAYOUT_OFFSET: usize =
-   offset_of!(ParlayBetAccountHeaderZc, payout);
-pub const PARLAY_BET_RESULT_OFFSET: usize =
-   offset_of!(ParlayBetAccountHeaderZc, result);
-pub const PARLAY_BET_PROMO_TYPE_OFFSET: usize =
-   offset_of!(ParlayBetAccountHeaderZc, promo_type);
+crate::wire_offsets!(parlay_bet_account_header_offsets for ParlayBetAccountHeader {
+   discriminator: 1,
+   bump: 1,
+   owner: ADDRESS_LEN,
+   signal_signer: ADDRESS_LEN,
+   feepayer: ADDRESS_LEN,
+   bet_id: 8,
+   amount: 8,
+   payout: 8,
+   timestamp: 4,
+   promo_type: 1,
+   promo_account: ADDRESS_LEN,
+   filler_address: ADDRESS_LEN,
+   result: 1,
+   num_legs: 1,
+});
 
+pub const PARLAY_BET_RESULT_OFFSET: usize = parlay_bet_account_header_offsets::result;
+
+pub const PARLAY_BET_HEADER_LEN: usize = match ParlayBetAccountHeader::SIZE {
+   Some(n) => n,
+   None => panic!("ParlayBetAccountHeader must be fixed-size"),
+};
 /// Within each trailing [`ParlayLegWire`] slot.
-pub const PARLAY_LEG_RESULT_OFFSET: usize = offset_of!(ParlayLegWireZc, result);
-pub const PARLAY_LEG_ODDS_OFFSET: usize = offset_of!(ParlayLegWireZc, odds_scaled);
-
 /// Minimum valid account: header + two legs.
 pub const PARLAY_BET_ACCOUNT_MIN_LEN: usize = PARLAY_BET_HEADER_LEN + 2 * PARLAY_LEG_WIRE_LEN;
 
@@ -101,65 +109,59 @@ pub struct ParlayBetAccountData {
 
 impl ParlayBetAccountData {
    #[inline(always)]
-   fn header_to_zc(h: &ParlayBetAccountHeader) -> ParlayBetAccountHeaderZc {
-      ParlayBetAccountHeaderZc {
-         discriminator: h.discriminator,
-         bump: h.bump,
-         owner: h.owner,
-         signal_signer: h.signal_signer,
-         feepayer: h.feepayer,
-         bet_id: h.bet_id.into(),
-         amount: h.amount.into(),
-         payout: h.payout.into(),
-         timestamp: h.timestamp.into(),
-         promo_type: h.promo_type.into(),
-         promo_account: h.promo_account,
-         filler_address: h.filler_address,
-         result: h.result.into(),
-         num_legs: h.num_legs,
+   fn validate_header_bytes(data: &[u8]) -> Result<(), ProgramError> {
+      if unlikely(data.len() < PARLAY_BET_ACCOUNT_MIN_LEN || data[0] != PARLAY_BET_ACCOUNT_DISCRIMINATOR) {
+         return Err(ProgramError::InvalidAccountData);
       }
+      let parlay_view = ParlayBetAccountHeader::view(&data[..PARLAY_BET_HEADER_LEN])
+         .map_err(|_| ProgramError::InvalidAccountData)?;
+      let n = parlay_view.num_legs() as usize;
+      if unlikely(n < 2 || n > MAX_RFQ_PARLAY_LEGS || data.len() != parlay_bet_account_len(n)) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn header_view(data: &[u8]) -> Result<&ParlayBetAccountHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: validated above.
+      Ok(unsafe { ParlayBetAccountHeader::view_unchecked(&data[..PARLAY_BET_HEADER_LEN]) })
+   }
+
+   #[inline(always)]
+   pub fn header_view_mut(data: &mut [u8]) -> Result<&mut ParlayBetAccountHeaderView, ProgramError> {
+      Self::validate_header_bytes(data)?;
+      // SAFETY: validated above.
+      Ok(unsafe { ParlayBetAccountHeader::view_unchecked_mut(&mut data[..PARLAY_BET_HEADER_LEN]) })
    }
 
    #[inline(always)]
    pub fn decode_header(data: &[u8]) -> Result<ParlayBetAccountHeader, ProgramError> {
-      if unlikely(data.len() < PARLAY_BET_ACCOUNT_MIN_LEN) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data[0] != PARLAY_BET_ACCOUNT_DISCRIMINATOR) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      let zc = <ParlayBetAccountHeader as ZeroPodFixed>::from_bytes(&data[..PARLAY_BET_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      let header = ParlayBetAccountHeader {
-         discriminator: zc.discriminator,
-         bump: zc.bump,
-         owner: zc.owner,
-         signal_signer: zc.signal_signer,
-         feepayer: zc.feepayer,
-         bet_id: zc.bet_id.get(),
-         amount: zc.amount.get(),
-         payout: zc.payout.get(),
-         timestamp: zc.timestamp.get(),
-         promo_type: PromoType::from_u8(zc.promo_type.get())?,
-         promo_account: zc.promo_account,
-         filler_address: zc.filler_address,
-         result: BetResult::from_u8(zc.result.get())?,
-         num_legs: zc.num_legs,
-      };
-      let n = header.num_legs as usize;
-      if unlikely(n < 2 || n > MAX_RFQ_PARLAY_LEGS) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(data.len() != parlay_bet_account_len(n)) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      Ok(header)
+      Ok(ParlayBetAccountHeader::own(Self::header_view(data)?))
+   }
+
+   /// Caller must have validated `data.len() == parlay_bet_account_len(n)` and `leg_i < n`.
+   #[inline(always)]
+   pub unsafe fn leg_view_unchecked(data: &[u8], leg_i: usize) -> &ParlayLegWireView {
+      let off = PARLAY_BET_HEADER_LEN + leg_i * PARLAY_LEG_WIRE_LEN;
+      // SAFETY: caller guarantees `off + PARLAY_LEG_WIRE_LEN <= data.len()`.
+      unsafe { ParlayLegWire::view_unchecked(&data[off..off + PARLAY_LEG_WIRE_LEN]) }
+   }
+
+   /// Caller must have validated `data.len() == parlay_bet_account_len(n)` and `leg_i < n`.
+   #[inline(always)]
+   pub unsafe fn leg_view_mut_unchecked(data: &mut [u8], leg_i: usize) -> &mut ParlayLegWireView {
+      let off = PARLAY_BET_HEADER_LEN + leg_i * PARLAY_LEG_WIRE_LEN;
+      // SAFETY: caller guarantees `off + PARLAY_LEG_WIRE_LEN <= data.len()`.
+      unsafe { ParlayLegWire::view_unchecked_mut(&mut data[off..off + PARLAY_LEG_WIRE_LEN]) }
    }
 
    #[inline(always)]
    fn leg_offset(leg_i: usize) -> Result<usize, ProgramError> {
       PARLAY_BET_HEADER_LEN
-         .checked_add(leg_i.checked_mul(PARLAY_LEG_WIRE_LEN).ok_or(ProgramError::ArithmeticOverflow)?).ok_or(ProgramError::ArithmeticOverflow)
+         .checked_add(leg_i.checked_mul(PARLAY_LEG_WIRE_LEN).ok_or(ProgramError::ArithmeticOverflow)?)
+         .ok_or(ProgramError::ArithmeticOverflow)
    }
 
    #[inline(always)]
@@ -176,8 +178,9 @@ impl ParlayBetAccountData {
    #[inline(always)]
    pub fn read_leg_result(data: &[u8], leg_i: usize) -> Result<BetResult, ProgramError> {
       let off = Self::ensure_leg_in_bounds(data, leg_i)?;
-      let byte = unsafe { read_u8_unchecked(data.as_ptr(), off + PARLAY_LEG_RESULT_OFFSET) };
-      BetResult::from_u8(byte)
+      let leg_view = ParlayLegWire::view(&data[off..off + PARLAY_LEG_WIRE_LEN])
+         .map_err(|_| ProgramError::InvalidAccountData)?;
+      Ok(BetResult::own(leg_view.result()))
    }
 
    /// Patch only the leg `result` byte (no full leg rewrite).
@@ -188,26 +191,26 @@ impl ParlayBetAccountData {
       result: BetResult,
    ) -> Result<(), ProgramError> {
       let off = Self::ensure_leg_in_bounds(data, leg_i)?;
-      unsafe {
-         write_u8_unchecked(
-            data.as_mut_ptr(),
-            off + PARLAY_LEG_RESULT_OFFSET,
-            result as u8,
-         );
-      }
+      // SAFETY: leg bounds checked.
+      let leg_view = unsafe { ParlayLegWire::view_unchecked_mut(&mut data[off..off + PARLAY_LEG_WIRE_LEN]) };
+      leg_view.set_result(&result)?;
       Ok(())
    }
 
    #[inline(always)]
    pub fn read_leg_operator<'a>(data: &'a [u8], leg_i: usize) -> Result<&'a Address, ProgramError> {
-      let market_id_offset = Self::ensure_leg_in_bounds(data, leg_i)?;
-      unsafe { Ok(read_address_ref_unchecked(data.as_ptr(), market_id_offset + MARKET_ID_OPERATOR_OFFSET)) }
+      let off = Self::ensure_leg_in_bounds(data, leg_i)?;
+      // SAFETY: leg bounds checked; MarketId is the leading field of ParlayLegWire.
+      let leg_view = unsafe { ParlayLegWire::view_unchecked(&data[off..off + PARLAY_LEG_WIRE_LEN]) };
+      Ok(leg_view.market_id().operator())
    }
 
    #[inline(always)]
    pub fn read_leg_mint<'a>(data: &'a [u8], leg_i: usize) -> Result<&'a Address, ProgramError> {
-      let market_id_offset = Self::ensure_leg_in_bounds(data, leg_i)?;
-      unsafe { Ok(read_address_ref_unchecked(data.as_ptr(), market_id_offset + MARKET_ID_MINT_OFFSET)) }
+      let off = Self::ensure_leg_in_bounds(data, leg_i)?;
+      // SAFETY: leg bounds checked.
+      let leg_view = unsafe { ParlayLegWire::view_unchecked(&data[off..off + PARLAY_LEG_WIRE_LEN]) };
+      Ok(leg_view.market_id().mint())
    }
 
    #[inline(always)]
@@ -216,13 +219,11 @@ impl ParlayBetAccountData {
       leg_i: usize,
    ) -> Result<ParlayLegSettleView, ProgramError> {
       let off = Self::ensure_leg_in_bounds(data, leg_i)?;
-      let event_id = EventId::decode(&data[off..off + EventId::WIRE_SIZE])
-         .ok_or(ProgramError::InvalidAccountData)?;
-      let odds_scaled =
-         unsafe { read_u32_le_unchecked(data.as_ptr(), off + PARLAY_LEG_ODDS_OFFSET) };
-      let result = BetResult::from_u8(unsafe {
-         read_u8_unchecked(data.as_ptr(), off + PARLAY_LEG_RESULT_OFFSET)
-      })?;
+      let leg_view = ParlayLegWire::view(&data[off..off + PARLAY_LEG_WIRE_LEN])
+         .map_err(|_| ProgramError::InvalidAccountData)?;
+      let event_id = EventId::own(leg_view.market_id().event_id());
+      let odds_scaled = leg_view.odds_scaled();
+      let result = BetResult::own(leg_view.result());
       Ok(ParlayLegSettleView {
          event_id,
          odds_scaled,
@@ -235,9 +236,27 @@ impl ParlayBetAccountData {
       if unlikely(data.len() < PARLAY_BET_HEADER_LEN) {
          return Err(ProgramError::InvalidAccountData);
       }
-      unsafe {
-         write_u8_unchecked(data.as_mut_ptr(), PARLAY_BET_RESULT_OFFSET, result as u8);
+      // SAFETY: header length checked.
+      let parlay_view = unsafe { ParlayBetAccountHeader::view_unchecked_mut(&mut data[..PARLAY_BET_HEADER_LEN]) };
+      parlay_view.set_result(&result)?;
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn patch_amount_payout_result(
+      data: &mut [u8],
+      amount: u64,
+      payout: u64,
+      result: BetResult,
+   ) -> Result<(), ProgramError> {
+      if unlikely(data.len() < PARLAY_BET_HEADER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
       }
+      // SAFETY: header length checked.
+      let parlay_view = unsafe { ParlayBetAccountHeader::view_unchecked_mut(&mut data[..PARLAY_BET_HEADER_LEN]) };
+      parlay_view.set_amount(amount)?;
+      parlay_view.set_payout(payout)?;
+      parlay_view.set_result(&result)?;
       Ok(())
    }
 
@@ -245,9 +264,9 @@ impl ParlayBetAccountData {
    #[inline(always)]
    pub fn decode_leg(data: &[u8], leg_i: usize) -> Result<ParlayLegWire, ProgramError> {
       let off = Self::ensure_leg_in_bounds(data, leg_i)?;
-      let zc = <ParlayLegWire as ZeroPodFixed>::from_bytes(&data[off..off + PARLAY_LEG_WIRE_LEN])
-         .map_err(|_| ProgramError::InvalidAccountData)?;
-      ParlayLegWire::from_zc(zc).ok_or(ProgramError::InvalidAccountData)
+      // SAFETY: leg bounds checked.
+      let leg_view = unsafe { ParlayLegWire::view_unchecked(&data[off..off + PARLAY_LEG_WIRE_LEN]) };
+      Ok(ParlayLegWire::own(leg_view))
    }
 
    pub fn decode_legs_into(
@@ -279,18 +298,12 @@ impl ParlayBetAccountData {
       if unlikely(out.len() != expected || n < 2 || n > MAX_RFQ_PARLAY_LEGS) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let hzc = Self::header_to_zc(header);
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(header, &mut out[..PARLAY_BET_HEADER_LEN])?;
       for i in 0..n {
          let off = PARLAY_BET_HEADER_LEN + i * PARLAY_LEG_WIRE_LEN;
          let mut leg = leg_at(i)?;
          leg.result = BetResult::Pending;
-         let zc = leg.to_zc();
-         unsafe {
-            core::ptr::write(out.as_mut_ptr().add(off).cast(), zc);
-         }
+         zeropod::write(&leg, &mut out[off..off + PARLAY_LEG_WIRE_LEN])?;
       }
       Ok(())
    }
@@ -307,18 +320,12 @@ impl ParlayBetAccountData {
       if unlikely(out.len() != expected || n < 2 || n > MAX_RFQ_PARLAY_LEGS || legs.len() < n) {
          return Err(ProgramError::InvalidAccountData);
       }
-      let hzc = Self::header_to_zc(header);
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(header, &mut out[..PARLAY_BET_HEADER_LEN])?;
       for i in 0..n {
          let off = PARLAY_BET_HEADER_LEN + i * PARLAY_LEG_WIRE_LEN;
          let mut leg = legs[i];
          leg.result = BetResult::Pending;
-         let zc = leg.to_zc();
-         unsafe {
-            core::ptr::write(out.as_mut_ptr().add(off).cast(), zc);
-         }
+         zeropod::write(&leg, &mut out[off..off + PARLAY_LEG_WIRE_LEN])?;
       }
       Ok(())
    }

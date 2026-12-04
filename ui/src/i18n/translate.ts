@@ -38,12 +38,19 @@ export function leagueName(language: string, apiName: string): string {
    return leaguesFor(language)[trimmed] ?? trimmed;
 }
 
-/** Weekday and month come from the language pack. The clock stays in the browser's local format. */
+/** 24-hour clock with a leading zero (00:30). Every time in the UI uses this. */
+export const clockFormat: Intl.DateTimeFormatOptions = {
+   hour: "2-digit",
+   minute: "2-digit",
+   hourCycle: "h23",
+};
+
+/** Weekday and month come from the language pack. */
 export function formatEventStart(ts: number, calendar: Calendar): string {
    const d = new Date(ts);
    const weekday = calendar.weekdays[d.getDay()] ?? "";
    const month = calendar.months[d.getMonth()] ?? "";
-   const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+   const time = d.toLocaleTimeString(undefined, clockFormat);
    return `${weekday}, ${month} ${d.getDate()}, ${time}`;
 }
 
@@ -54,7 +61,7 @@ export function formatBetTime(ts: number, calendar: Calendar): string {
    const ms = ts < 1e12 ? ts * 1000 : ts;
    const d = new Date(ms);
    const month = calendar.months[d.getMonth()] ?? "";
-   const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+   const time = d.toLocaleTimeString(undefined, clockFormat);
    return `${month} ${d.getDate()}, ${time}`;
 }
 

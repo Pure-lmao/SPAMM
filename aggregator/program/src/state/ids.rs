@@ -1,7 +1,7 @@
 //! Wire `EventId` / `MarketId` via [zeropod](https://github.com/blueshift-gg/zeropod) (alignment-1 packed layouts).
 
 use pinocchio::Address;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use crate::constants::ADDRESS_LEN;
 
@@ -16,42 +16,30 @@ pub struct EventId {
    pub sport: u8,
 }
 
+crate::assert_wire_fields!(EventId;
+   event: 8,
+   league: 2,
+   sport: 1,
+);
+
 impl EventId {
-   pub const WIRE_SIZE: usize = <Self as ZeroPodFixed>::SIZE;
+   pub const WIRE_SIZE: usize = match Self::SIZE {
+      Some(n) => n,
+      None => panic!("EventId must be fixed-size"),
+   };
 
    #[inline(always)]
    pub fn eq(&self, other: &Self) -> bool {
       self.event == other.event
-      && self.league == other.league
-      && self.sport == other.sport
-   }
-
-   #[inline(always)]
-   pub fn to_zc(&self) -> EventIdZc {
-      EventIdZc {
-         event: self.event.into(),
-         league: self.league.into(),
-         sport: self.sport.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &EventIdZc) -> Option<Self> {
-      Some(Self {
-         event: z.event.get(),
-         league: z.league.get(),
-         sport: z.sport,
-      })
+         && self.league == other.league
+         && self.sport == other.sport
    }
 
    /// Packed wire bytes for PDA seeds and hashing.
    #[inline(always)]
    pub fn as_wire_bytes(&self) -> [u8; Self::WIRE_SIZE] {
-      let zc = self.to_zc();
       let mut out = [0u8; Self::WIRE_SIZE];
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      let _ = zeropod::write(self, &mut out);
       out
    }
 
@@ -60,8 +48,9 @@ impl EventId {
       if data.len() != Self::WIRE_SIZE {
          return None;
       }
-      let zc = Self::from_bytes(data).ok()?;
-      Self::from_zc(zc)
+      // SAFETY: length matches fixed wire size.
+      let event_id_view = unsafe { Self::view_unchecked(data) };
+      Some(Self::own(event_id_view))
    }
 }
 
@@ -78,14 +67,27 @@ pub struct MarketId {
    /// SPL mint this market settles in.
    pub mint: Address,
 }
-pub const MARKET_ID_LEN: usize = <MarketId as ZeroPodFixed>::SIZE;
+
+crate::assert_wire_fields!(MarketId;
+   event_id: EventId::WIRE_SIZE,
+   player: 8,
+   mkt: 2,
+   period: 1,
+   is_pregame: 1,
+   operator: ADDRESS_LEN,
+   mint: ADDRESS_LEN,
+);
+
+pub const MARKET_ID_LEN: usize = match MarketId::SIZE {
+   Some(n) => n,
+   None => panic!("MarketId must be fixed-size"),
+};
 
 /// `MarketId` wire bytes before `operator` and `mint`.
 pub const MARKET_ID_BODY_WIRE_LEN: usize = MARKET_ID_LEN - 2 * ADDRESS_LEN;
 pub const MARKET_ID_OPERATOR_OFFSET: usize = MARKET_ID_BODY_WIRE_LEN;
 pub const MARKET_ID_MINT_OFFSET: usize = MARKET_ID_OPERATOR_OFFSET + ADDRESS_LEN;
 pub const MARKET_ID_OPERATOR_WIRE_LEN: usize = ADDRESS_LEN;
-
 
 /// PDA seeds: `["market_data", body, operator, mint]`. Body excludes the two trailing addresses.
 #[inline(always)]
@@ -126,7 +128,10 @@ pub fn num_sides_for_mkt(mkt: u16) -> Option<u8> {
 }
 
 impl MarketId {
-   pub const WIRE_SIZE: usize = <Self as ZeroPodFixed>::SIZE;
+   pub const WIRE_SIZE: usize = match Self::SIZE {
+      Some(n) => n,
+      None => panic!("MarketId must be fixed-size"),
+   };
 
    #[inline(always)]
    pub fn num_sides(&self) -> Option<u8> {
@@ -141,56 +146,24 @@ impl MarketId {
    #[inline(always)]
    pub fn eq(&self, other: &Self) -> bool {
       self.event_id.eq(&other.event_id)
-      && self.player == other.player
-      && self.mkt == other.mkt
-      && self.period == other.period
-      && self.is_pregame == other.is_pregame
-      && self.operator == other.operator
-      && self.mint == other.mint
-   }
-
-   #[inline(always)]
-   pub fn to_zc(&self) -> MarketIdZc {
-      MarketIdZc {
-         event_id: self.event_id.to_zc(),
-         player: self.player.into(),
-         mkt: self.mkt.into(),
-         period: self.period,
-         is_pregame: self.is_pregame.into(),
-         operator: self.operator,
-         mint: self.mint,
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &MarketIdZc) -> Option<Self> {
-      Some(Self {
-         event_id: EventId::from_zc(&z.event_id)?,
-         player: z.player.get(),
-         mkt: z.mkt.get(),
-         period: z.period,
-         is_pregame: z.is_pregame.get(),
-         operator: z.operator,
-         mint: z.mint,
-      })
+         && self.player == other.player
+         && self.mkt == other.mkt
+         && self.period == other.period
+         && self.is_pregame == other.is_pregame
+         && self.operator == other.operator
+         && self.mint == other.mint
    }
 
    #[inline(always)]
    pub fn decode(data: &[u8]) -> Option<Self> {
-      if data.len() != Self::WIRE_SIZE {
-         return None;
-      }
-      let zc = Self::from_bytes(data).ok()?;
-      Self::from_zc(zc)
+      let market_id_view = Self::view(data).ok()?;
+      Some(Self::own(market_id_view))
    }
 
    #[inline(always)]
    pub fn as_bytes(&self) -> [u8; Self::WIRE_SIZE] {
-      let zc = self.to_zc();
       let mut out = [0u8; Self::WIRE_SIZE];
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      let _ = zeropod::write(self, &mut out);
       out
    }
 
@@ -209,7 +182,7 @@ impl MarketId {
    #[inline(always)]
    pub fn is_netting_line_mkt(sport: u8, mkt: u16) -> bool {
       match sport {
-        SOCCER => {
+         SOCCER => {
             mkt == 4 || mkt.wrapping_sub(51) <= 48 || mkt.wrapping_sub(300) <= 199
          }
          _ => mkt.wrapping_sub(100) <= 199 || mkt.wrapping_sub(1000) <= 999,

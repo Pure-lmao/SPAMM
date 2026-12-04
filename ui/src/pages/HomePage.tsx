@@ -65,27 +65,65 @@ function toMarketRow(m: {
 
 /** Padding beyond widest single-line team label (cell + link inset, rounded). */
 const HOME_MATCH_COL_PAD_PX = 28;
+/** Keep a sliver so the away button's border is not flush with the screen edge. */
+const HOME_ODDS_FIT_SLOP_PX = 8;
 
-function maxTeamLabelWidthPx(tree: UiGroupedSport[], font: string): number {
-   const ctx = document.createElement("canvas").getContext("2d");
-   if (!ctx) {
+function cssLengthToPx(value: string): number {
+   const raw = value.trim();
+   const n = parseFloat(raw);
+   if (!Number.isFinite(n)) {
       return 0;
    }
-   ctx.font = font;
-   let maxW = 0;
+   if (raw.endsWith("rem")) {
+      const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      return n * (Number.isFinite(root) ? root : 16);
+   }
+   return n;
+}
+
+/** 1X2 needs three buttons; moneyline needs two. The shared cap uses whichever is wider. */
+function mainOddsSideCount(tree: readonly UiGroupedSport[]): number {
    for (const sport of tree) {
+      if (sport.id === 1) {
+         return 3;
+      }
       for (const league of sport.leagues) {
          for (const ev of league.events) {
-            maxW = Math.max(maxW, ctx.measureText(ev.home_name).width, ctx.measureText(ev.away_name).width);
+            const detail = getMainOddsDetail(ev.markets, sport.id);
+            if (detail != null && detail.values.length === 3) {
+               return 3;
+            }
          }
       }
    }
-   return Math.ceil(maxW);
+   return 2;
 }
 
-function computeMatchColPx(tree: UiGroupedSport[], font: string): number {
-   const label = maxTeamLabelWidthPx(tree, font);
-   return Math.max(96, label + HOME_MATCH_COL_PAD_PX);
+/** Width of the main odds column, including its cell padding. */
+function mainOddsColumnPx(scope: HTMLElement, sides: number): number {
+   const buttons = scope.querySelector(".league-block .odds-buttons");
+   const btn = buttons?.querySelector(".odd-btn");
+   if (buttons instanceof HTMLElement && btn instanceof HTMLElement) {
+      const gap = parseFloat(getComputedStyle(buttons).columnGap);
+      const gapPx = Number.isFinite(gap) ? gap : 0;
+      let width = sides * btn.getBoundingClientRect().width + Math.max(0, sides - 1) * gapPx;
+      const cell = buttons.closest("td");
+      if (cell instanceof HTMLElement) {
+         const cs = getComputedStyle(cell);
+         width += parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+      }
+      return width;
+   }
+   const table = scope.querySelector(".events-table");
+   if (!(table instanceof HTMLElement)) {
+      return sides * 60;
+   }
+   const odd = cssLengthToPx(getComputedStyle(table).getPropertyValue("--odd-box-width"));
+   const narrow = window.matchMedia("(max-width: 380px)").matches;
+   const mobile = window.matchMedia("(max-width: 1100px)").matches;
+   const gap = cssLengthToPx(narrow ? "0.18rem" : mobile ? "0.22rem" : "0.35rem");
+   const pad = cssLengthToPx(mobile ? "0.6rem" : "1rem");
+   return sides * odd + Math.max(0, sides - 1) * gap + pad;
 }
 
 export function HomePage(): ReactElement {
@@ -97,8 +135,9 @@ export function HomePage(): ReactElement {
    const [err, setErr] = useState<string | null>(null);
    const [collapsedSports, setCollapsedSports] = useState<Set<number>>(() => new Set());
    const [collapsedLeagues, setCollapsedLeagues] = useState<Set<string>>(() => new Set());
-   const [matchColPx, setMatchColPx] = useState<number | null>(null);
+   const [matchMetrics, setMatchMetrics] = useState<{ font: string; cap: number } | null>(null);
    const fontProbeRef = useRef<HTMLSpanElement>(null);
+   const homeScopeRef = useRef<HTMLDivElement>(null);
 
    const displayTree = useMemo(() => (tree == null ? null : filterGroupedSportsForHome(tree)), [tree]);
    const jumpSports = useMemo((): SportsJumpSport[] => {
@@ -148,20 +187,51 @@ export function HomePage(): ReactElement {
    }, [scrollNonce]);
 
    useLayoutEffect(() => {
-      if (displayTree == null || fontProbeRef.current == null) {
+      const scope = homeScopeRef.current;
+      if (displayTree == null || scope == null || fontProbeRef.current == null) {
          return;
       }
       const measure = () => {
-         if (fontProbeRef.current == null) {
+         const el = homeScopeRef.current;
+         const probe = fontProbeRef.current;
+         if (el == null || probe == null || el.clientWidth < 80) {
             return;
          }
-         const font = getComputedStyle(fontProbeRef.current).font;
-         setMatchColPx(computeMatchColPx(displayTree, font));
+         const font = getComputedStyle(probe).font;
+         const cap = Math.floor(el.clientWidth - mainOddsColumnPx(el, mainOddsSideCount(displayTree)) - HOME_ODDS_FIT_SLOP_PX);
+         setMatchMetrics((prev) => (prev != null && prev.font === font && prev.cap === cap ? prev : { font, cap }));
       };
       measure();
-      window.addEventListener("resize", measure);
-      return () => window.removeEventListener("resize", measure);
+      const observer = new ResizeObserver(measure);
+      observer.observe(scope);
+      return () => observer.disconnect();
    }, [displayTree]);
+
+   const matchColByLeague = useMemo(() => {
+      const out = new Map<string, number>();
+      if (displayTree == null || matchMetrics == null) {
+         return out;
+      }
+      const ctx = document.createElement("canvas").getContext("2d");
+      if (ctx) {
+         ctx.font = matchMetrics.font;
+      }
+      const cap = matchMetrics.cap;
+      for (const sport of displayTree) {
+         for (const league of sport.leagues) {
+            let label = 0;
+            if (ctx) {
+               for (const ev of league.events) {
+                  label = Math.max(label, ctx.measureText(ev.home_name).width, ctx.measureText(ev.away_name).width);
+               }
+            }
+            const desired = Math.max(72, Math.ceil(label) + HOME_MATCH_COL_PAD_PX);
+            const width = cap > 0 ? Math.min(desired, Math.max(48, cap)) : desired;
+            out.set(leagueCollapseKey(sport.id, league.id), width);
+         }
+      }
+      return out;
+   }, [displayTree, matchMetrics]);
 
    useEffect(() => {
       let cancelled = false;
@@ -192,9 +262,6 @@ export function HomePage(): ReactElement {
       };
    }, []);
 
-   const homeScopeStyle: CSSProperties | undefined =
-      matchColPx != null ? ({ ["--events-match-col-px"]: `${matchColPx}px` } as CSSProperties) : undefined;
-
    return (
       <>
          {err != null && <div className="banner-error">{err}</div>}
@@ -223,7 +290,7 @@ export function HomePage(): ReactElement {
                   }}
                />
             )}
-            <div className="home-events-scope" style={homeScopeStyle}>
+            <div className="home-events-scope" ref={homeScopeRef}>
                <PromoMarketsSection promos={promos} />
                <div className="events-table-font-probe-host" aria-hidden>
                   <table className="events-table">
@@ -300,7 +367,14 @@ export function HomePage(): ReactElement {
                                  </button>
                                  {!leagueCollapsed && (
                                     <div className="league-table-scroll">
-                                    <table className="events-table">
+                                    <table
+                                       className="events-table"
+                                       style={
+                                          matchColByLeague.has(lk)
+                                             ? ({ ["--events-match-col-px"]: `${matchColByLeague.get(lk)}px` } as CSSProperties)
+                                             : undefined
+                                       }
+                                    >
                                        <colgroup>
                                           <col className="events-table__col--match" />
                                           <col className="events-table__col--main" />

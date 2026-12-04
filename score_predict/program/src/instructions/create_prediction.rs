@@ -24,7 +24,7 @@ use crate::{
    constants::PREDICTION_ACCOUNT_SEED,
    helpers::{get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
    parsers::parse_create_prediction_data,
-   state::{PREDICTION_ACCOUNT_DISCRIMINATOR, PREDICTION_ACCOUNT_LEN, PredictionAccountData, PredictionAccountDataZc},
+   state::{PREDICTION_ACCOUNT_DISCRIMINATOR, PREDICTION_ACCOUNT_LEN, PredictionAccountData},
 };
 
 pub const CREATE_PREDICTION_IX_DISCRIMINATOR: u8 = 0;
@@ -92,16 +92,11 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       prediction: parsed.prediction,
       open_bet: parsed.open_bet,
       tweet_link: parsed.tweet_link,
-   }.to_zc();
+   };
 
    {
       let mut acc_data = prediction_pda.try_borrow_mut()?;
-      unsafe {
-         core::ptr::write(
-            acc_data.as_mut_ptr().cast::<PredictionAccountDataZc>(),
-            body,
-         );
-      }
+      zeropod::write(&body, acc_data.as_mut())?;
    }
 
    Ok(())

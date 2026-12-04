@@ -1,6 +1,6 @@
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
 use crate::{
    constants::{ADDRESS_LEN, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS},
@@ -21,7 +21,22 @@ pub struct IssueBoostIxHeader {
    pub num_operators: u8,
 }
 
-pub const ISSUE_BOOST_IX_HEADER_LEN: usize = <IssueBoostIxHeader as ZeroPodFixed>::SIZE;
+crate::assert_wire_fields!(IssueBoostIxHeader;
+   boost_id: 4,
+   expiry: 4,
+   max_stake: 8,
+   min_odds_scaled: 4,
+   max_odds_scaled: 4,
+   boost_bps: 4,
+   min_legs: 1,
+   num_mms: 1,
+   num_operators: 1,
+);
+
+pub const ISSUE_BOOST_IX_HEADER_LEN: usize = match IssueBoostIxHeader::SIZE {
+   Some(n) => n,
+   None => panic!("IssueBoostIxHeader must be fixed-size"),
+};
 
 #[derive(Copy, Clone)]
 pub struct IssueBoostIxData {
@@ -43,10 +58,11 @@ impl IssueBoostIxData {
       if unlikely(data.len() < ISSUE_BOOST_IX_HEADER_LEN) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = <IssueBoostIxHeader as ZeroPodFixed>::from_bytes(&data[..ISSUE_BOOST_IX_HEADER_LEN])
-         .map_err(|_| ProgramError::InvalidInstructionData)?;
-      let num_mms = zc.num_mms as usize;
-      let num_operators = zc.num_operators as usize;
+      // SAFETY: header length checked.
+      let issue_boost_view = unsafe { IssueBoostIxHeader::view_unchecked(&data[..ISSUE_BOOST_IX_HEADER_LEN]) };
+      let header = IssueBoostIxHeader::own(issue_boost_view);
+      let num_mms = header.num_mms as usize;
+      let num_operators = header.num_operators as usize;
       if unlikely(num_mms > MAX_PROMO_ALLOWED_MMS || num_operators > MAX_PROMO_ALLOWED_OPERATORS) {
          return Err(ProgramError::InvalidInstructionData);
       }
@@ -54,17 +70,12 @@ impl IssueBoostIxData {
       if unlikely(data.len() != expected_len) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let max_stake = zc.max_stake.get();
-      let min_odds_scaled = zc.min_odds_scaled.get();
-      let max_odds_scaled = zc.max_odds_scaled.get();
-      let boost_bps = zc.boost_bps.get();
-      let boost_id = zc.boost_id.get();
       if unlikely(
-         max_stake == 0
-            || boost_id == 0
-            || boost_bps == 0
-            || max_odds_scaled < min_odds_scaled
-            || min_odds_scaled == 0
+         header.max_stake == 0
+            || header.boost_id == 0
+            || header.boost_bps == 0
+            || header.max_odds_scaled < header.min_odds_scaled
+            || header.min_odds_scaled == 0
       ) {
          log!("issue_boost: bad header");
          return Err(ProgramError::InvalidInstructionData);
@@ -81,15 +92,15 @@ impl IssueBoostIxData {
          allowed_operators[i] = *unsafe { read_address_ref_unchecked(data.as_ptr(), ops_off + i * ADDRESS_LEN) };
       }
       Ok(Self {
-         boost_id,
-         expiry: zc.expiry.get(),
-         max_stake,
-         min_odds_scaled,
-         max_odds_scaled,
-         boost_bps,
-         min_legs: zc.min_legs,
-         num_mms: zc.num_mms,
-         num_operators: zc.num_operators,
+         boost_id: header.boost_id,
+         expiry: header.expiry,
+         max_stake: header.max_stake,
+         min_odds_scaled: header.min_odds_scaled,
+         max_odds_scaled: header.max_odds_scaled,
+         boost_bps: header.boost_bps,
+         min_legs: header.min_legs,
+         num_mms: header.num_mms,
+         num_operators: header.num_operators,
          allowed_mms,
          allowed_operators,
       })
@@ -103,20 +114,18 @@ impl IssueBoostIxData {
       if unlikely(out.len() != expected) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let hzc = IssueBoostIxHeaderZc {
-         boost_id: self.boost_id.into(),
-         expiry: self.expiry.into(),
-         max_stake: self.max_stake.into(),
-         min_odds_scaled: self.min_odds_scaled.into(),
-         max_odds_scaled: self.max_odds_scaled.into(),
-         boost_bps: self.boost_bps.into(),
+      let header = IssueBoostIxHeader {
+         boost_id: self.boost_id,
+         expiry: self.expiry,
+         max_stake: self.max_stake,
+         min_odds_scaled: self.min_odds_scaled,
+         max_odds_scaled: self.max_odds_scaled,
+         boost_bps: self.boost_bps,
          min_legs: self.min_legs,
          num_mms: self.num_mms,
          num_operators: self.num_operators,
       };
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), hzc);
-      }
+      zeropod::write(&header, &mut out[..ISSUE_BOOST_IX_HEADER_LEN])?;
       for i in 0..n_mms {
          let off = ISSUE_BOOST_IX_HEADER_LEN + i * ADDRESS_LEN;
          out[off..off + ADDRESS_LEN].copy_from_slice(self.allowed_mms[i].as_ref());

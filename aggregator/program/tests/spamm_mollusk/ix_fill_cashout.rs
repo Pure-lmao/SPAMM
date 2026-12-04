@@ -173,7 +173,7 @@ fn fill_cashout_live_full_escrow_cashed_out() {
 
    let cashout_id = 9003u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id, false);
    upsert_cashout_accounts(&mut env, co, escrow);
    let data = FillCashoutIxData {
       orig_bet_id: bet_id,
@@ -201,7 +201,8 @@ fn fill_cashout_live_full_escrow_cashed_out() {
 }
 
 #[test]
-fn fill_cashout_live_prefunded_escrow_dust_fails() {
+fn fill_cashout_live_prefunded_escrow_dust_ok() {
+   // `ensure_pda_unused` allows non-zero lamports on empty system-owned PDAs; create tops up rent.
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
    mid.is_pregame = false;
@@ -237,7 +238,7 @@ fn fill_cashout_live_prefunded_escrow_dust_fails() {
 
    let cashout_id = 9010u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id, false);
    upsert_cashout_accounts(&mut env, co, escrow);
    env.upsert(
       escrow,
@@ -257,7 +258,6 @@ fn fill_cashout_live_prefunded_escrow_dust_fails() {
       event_state_sequence: 2,
       event_game_state: EventGameState::zeroed(),
    };
-   let snap = env.snapshot_accounts(&[user_collateral_ata(), bat, mm_collateral_ata()]);
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
@@ -268,8 +268,7 @@ fn fill_cashout_live_prefunded_escrow_dust_fails() {
       bet_token_ata(&escrow),
       &mid,
    ));
-   assert_program_err(&r, ProgramError::Custom(0));
-   env.assert_accounts_unchanged(&snap);
+   assert_ok_record_cu("fill_cashout/live_prefunded_escrow_dust", &r);
 }
 
 #[test]
@@ -390,6 +389,7 @@ fn fill_cashout_mm_accounts_not_multiple_of_eight() {
       cashout_escrow_placeholder(),
       &mid,
    );
+   metas[9] = AccountMeta::new_readonly(crate::common::cashout_escrow_pda_for(&user(), bet_id, false), false);
    metas.truncate(FILL_CASHOUT_MM_GROUP_OFFSET + FILL_CASHOUT_MM_ACCOUNTS - 1);
    let mut buf = vec![FILL_CASHOUT_IX_DISCRIMINATOR];
    let mut pay = [0u8; spamm_aggregator::instructions::FILL_CASHOUT_IX_DATA_LEN];
@@ -430,6 +430,7 @@ fn fill_cashout_skips_unregistered_mm() {
       cashout_escrow_placeholder(),
       &mid,
    );
+   metas[9] = AccountMeta::new_readonly(crate::common::cashout_escrow_pda_for(&user(), bet_id, false), false);
    let sys = mollusk_svm::program::keyed_account_for_system_program().0;
    let dead: Vec<AccountMeta> = (0..FILL_CASHOUT_MM_ACCOUNTS)
       .map(|_| AccountMeta::new_readonly(sys, false))
@@ -629,7 +630,7 @@ fn fill_cashout_live_partial_free_escrow_dest() {
 
    let cashout_id = 9012u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id);
+   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id, false);
    let escrow_ata = bet_token_ata(&escrow);
    upsert_cashout_accounts(&mut env, co, escrow);
    let pre_liab = read_token_balance(&env, &liability_token_ata());

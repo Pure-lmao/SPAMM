@@ -1,11 +1,11 @@
 use pinocchio::{account::AccountView, error::ProgramError, hint::unlikely, Address, ProgramResult};
 use pinocchio_log::log;
+use zeropod::Layout;
 
 use crate::checks::admin_is;
 use spamm_aggregator::{
-   constants::ADDRESS_LEN,
    helpers::verify_signer,
-   state::MM_CONFIG_PDA_RFQ_SIGNER_OFFSET,
+   state::{MmAccountConfig, MM_CONFIG_PDA_HEADER_LEN},
 };
 
 pub const SET_RFQ_SIGNER_IX_DISCRIMINATOR: u8 = 101;
@@ -24,11 +24,13 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView]) -> ProgramRes
       log!("set_rfq_signer: admin");
       return Err(ProgramError::IncorrectAuthority);
    }
-   if unlikely(config.data_len() < MM_CONFIG_PDA_RFQ_SIGNER_OFFSET + ADDRESS_LEN) {
+   let mut body = config.try_borrow_mut()?;
+   if unlikely(body.len() < MM_CONFIG_PDA_HEADER_LEN) {
       return Err(ProgramError::InvalidAccountData);
    }
-   let mut body = config.try_borrow_mut()?;
-   let start = MM_CONFIG_PDA_RFQ_SIGNER_OFFSET;
-   body[start..start + ADDRESS_LEN].copy_from_slice(rfq_signer.address().as_ref());
+   // SAFETY: header length checked.
+   let mm_config_view =
+      unsafe { MmAccountConfig::view_unchecked_mut(&mut body[..MM_CONFIG_PDA_HEADER_LEN]) };
+   mm_config_view.set_rfq_signer(*rfq_signer.address())?;
    Ok(())
 }

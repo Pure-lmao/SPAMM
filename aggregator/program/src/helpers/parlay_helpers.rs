@@ -80,6 +80,34 @@ pub fn fold_cashout_parlay_ticket_result_from_account(
    Ok(fold.finish())
 }
 
+/// True if any live parlay leg is `RolledBack` (ticket fold may still be `Pending`).
+#[inline(always)]
+pub fn any_parlay_leg_rolled_back(
+   data: &[u8],
+   num_legs: usize,
+) -> Result<bool, ProgramError> {
+   for i in 0..num_legs {
+      if ParlayBetAccountData::read_leg_result(data, i)? == BetResult::RolledBack {
+         return Ok(true);
+      }
+   }
+   Ok(false)
+}
+
+/// True if any cashout-parlay leg is `RolledBack`.
+#[inline(always)]
+pub fn any_cashout_parlay_leg_rolled_back(
+   data: &[u8],
+   num_legs: usize,
+) -> Result<bool, ProgramError> {
+   for i in 0..num_legs {
+      if CashoutParlayAccountData::read_leg_result(data, i)? == BetResult::RolledBack {
+         return Ok(true);
+      }
+   }
+   Ok(false)
+}
+
 /// Fold accumulator. `all_*` flags start `true` (neutral identity) so an
 /// all-`Won` / all-void / all-`RolledBack` fold can ever be detected; each
 /// `observe` clears the flags the observed result invalidates.
@@ -435,7 +463,32 @@ pub fn compute_modified_cashout_parlay_settlement_from_account(
    compute_modified_parlay_settlement(stake, num_legs, &views[..num_legs])
 }
 
+/// Apply a full-win factor: `acc * odds / ODDS_SCALE`.
+#[inline(always)]
+fn apply_settlement_won(acc: u128, odds: u128) -> Result<u128, ProgramError> {
+   acc.checked_mul(odds)
+      .and_then(|x| x.checked_div(ODDS_SCALE))
+      .ok_or(ProgramError::ArithmeticOverflow)
+}
+
+/// Apply a half-win factor: `acc * (odds + ODDS_SCALE) / (2 * ODDS_SCALE)`.
+#[inline(always)]
+fn apply_settlement_half_won(acc: u128, odds: u128) -> Result<u128, ProgramError> {
+   let two_scale = ODDS_SCALE
+      .checked_mul(2).ok_or(ProgramError::ArithmeticOverflow)?;
+   let half_factor = odds
+      .checked_add(ODDS_SCALE).ok_or(ProgramError::ArithmeticOverflow)?;
+   acc.checked_mul(half_factor)
+      .and_then(|x| x.checked_div(two_scale))
+      .ok_or(ProgramError::ArithmeticOverflow)
+}
+
 /// Modified-win settlement: returns `(user_return, is_full_loss)`.
+///
+/// Priced legs (`odds > 0`) multiply their own settlement factors (bookie SGP:
+/// Won@2 × HalfWon@2 → 3.0). Event groups still handle void/cancel drops and
+/// zero-odds companions: a `@0` HalfWon/HalfLost never multiplies as fake 1.0×;
+/// if no priced leg already took that grade, it demotes the group's priced product.
 pub fn compute_modified_parlay_settlement(
    stake: u64,
    num_legs: usize,
@@ -495,47 +548,100 @@ pub fn compute_modified_parlay_settlement(
    }
 
    let mut acc = ODDS_SCALE;
-   for i in 0..num_legs {
-      if dropped[i] {
+   for g in 0..group_count {
+      if group_drop[g] {
          continue;
       }
-      let leg = legs.get(i).ok_or(ProgramError::InvalidInstructionData)?;
-      match leg.result {
-         BetResult::Lost => {
-            return Ok((0, true));
+      let rep = group_rep[g];
+      let rep_leg = legs.get(rep).ok_or(ProgramError::InvalidInstructionData)?;
+      let eid = rep_leg.event_id;
+
+      let mut group_acc = ODDS_SCALE;
+      let mut priced_half_won = false;
+      let mut priced_half_lost = false;
+      let mut zero_half_won = false;
+      let mut zero_half_lost = false;
+
+      for i in 0..num_legs {
+         if dropped[i] {
+            continue;
          }
-         BetResult::Won => {
-            let odds = if leg.odds_scaled > 0 {
-               leg.odds_scaled as u128
-            } else {
-               ODDS_SCALE
-            };
-            acc = acc
-               .checked_mul(odds).and_then(|x| x.checked_div(ODDS_SCALE)).ok_or(ProgramError::ArithmeticOverflow)?;
+         let leg = legs.get(i).ok_or(ProgramError::InvalidInstructionData)?;
+         if !leg.event_id.eq(&eid) {
+            continue;
          }
-         BetResult::HalfWon => {
-            let odds = if leg.odds_scaled > 0 {
-               leg.odds_scaled as u128
-            } else {
-               ODDS_SCALE
-            };
-            let two_scale = ODDS_SCALE
-               .checked_mul(2).ok_or(ProgramError::ArithmeticOverflow)?;
-            let half_factor = odds
-               .checked_add(ODDS_SCALE).ok_or(ProgramError::ArithmeticOverflow)?;
-            acc = acc
-               .checked_mul(half_factor).and_then(|x| x.checked_div(two_scale)).ok_or(ProgramError::ArithmeticOverflow)?;
+         match leg.result {
+            BetResult::Lost => {
+               return Ok((0, true));
+            }
+            BetResult::Pending | BetResult::ModifiedWin | BetResult::CashedOut => {
+               log!("compute_modified_parlay_settlement: invalid leg result");
+               return Err(ProgramError::InvalidAccountData);
+            }
+            BetResult::Won
+            | BetResult::HalfWon
+            | BetResult::HalfLost
+            | BetResult::Push
+            | BetResult::Cancelled
+            | BetResult::RolledBack => {}
          }
-         BetResult::HalfLost => {
-            acc = acc
-               .checked_div(2).ok_or(ProgramError::ArithmeticOverflow)?;
-         }
-         BetResult::Push | BetResult::Cancelled | BetResult::RolledBack => {}
-         BetResult::Pending | BetResult::ModifiedWin | BetResult::CashedOut => {
-            log!("compute_modified_parlay_settlement: invalid leg result");
-            return Err(ProgramError::InvalidAccountData);
+
+         if leg.odds_scaled > 0 {
+            let odds = leg.odds_scaled as u128;
+            match leg.result {
+               BetResult::Won => {
+                  group_acc = apply_settlement_won(group_acc, odds)?;
+               }
+               BetResult::HalfWon => {
+                  group_acc = apply_settlement_half_won(group_acc, odds)?;
+                  priced_half_won = true;
+               }
+               BetResult::HalfLost => {
+                  group_acc = group_acc
+                     .checked_div(2)
+                     .ok_or(ProgramError::ArithmeticOverflow)?;
+                  priced_half_lost = true;
+               }
+               BetResult::Push | BetResult::Cancelled | BetResult::RolledBack => {}
+               BetResult::Lost
+               | BetResult::Pending
+               | BetResult::ModifiedWin
+               | BetResult::CashedOut => {}
+            }
+         } else {
+            match leg.result {
+               BetResult::HalfWon => {
+                  zero_half_won = true;
+               }
+               BetResult::HalfLost => {
+                  zero_half_lost = true;
+               }
+               BetResult::Won
+               | BetResult::Push
+               | BetResult::Cancelled
+               | BetResult::RolledBack
+               | BetResult::Lost
+               | BetResult::Pending
+               | BetResult::ModifiedWin
+               | BetResult::CashedOut => {}
+            }
          }
       }
+
+      // @0 HalfWon with no priced HalfWon: demote full-win product → half-win on it.
+      if zero_half_won && !priced_half_won && group_acc > ODDS_SCALE {
+         group_acc = apply_settlement_half_won(ODDS_SCALE, group_acc)?;
+      }
+      if zero_half_lost && !priced_half_lost {
+         group_acc = group_acc
+            .checked_div(2)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+      }
+
+      acc = acc
+         .checked_mul(group_acc)
+         .and_then(|x| x.checked_div(ODDS_SCALE))
+         .ok_or(ProgramError::ArithmeticOverflow)?;
    }
 
    let user_return = (stake as u128)
@@ -615,5 +721,66 @@ mod tests {
          ensure_parlay_odds_product_matches(2, &legs, 39_999).unwrap_err(),
          ProgramError::Custom(SpammError::ParlayOddsMismatch as u32)
       );
+   }
+
+   fn settle_leg(event: u64, odds: u32, result: BetResult) -> ParlayLegSettleView {
+      ParlayLegSettleView {
+         event_id: EventId { event, league: 1, sport: 1 },
+         odds_scaled: odds,
+         result,
+      }
+   }
+
+   #[test]
+   fn independent_half_won_then_won_matches_prior_math() {
+      let legs = [
+         settle_leg(1, 20_000, BetResult::HalfWon),
+         settle_leg(2, 20_000, BetResult::Won),
+      ];
+      let (ret, lost) = compute_modified_parlay_settlement(4_000_000, 2, &legs).unwrap();
+      assert!(!lost);
+      assert_eq!(ret, 12_000_000);
+   }
+
+   #[test]
+   fn sgp_priced_won_and_half_won_multiplies_leg_factors() {
+      // -0.75 @ 2 HalfWon × player score @ 2 Won → 1.5 × 2 = 3.0
+      let legs = [
+         settle_leg(1, 20_000, BetResult::HalfWon),
+         settle_leg(1, 20_000, BetResult::Won),
+      ];
+      let (ret, lost) = compute_modified_parlay_settlement(100_000_000, 2, &legs).unwrap();
+      assert!(!lost);
+      assert_eq!(ret, 300_000_000);
+   }
+
+   #[test]
+   fn sgp_half_won_on_companion_matches_half_won_on_priced_leg() {
+      let stake = 100_000_000u64;
+      let a = [
+         settle_leg(1, 40_000, BetResult::Won),
+         settle_leg(1, 0, BetResult::HalfWon),
+      ];
+      let b = [
+         settle_leg(1, 40_000, BetResult::HalfWon),
+         settle_leg(1, 0, BetResult::Won),
+      ];
+      let (ret_a, lost_a) = compute_modified_parlay_settlement(stake, 2, &a).unwrap();
+      let (ret_b, lost_b) = compute_modified_parlay_settlement(stake, 2, &b).unwrap();
+      assert!(!lost_a && !lost_b);
+      // Half-win at 4.0x → (4+1)/2 = 2.5x
+      assert_eq!(ret_a, 250_000_000);
+      assert_eq!(ret_b, 250_000_000);
+   }
+
+   #[test]
+   fn sgp_both_won_still_pays_full_combined_odds() {
+      let legs = [
+         settle_leg(1, 40_000, BetResult::Won),
+         settle_leg(1, 0, BetResult::Won),
+      ];
+      let (ret, lost) = compute_modified_parlay_settlement(100_000_000, 2, &legs).unwrap();
+      assert!(!lost);
+      assert_eq!(ret, 400_000_000);
    }
 }

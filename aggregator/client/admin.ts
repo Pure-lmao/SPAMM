@@ -1,4 +1,4 @@
-import { AGGREGATOR_PROGRAM_ID, BetResult, CONFIG_PDA, decodeAggregatorInstructionData, decodeMmAccountConfig, getBetPda, getBetsData, getCashoutData, getCashoutParlaysData, getCashoutsData, getChangeConfigStatusIx, getConfigPda, getDeregisterMmIx, getForceClosePdaIx, getFreebetFillBetIx, getGradeBetsIx, getGradeParlayIx, getCreatePromoIssuerAtaIx, getInitFreebetIssuerIx, getInitProgramIx, getIssueFreebetIx, getMmAccountConfigDecoder, getMmConfigPda, getMmEncumbranceData, getMmListData, getMmListPda, getNettingPda, getParlayBetPda, getParlaysData, getSettleBetIx, getSettleParlayIx, getWriteArbitraryDataIx, ODDS_SCALE, readAccountDataRaw, type IssueFreebetIxData, getMessageIx, decodeMessageIxData } from "spamm-aggregator-sdk";
+import { AGGREGATOR_PROGRAM_ID, BetResult, CONFIG_PDA, decodeAggregatorInstructionData, decodeMmAccountConfig, getBetPda, getBetsData, getCashoutData, getCashoutParlaysData, getCashoutsData, getChangeConfigStatusIx, getConfigPda, getCreateMmAuthIx, getDeregisterMmIx, getForceClosePdaIx, getFreebetFillBetIx, getGradeBetsIx, getGradeParlayIx, getCreatePromoIssuerAtaIx, getInitFreebetIssuerIx, getInitProgramIx, getIssueFreebetIx, getMmAccountConfigDecoder, getMmConfigPda, getMmEncumbranceData, getMmInfoData, getMmInfoPda, getMmListData, getMmListPda, getNettingPda, getParlayBetPda, getParlaysData, getSetMmBlacklistIx, getSettleBetIx, getSettleParlayIx, getWriteArbitraryDataIx, ODDS_SCALE, readAccountDataRaw, type IssueFreebetIxData, getMessageIx, decodeMessageIxData } from "spamm-aggregator-sdk";
 import { loadKeypairSignerFromJsonFile } from "./utils.ts";
 import { createRpcClients, sendAndConfirmInstructions, simulateTransaction } from "./txSend.ts";
 import { address, type Address, type Instruction } from "@solana/kit";
@@ -34,7 +34,7 @@ async function changeConfigStatus(status: 0 | 1) {
    const txResult = await sendAndConfirmInstructions([ix], [ROUTER_ADMIN_SIGNER]);
    console.log(txResult);
 }
-changeConfigStatus(1).catch(console.error);
+// changeConfigStatus(1).catch(console.error);
 
 async function gradeBets(bets: Address[], results: Uint8Array) {
    const ix = await getGradeBetsIx(MARKET_OPERATOR_SIGNER.address, results, bets);
@@ -112,13 +112,40 @@ async function deregisterMm(mm: Address) {
       throw new Error('MM config account not found');
    }
    const mmConfig = decodeMmAccountConfig(mmConfigRaw);
-   const ix = await getDeregisterMmIx(ROUTER_ADMIN_SIGNER.address, mmConfig.admin, mm, DEVNET_USDC_MINT);
+   const ix = await getDeregisterMmIx(ROUTER_ADMIN_SIGNER.address, mmConfig.admin, mm);
    // const simResult = await simulateTransaction(clients.rpc, [ix], [ADMIN_SIGNER]);
    // console.log(simResult);
    const txResult = await sendAndConfirmInstructions([ix], [ROUTER_ADMIN_SIGNER]);
    console.log(txResult);
 }
 // deregisterMm("DUMBu4faqgx9KJWKAp8xRzKMiHEcBUvuH7pMkvMneMTt" as Address).catch(console.error);
+
+async function createMmAuth(
+   mm: Address,
+   blacklisted: boolean,
+   mints: readonly Address[] = [DEVNET_USDC_MINT],
+   hasLegacyRfqRegister: boolean = false,
+) {
+   const ix = await getCreateMmAuthIx(
+      ROUTER_ADMIN_SIGNER.address,
+      mm,
+      blacklisted,
+      mints,
+      hasLegacyRfqRegister,
+   );
+   const txResult = await sendAndConfirmInstructions([ix], [ROUTER_ADMIN_SIGNER]);
+   const [pda] = await getMmInfoPda(mm);
+   console.log('mm_info migrated:', pda, txResult);
+}
+// createMmAuth("DUMBu4faqgx9KJWKAp8xRzKMiHEcBUvuH7pMkvMneMTt" as Address, false, [DEVNET_USDC_MINT], true).catch(console.error);
+
+async function setMmBlacklist(mm: Address, blacklisted: boolean) {
+   const ix = await getSetMmBlacklistIx(ROUTER_ADMIN_SIGNER.address, mm, blacklisted);
+   const txResult = await sendAndConfirmInstructions([ix], [ROUTER_ADMIN_SIGNER]);
+   const info = await getMmInfoData(clients.rpc, { mmProgram: mm });
+   console.log('mm_info after set_mm_blacklist:', info, txResult);
+}
+// setMmBlacklist("DUMBu4faqgx9KJWKAp8xRzKMiHEcBUvuH7pMkvMneMTt" as Address, false).catch(console.error);
 
 async function forceClosePda(pda: Address) {
    const ix = await getForceClosePdaIx(ROUTER_ADMIN_SIGNER.address, pda);

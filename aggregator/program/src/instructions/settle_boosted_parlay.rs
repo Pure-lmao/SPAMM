@@ -1,4 +1,4 @@
-//! Settle a graded boosted parlay (disc 115).
+//! Settle a graded boosted parlay.
 //! Stake and market-maker profit follow a normal parlay settle.
 //! The issuer ATA then pays `actual_profit * boost_bps / 10000`.
 //! `actual_profit` is what the market maker liability ATA paid on this settle.
@@ -66,6 +66,9 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
+   crate::helpers::verify_signer(signer)?;
+   crate::helpers::verify_config_pda(our_config_pda, true)?;
+   crate::helpers::verify_token_program(token_program)?;
    verify_clock_sysvar(clock_sysvar)?;
    let (ticket, _is_cashout) = decode_settle_parlay_ticket(bet_account, false)?;
    require_is_boost(ticket.promo_type)?;
@@ -80,7 +83,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       &ticket.promo_account,
    )?;
    // Promo settles have no cashout escrow. `true` skips that account.
-   let (result, _amount, actual_profit) = settle_parlay_core(
+   let (result, _amount, actual_profit, _decimals) = settle_parlay_core(
       signer,
       bet_account,
       bet_ata,

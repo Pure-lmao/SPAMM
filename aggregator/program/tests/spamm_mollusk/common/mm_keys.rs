@@ -151,6 +151,7 @@ impl MmKeys {
          AccountMeta::new(self.liability_ata(), false),
          AccountMeta::new(self.collateral_ata(), false),
          AccountMeta::new(mm_netting, false),
+         AccountMeta::new_readonly(self.mm_info(), false),
       ]
    }
 
@@ -162,7 +163,12 @@ impl MmKeys {
          AccountMeta::new(self.encumbrance(), false),
          AccountMeta::new(self.liability_ata(), false),
          AccountMeta::new(self.collateral_ata(), false),
+         AccountMeta::new_readonly(self.mm_info(), false),
       ]
+   }
+
+   pub fn mm_info(&self) -> Pubkey {
+      mm_info_pda_for(&self.program_id)
    }
 
    pub fn fill_rfq_bet_group(&self, market: &MarketId, mm_netting: Pubkey) -> Vec<AccountMeta> {
@@ -175,6 +181,7 @@ impl MmKeys {
          AccountMeta::new(self.liability_ata(), false),
          AccountMeta::new(self.collateral_ata(), false),
          AccountMeta::new(mm_netting, false),
+         AccountMeta::new(self.mm_info(), false),
       ]
    }
 

@@ -7,8 +7,6 @@
 //!
 //! Instruction `data`: [`UpdateEventStateIxPayload`] (`event_id`, `sequence` LE, `game_state`).
 
-use core::ptr::write;
-
 use pinocchio::{AccountView, Address, ProgramResult, error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
 use spamm_aggregator::helpers::verify_signer;
@@ -32,20 +30,17 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    verify_signer(feepayer)?;
    verify_mm_config_auth(program_id, feepayer, config_pda)?;
 
-   let mut zc = verify_event_state_pda(event_state_pda, program_id, &event_id)?;
-   zc.sequence = parsed.sequence.into();
-   zc.game_state = parsed.game_state.to_zc();
+   let mut state = verify_event_state_pda(event_state_pda, program_id, &event_id)?;
+   state.sequence = parsed.sequence;
+   state.game_state = parsed.game_state;
 
    {
-      if unlikely(event_state_pda.data_len() < EVENT_STATE_HEADER_LEN) {
+      let mut es = event_state_pda.try_borrow_mut()?;
+      if unlikely(es.len() < EVENT_STATE_HEADER_LEN) {
          log!("update_event_state: event state data len");
          return Err(ProgramError::InvalidAccountData);
       }
-      let ptr = event_state_pda.data_mut_ptr();
-
-      unsafe {
-         write(ptr.cast(), zc);
-      }
+      zeropod::write(&state, &mut es[..EVENT_STATE_HEADER_LEN])?;
    }
 
    Ok(())

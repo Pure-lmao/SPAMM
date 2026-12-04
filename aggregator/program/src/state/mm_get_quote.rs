@@ -1,10 +1,8 @@
-use core::mem::offset_of;
 
 use pinocchio::error::ProgramError;
-use pinocchio_log::log;
-use zeropod::{ZeroPod, ZeroPodFixed};
+use zeropod::{Layout, ZeroPod};
 
-use crate::state::{EventGameState, MarketId};
+use crate::state::{EventGameState, MarketId, MARKET_ID_LEN};
 
 pub const GET_QUOTE_IX_DISCRIMINATOR: u8 = 120;
 
@@ -20,40 +18,28 @@ pub struct GetQuoteIxData {
    pub event_state_sequence: u16,
 }
 
+crate::assert_wire_fields!(GetQuoteIxData;
+   instruction_discriminator: 1,
+   amount: 8,
+   odds_scaled: 4,
+   market_id: MARKET_ID_LEN,
+   side: 1,
+   event_game_state: 8,
+   event_state_sequence: 2,
+);
+
 impl GetQuoteIxData {
-   pub const WIRE_LEN: usize = <Self as ZeroPodFixed>::SIZE;
-   pub const SIDE_OFFSET: usize = offset_of!(GetQuoteIxDataZc, side);
+   pub const WIRE_LEN: usize = match Self::SIZE {
+      Some(n) => n,
+      None => panic!("GetQuoteIxData must be fixed-size"),
+   };
 
    /// Overwrite only `side` on an already-packed buffer (market-quotes proxy).
    #[inline(always)]
    pub fn set_side_on_wire(buf: &mut [u8; Self::WIRE_LEN], side: u8) {
-      buf[Self::SIDE_OFFSET] = side;
-   }
-
-   #[inline(always)]
-   pub fn to_zc(&self) -> GetQuoteIxDataZc {
-      GetQuoteIxDataZc {
-         instruction_discriminator: self.instruction_discriminator,
-         amount: self.amount.into(),
-         odds_scaled: self.odds_scaled.into(),
-         market_id: self.market_id.to_zc(),
-         side: self.side,
-         event_game_state: self.event_game_state.to_zc(),
-         event_state_sequence: self.event_state_sequence.into(),
-      }
-   }
-
-   #[inline(always)]
-   pub fn from_zc(z: &GetQuoteIxDataZc) -> Option<Self> {
-      Some(Self {
-         instruction_discriminator: z.instruction_discriminator,
-         amount: z.amount.into(),
-         odds_scaled: z.odds_scaled.into(),
-         market_id: MarketId::from_zc(&z.market_id)?,
-         side: z.side,
-         event_game_state: EventGameState::from_zc(&z.event_game_state),
-         event_state_sequence: z.event_state_sequence.into(),
-      })
+      // SAFETY: fixed wire buffer.
+      let quote_view = unsafe { Self::view_unchecked_mut(buf.as_mut_slice()) };
+      let _ = quote_view.set_side(side);
    }
 
    #[inline(always)]
@@ -61,10 +47,7 @@ impl GetQuoteIxData {
       if out.len() != Self::WIRE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let zc = self.to_zc();
-      unsafe {
-         core::ptr::write(out.as_mut_ptr().cast(), zc);
-      }
+      zeropod::write(self, out)?;
       Ok(())
    }
 
@@ -75,12 +58,8 @@ impl GetQuoteIxData {
       if data[0] != GET_QUOTE_IX_DISCRIMINATOR {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let z = <Self as ZeroPodFixed>::from_bytes(data).map_err(|_| {
-         log!("get_quote: cannot decode get quote ix data");
-         ProgramError::InvalidInstructionData
-      })?;
-      Ok(Self::from_zc(&z).ok_or(ProgramError::InvalidInstructionData)?)
+      // SAFETY: length and discriminator checked.
+      let quote_view = unsafe { Self::view_unchecked(data) };
+      Ok(Self::own(quote_view))
    }
 }
-
-pub const GET_QUOTE_IX_SIDE_OFFSET: usize = GetQuoteIxData::SIDE_OFFSET;
