@@ -55,7 +55,7 @@ export default defineConfig(({ mode }) => {
 
    const apiTarget = firstNonEmpty(env.API_PROXY_TARGET) || "http://127.0.0.1:8787";
 
-   console.log(`[ui] NETWORK=${network} API=${apiDomain}`);
+   console.log(`[ui] NETWORK=${network} API=${apiDomain} rpc=${rpcUrl}`);
 
    return {
       resolve: {
