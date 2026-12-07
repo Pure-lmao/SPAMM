@@ -35,10 +35,9 @@ export function PendingBetsPanel(): ReactElement | null {
    const { betsRequested, betsDismissed, openBets, closeBets, setBetsVisible } = useSideRails();
    const { pathname } = useLocation();
    const onMyBets = pathname === "/my-bets";
-   const showPanel = !mobile && !onMyBets && !betsDismissed && (wide || betsRequested);
-   const showTab = !mobile && !onMyBets && !(wide && showPanel);
    const { account, isConnected } = useAppWallet();
    const connected = isConnected && account != null;
+   const canUsePanel = !mobile && !onMyBets && connected;
    const { cluster } = useCluster();
    const { t } = useI18n();
    const clusterRpcUrl = useMemo(() => resolveAppHttpRpcUrl(cluster?.url), [cluster?.url]);
@@ -46,6 +45,9 @@ export function PendingBetsPanel(): ReactElement | null {
    const [state, setState] = useState<"idle" | "loading" | "ok" | "err">("idle");
    const [err, setErr] = useState<string | null>(null);
    const [rows, setRows] = useState<readonly WalletBetRow[]>([]);
+   const hasPendingBets = rows.length > 0;
+   const showPanel = canUsePanel && hasPendingBets && !betsDismissed && (wide || betsRequested);
+   const showTab = canUsePanel && hasPendingBets && !(wide && showPanel);
 
    useEffect(() => {
       setBetsVisible(showPanel);
@@ -53,7 +55,7 @@ export function PendingBetsPanel(): ReactElement | null {
    }, [showPanel, setBetsVisible]);
 
    const load = useCallback(async () => {
-      if (!showPanel || !isConnected || !account) {
+      if (!canUsePanel || !account) {
          setRows([]);
          setState("idle");
          setErr(null);
@@ -69,7 +71,7 @@ export function PendingBetsPanel(): ReactElement | null {
          setErr(e instanceof Error ? e.message : String(e));
          setState("err");
       }
-   }, [account, isConnected, rpc, showPanel]);
+   }, [account, canUsePanel, rpc]);
 
    useEffect(() => {
       void load();
@@ -103,18 +105,12 @@ export function PendingBetsPanel(): ReactElement | null {
       </button>
    ) : null;
 
-   const panel =
-      showPanel && !connected && !wide ? (
-         <aside id="pending-bets-panel" className="pending-bets-panel pending-bets-panel--forced" aria-label={t("myBets.pendingPanel")}>
-            <h2 className="pending-bets-panel__title">{t("myBets.title")}</h2>
-            <p className="my-bets-page__hint">{t("myBets.connectHint")}</p>
-         </aside>
-      ) : showPanel && connected ? (
-         <aside
-            id="pending-bets-panel"
-            className={`pending-bets-panel${wide ? "" : " pending-bets-panel--forced"}`}
-            aria-label={t("myBets.pendingPanel")}
-         >
+   const panel = showPanel ? (
+      <aside
+         id="pending-bets-panel"
+         className={`pending-bets-panel${wide ? "" : " pending-bets-panel--forced"}`}
+         aria-label={t("myBets.pendingPanel")}
+      >
          <div className="pending-bets-panel__head">
             <h2 className="pending-bets-panel__title">{t("myBets.pendingBets", { count: rows.length })}</h2>
             <button
@@ -127,26 +123,22 @@ export function PendingBetsPanel(): ReactElement | null {
             </button>
          </div>
          {state === "err" && err != null && <p className="my-bets-page__err">{err}</p>}
-         {state === "loading" && rows.length === 0 && <p className="my-bets-page__loading">{t("myBets.loading")}</p>}
-         {state === "ok" && rows.length === 0 && <p className="my-bets-page__empty">{t("myBets.emptyPending")}</p>}
-         {rows.length > 0 && (
-            <ul className="my-bets-list pending-bets-panel__list">
-               {rows.map((row) => (
-                  <WalletBetCard
-                     key={row.address}
-                     row={row}
-                     eventsByKey={eventsByKey}
-                     promosByMarketKey={promosByMarketKey}
-                     interactive
-                     onChanged={() => {
-                        void load();
-                     }}
-                  />
-               ))}
-            </ul>
-         )}
+         <ul className="my-bets-list pending-bets-panel__list">
+            {rows.map((row) => (
+               <WalletBetCard
+                  key={row.address}
+                  row={row}
+                  eventsByKey={eventsByKey}
+                  promosByMarketKey={promosByMarketKey}
+                  interactive
+                  onChanged={() => {
+                     void load();
+                  }}
+               />
+            ))}
+         </ul>
       </aside>
-      ) : null;
+   ) : null;
 
    if (tab != null && panel != null) {
       return (

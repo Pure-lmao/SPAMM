@@ -865,22 +865,33 @@ h1 {
    align-items: center;
    justify-content: center;
    width: 100%;
-   margin-top: 0.15rem;
-   padding: 0.15rem 0;
-   border: none;
+   margin-top: 0.35rem;
+   padding: 0.35rem 0;
+   border: 1px solid var(--border);
    border-radius: 6px;
-   background: transparent;
-   color: var(--muted);
+   background: var(--wash-subtle);
+   color: var(--text);
    font: inherit;
-   font-size: 0.8rem;
    line-height: 1;
    cursor: pointer;
+}
+
+.sports-jump__expand-icon {
+   display: block;
+   width: 1rem;
+   height: 1rem;
 }
 
 .sports-jump__expand:hover,
 .sports-jump__expand:focus-visible {
    color: var(--accent);
+   border-color: var(--accent);
    background: var(--wash-hover);
+}
+
+.sports-jump__expand:focus-visible {
+   outline: 2px solid var(--accent);
+   outline-offset: 1px;
 }
 
 @media (max-width: 720px) {

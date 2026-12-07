@@ -42,7 +42,10 @@ function firstNonEmpty(...values: Array<string | undefined>): string {
 
 export default defineConfig(({ mode }) => {
    const env = loadEnv(mode, __dirname, "");
-   const network = resolveAppNetwork(env.NETWORK);
+   const network: AppNetwork = mode === "devnet" || mode === "mainnet"
+      ? mode
+      : resolveAppNetwork(env.NETWORK);
+   const outDir = `dist/${network}`;
    const apiDomain = firstNonEmpty(env.API_DOMAIN) || apiOrigin(network, "yano.markets");
    const labsDomain = firstNonEmpty(env.LABS_DOMAIN) || apiOrigin(network, "yanolabs.com");
    const rpcKey = network === "devnet" ? "SOLANA_RPC_URL_DEVNET" : "SOLANA_RPC_URL_MAINNET";
@@ -55,9 +58,12 @@ export default defineConfig(({ mode }) => {
 
    const apiTarget = firstNonEmpty(env.API_PROXY_TARGET) || "http://127.0.0.1:8787";
 
-   console.log(`[ui] NETWORK=${network} API=${apiDomain} rpc=${rpcUrl}`);
+   console.log(`[ui] NETWORK=${network} API=${apiDomain} rpc=${rpcUrl} outDir=${outDir}`);
 
    return {
+      build: {
+         outDir,
+      },
       resolve: {
          alias: {
             "spamm-aggregator-sdk": sdkEntry,

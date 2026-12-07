@@ -4,8 +4,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/copy-spa-404.mjs",
+    "dev:devnet": "vite --mode devnet",
+    "dev:mainnet": "vite --mode mainnet",
+    "build": "bun run build:devnet && bun run build:mainnet",
+    "build:devnet": "vite build --mode devnet && bun scripts/copy-spa-404.mjs devnet",
+    "build:mainnet": "vite build --mode mainnet && bun scripts/copy-spa-404.mjs mainnet",
     "preview": "vite preview",
+    "preview:devnet": "vite preview --mode devnet",
+    "preview:mainnet": "vite preview --mode mainnet",
     "gen:favicon": "bun scripts/gen-favicon.mjs"
   },
   "dependencies": {
