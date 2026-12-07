@@ -2,8 +2,11 @@ use pinocchio::cpi::Seed;
 use pinocchio::{error::ProgramError, hint::unlikely, Address};
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::{ADDRESS_LEN, CONFIG_PDA_BUMP, CONFIG_PDA_SEED};
-use crate::state::EventId;
+use crate::{
+   assert_wire_fields,
+   constants::{ADDRESS_LEN, CONFIG_PDA_BUMP, CONFIG_PDA_SEED},
+   state::EventId,
+};
 
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
@@ -11,16 +14,18 @@ pub struct ConfigPdaData {
    pub discriminator: u8,
    pub status: u8,
    pub authority: Address,
+   pub live_cashout_delay: u32,
 }
 
-crate::assert_wire_fields!(ConfigPdaData;
+assert_wire_fields!(ConfigPdaData;
    discriminator: 1,
    status: 1,
    authority: ADDRESS_LEN,
+   live_cashout_delay: 4,
 );
 
 pub const CONFIG_PDA_DISCRIMINATOR: u8 = 4;
-/// Aggregator config PDA packed size (`discriminator` + `status` + `authority`).
+/// Aggregator config PDA packed size (`discriminator` + `status` + `authority` + `live_cashout_delay`).
 pub const CONFIG_PDA_LEN: usize = match ConfigPdaData::SIZE {
    Some(n) => n,
    None => panic!("ConfigPdaData must be fixed-size"),
@@ -55,6 +60,16 @@ impl ConfigPdaData {
    }
 
    #[inline(always)]
+   pub fn read_live_cashout_delay(data: &[u8]) -> Result<u32, ProgramError> {
+      if unlikely(data.len() < CONFIG_PDA_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length checked.
+      let config_view = unsafe { Self::view_unchecked(&data[..CONFIG_PDA_LEN]) };
+      Ok(config_view.live_cashout_delay())
+   }
+
+   #[inline(always)]
    pub fn write_status(data: &mut [u8], status: u8) -> Result<(), ProgramError> {
       if unlikely(data.len() < CONFIG_PDA_LEN) {
          return Err(ProgramError::InvalidAccountData);
@@ -62,6 +77,17 @@ impl ConfigPdaData {
       // SAFETY: length checked.
       let config_view = unsafe { Self::view_unchecked_mut(&mut data[..CONFIG_PDA_LEN]) };
       config_view.set_status(status)?;
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn write_live_cashout_delay(data: &mut [u8], delay: u32) -> Result<(), ProgramError> {
+      if unlikely(data.len() < CONFIG_PDA_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length checked.
+      let config_view = unsafe { Self::view_unchecked_mut(&mut data[..CONFIG_PDA_LEN]) };
+      config_view.set_live_cashout_delay(delay)?;
       Ok(())
    }
 }
@@ -75,7 +101,7 @@ pub struct MmListPdaData {
    //pub mms: [Address; number_of_mms],
 }
 
-crate::assert_wire_fields!(MmListPdaData;
+assert_wire_fields!(MmListPdaData;
    discriminator: 1,
    number_of_mms: 2,
 );
@@ -126,7 +152,7 @@ pub struct EventGameState {
    pub away_secondary: u8,
 }
 
-crate::assert_wire_fields!(EventGameState;
+assert_wire_fields!(EventGameState;
    game_phase: 4,
    home_primary: 1,
    away_primary: 1,
@@ -202,7 +228,7 @@ pub struct EventStateData {
    pub game_state: EventGameState,
 }
 
-crate::assert_wire_fields!(EventStateData;
+assert_wire_fields!(EventStateData;
    discriminator: 1,
    bump: 1,
    event_id: EventId::WIRE_SIZE,
@@ -257,7 +283,7 @@ pub struct MmMarketDataPdaData {
    // anything else they want
 }
 
-crate::assert_wire_fields!(MmMarketDataPdaData;
+assert_wire_fields!(MmMarketDataPdaData;
    discriminator: 1,
    bump: 1,
 );
@@ -292,7 +318,7 @@ pub struct MmEncumbrancePdaData {
    pub open_cashout_tickets: u32,
 }
 
-crate::assert_wire_fields!(MmEncumbrancePdaData;
+assert_wire_fields!(MmEncumbrancePdaData;
    discriminator: 1,
    bump: 1,
    encumbrance: 8,

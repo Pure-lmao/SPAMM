@@ -104,7 +104,7 @@ fn run_fill_rfq_parlay_cashout(accounts: &mut [AccountView], data: &[u8]) -> Pro
       clock_unix_timestamp_u32(clock_sysvar)?
    };
    let mut ticket = ParlayCashoutOrigTicket::blank();
-   let mut snapshots = [CashoutSnapshot::zeroed(); crate::constants::MAX_RFQ_PARLAY_LEGS];
+   let mut snapshots = [CashoutSnapshot::zeroed(); MAX_RFQ_PARLAY_LEGS];
    let (encumbrance_pda_bump, mm_info_bump, meta) =
       decode_validate_rfq_parlay_cashout(accounts, data, now, &mut ticket, &mut snapshots)?;
    finish_rfq_parlay_cashout_after_ticket(
@@ -125,7 +125,7 @@ fn decode_validate_rfq_parlay_cashout(
    data: &[u8],
    now: u32,
    ticket: &mut ParlayCashoutOrigTicket,
-   snapshots_out: &mut [CashoutSnapshot; crate::constants::MAX_RFQ_PARLAY_LEGS],
+   snapshots_out: &mut [CashoutSnapshot; MAX_RFQ_PARLAY_LEGS],
 ) -> Result<(u8, u8, RfqParlayCashoutIxMeta), ProgramError> {
    let (fixed, mm_rest) = accounts.split_at_mut(18);
    let ticket_feepayer = &fixed[2];

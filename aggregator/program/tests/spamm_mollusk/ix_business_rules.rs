@@ -3,7 +3,7 @@
 use solana_instruction::AccountMeta;
 use solana_program_error::ProgramError;
 
-use spamm_aggregator::constants::LIVE_CASHOUT_DELAY;
+use spamm_aggregator::instructions::SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR;
 use spamm_aggregator::errors::SpammError;
 use spamm_aggregator::instructions::{
    AddLineToLiabilityNettingIxData, FillBetIxData, FillCashoutIxData, FillParlayIxData, FillRfqBetIxData,
@@ -47,6 +47,7 @@ fn pause(env: &mut Env) {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
       ],
    );
    assert!(env.run_ix(ix).program_result.is_ok());
@@ -59,6 +60,7 @@ fn unpause(env: &mut Env) {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
       ],
    );
    assert!(env.run_ix(ix).program_result.is_ok());
@@ -801,7 +803,20 @@ fn claim_cashout_escrow_at_exact_delay() {
       ))
       .program_result
       .is_ok());
-   env.set_clock_unix_timestamp((1_000 + LIVE_CASHOUT_DELAY as i64) - 1);
+   let delay: u32 = 30;
+   assert!(env
+      .run_ix(env.agg_ix(
+         SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+         delay.to_le_bytes().to_vec(),
+         vec![
+            AccountMeta::new_readonly(admin(), true),
+            AccountMeta::new(config_pda(), false),
+            AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+         ],
+      ))
+      .program_result
+      .is_ok());
+   env.set_clock_unix_timestamp((1_000 + delay as i64) - 1);
    let early = env.run_ix(claim_cashout_escrow_instruction(
       escrow,
       bet_token_ata(&escrow),
@@ -810,7 +825,7 @@ fn claim_cashout_escrow_at_exact_delay() {
       co,
    ));
    assert_spamm_err(&early, SpammError::CashoutDelayNotElapsed);
-   env.set_clock_unix_timestamp(1_000 + LIVE_CASHOUT_DELAY as i64);
+   env.set_clock_unix_timestamp(1_000 + delay as i64);
    let ok = env.run_ix(claim_cashout_escrow_instruction(
       escrow,
       bet_token_ata(&escrow),

@@ -22,7 +22,6 @@ import {
    MM_LIST_PDA_SEED,
    MM_PARLAY_QUOTE_BUFFER_SEED,
    MM_QUOTE_BUFFER_SEED,
-   LEGACY_RFQ_REGISTER_SEED,
    MM_INFO_SEED,
    NETTING_PDA_SEED,
    PARLAY_BET_ACCOUNT_SEED,
@@ -215,18 +214,6 @@ export async function getMmInfoPda(
    return await getProgramDerivedAddress({
       programAddress: AGGREGATOR_PROGRAM_ID,
       seeds: [MM_INFO_SEED, addressEncoder.encode(mmProgramId)],
-   });
-}
-
-/**
- * Derives the legacy **RFQ register PDA** (`["rfq_register", mm_program]`) for `create_mm_auth` migration.
- */
-export async function getLegacyRfqRegisterPda(
-   mmProgramId: Address,
-): Promise<readonly [Address, ProgramDerivedAddressBump]> {
-   return await getProgramDerivedAddress({
-      programAddress: AGGREGATOR_PROGRAM_ID,
-      seeds: [LEGACY_RFQ_REGISTER_SEED, addressEncoder.encode(mmProgramId)],
    });
 }
 

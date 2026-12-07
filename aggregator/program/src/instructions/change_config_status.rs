@@ -1,8 +1,9 @@
 //! Pause or unpause the program
 //! 
-//! Accounts: **2**
+//! Accounts: **3**
 //! 0. `auth` (signer)
 //! 1. `config_pda` (writable)
+//! 2. `system_program` (readonly) — placeholder (avoid 2-account doppler hot path)
 //! 
 //! Data:
 //! 0. `status` (u8) - 0 for paused, 1 for unpaused
@@ -21,6 +22,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       auth, //verified as signer
       config_pda, //verified by verify_config_pda
+      _system_program,
    ] = accounts else {
       log!("change_config_status: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);

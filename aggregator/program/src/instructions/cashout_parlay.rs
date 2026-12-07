@@ -100,7 +100,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 #[inline(never)]
 fn run_fill_parlay_cashout(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let mut ticket = ParlayCashoutOrigTicket::blank();
-   let mut snapshots = [CashoutSnapshot::zeroed(); crate::constants::MAX_PARLAY_LEGS];
+   let mut snapshots = [CashoutSnapshot::zeroed(); MAX_PARLAY_LEGS];
    let (encumbrance_pda_bump, mm_info_bump, meta) =
       validate_mm_and_ticket_for_parlay_cashout(accounts, data, &mut ticket, &mut snapshots)?;
    finish_fill_parlay_cashout_after_ticket(
@@ -119,7 +119,7 @@ fn validate_mm_and_ticket_for_parlay_cashout(
    accounts: &mut [AccountView],
    data: &[u8],
    ticket: &mut ParlayCashoutOrigTicket,
-   snapshots_out: &mut [CashoutSnapshot; crate::constants::MAX_PARLAY_LEGS],
+   snapshots_out: &mut [CashoutSnapshot; MAX_PARLAY_LEGS],
 ) -> Result<(u8, u8, ParlayCashoutIxMeta), ProgramError> {
    let (fixed, mm_accounts) = accounts.split_at_mut(18);
    let ticket_feepayer = &fixed[2];

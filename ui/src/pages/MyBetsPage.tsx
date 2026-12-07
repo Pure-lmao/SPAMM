@@ -14,7 +14,6 @@ import { signErrorMessageForUi } from "../wallet/walletStandardV1Signer";
 import { requestWalletBalanceRefresh } from "../wallet/walletBalanceRefresh";
 import {
    BetResult,
-   LIVE_CASHOUT_DELAY,
    PROMO_BOOST,
    PROMO_FREEBET,
    getSettleBetIx,
@@ -25,12 +24,12 @@ import {
    getSettleParlayIx,
    ODDS_SCALE,
    type BetAccountData,
-   type MarketId,
 } from "spamm-aggregator-sdk";
 import {
    canCashoutRow,
    cashoutUsesRfq,
    escrowClaimReady,
+   getLiveCashoutDelay,
    loadEscrowForOrigBet,
    origBetIdOfRow,
    quoteAndSignRfqParlayCashout,
@@ -743,7 +742,10 @@ function CardActions({
       }
       let cancelled = false;
       const tick = async () => {
-         const escrow = await loadEscrowForOrigBet(rpc, address(account), origBetIdOfRow(row));
+         const [escrow, liveCashoutDelay] = await Promise.all([
+            loadEscrowForOrigBet(rpc, address(account), origBetIdOfRow(row)),
+            getLiveCashoutDelay(rpc),
+         ]);
          if (cancelled) {
             return;
          }
@@ -753,12 +755,12 @@ function CardActions({
             return;
          }
          const now = Math.floor(Date.now() / 1000);
-         if (escrowClaimReady(escrow, now)) {
+         if (escrowClaimReady(escrow, liveCashoutDelay, now)) {
             setEscrowReady(true);
             setEscrowWait(0);
          } else {
             setEscrowReady(false);
-            setEscrowWait(escrow.timestamp + LIVE_CASHOUT_DELAY - now);
+            setEscrowWait(escrow.timestamp + liveCashoutDelay - now);
          }
       };
       void tick();

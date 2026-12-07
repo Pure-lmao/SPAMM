@@ -1,6 +1,8 @@
 use pinocchio::error::ProgramError;
 use zeropod::{Layout, ZeroPod};
 
+use crate::assert_wire_fields;
+
 use super::other::EventGameState;
 
 #[derive(Copy, Clone, ZeroPod)]
@@ -14,7 +16,7 @@ pub struct FillCashoutIxData {
    pub event_game_state: EventGameState,
 }
 
-crate::assert_wire_fields!(FillCashoutIxData;
+assert_wire_fields!(FillCashoutIxData;
    orig_bet_id: 8,
    cashout_id: 8,
    amount: 8,

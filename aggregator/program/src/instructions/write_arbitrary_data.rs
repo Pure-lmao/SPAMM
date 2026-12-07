@@ -9,8 +9,11 @@
 
 use pinocchio::{AccountView, ProgramResult, error::ProgramError};
 use pinocchio_log::log;
-use crate::helpers::{verify_authority, verify_config_pda, verify_signer};
-use crate::writers::write_arbitrary_bytes_unchecked;
+use crate::{
+   helpers::{verify_authority, verify_config_pda, verify_signer},
+   writers::write_arbitrary_bytes_unchecked,
+   ID,
+};
 
 
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
@@ -23,7 +26,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    verify_config_pda(&config_pda, false)?;
    verify_authority(&admin, &config_pda)?;
 
-   if !data_pda.owned_by(&crate::ID) {
+   if !data_pda.owned_by(&ID) {
       return Err(ProgramError::InvalidAccountOwner);
    }
    if data.len() > data_pda.data_len() {

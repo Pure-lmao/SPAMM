@@ -34,7 +34,8 @@ use pinocchio_token::instructions::Transfer;
 use crate::{
    helpers::{
       apply_boost_settle_state, clock_unix_timestamp_u32, issuer_signer_seeds, require_is_boost,
-      verify_boost_settle_accounts, verify_clock_sysvar,
+      verify_boost_settle_accounts, verify_clock_sysvar, verify_config_pda, verify_signer,
+      verify_token_program,
    },
    instructions::settle_parlay::{decode_settle_parlay_ticket, settle_parlay_core},
 };
@@ -66,9 +67,9 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
-   crate::helpers::verify_signer(signer)?;
-   crate::helpers::verify_config_pda(our_config_pda, true)?;
-   crate::helpers::verify_token_program(token_program)?;
+   verify_signer(signer)?;
+   verify_config_pda(our_config_pda, true)?;
+   verify_token_program(token_program)?;
    verify_clock_sysvar(clock_sysvar)?;
    let (ticket, _is_cashout) = decode_settle_parlay_ticket(bet_account, false)?;
    require_is_boost(ticket.promo_type)?;

@@ -3,6 +3,7 @@ use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    constants::{ADDRESS_LEN, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS},
    readers::read_address_ref_unchecked,
 };
@@ -21,7 +22,7 @@ pub struct IssueBoostIxHeader {
    pub num_operators: u8,
 }
 
-crate::assert_wire_fields!(IssueBoostIxHeader;
+assert_wire_fields!(IssueBoostIxHeader;
    boost_id: 4,
    expiry: 4,
    max_stake: 8,

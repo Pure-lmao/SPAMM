@@ -35,8 +35,7 @@ use crate::{
       reject_duplicate_mm_programs,
    },
    state::{
-      FillParlayView,
-      mm_quote::ProxyParlayQuoteData,
+      mm_quote::ProxyParlayQuoteData, proxy_parlay_quote_data_len, FillParlayView,
    },
 };
 
@@ -169,7 +168,7 @@ fn collect_and_set_parlay_proxy_quotes(
    let number_of_mms = mm_accounts.len() / accounts_per_mm;
    if pinocchio::hint::unlikely(
       number_of_mms
-         .checked_mul(crate::state::proxy_parlay_quote_data_len(num_legs))
+         .checked_mul(proxy_parlay_quote_data_len(num_legs))
          .map_or(true, |n| n > 1024),
    ) {
       log!("get_parlay_quote_proxy: return data exceeds 1024 bytes");

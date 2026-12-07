@@ -6,6 +6,7 @@ use pinocchio::{Address, address::address_eq, error::ProgramError, hint::{likely
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    constants::{ADDRESS_LEN, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS},
    readers::read_address_ref_unchecked,
    state::PromoState,
@@ -35,7 +36,7 @@ pub struct BoostAccountHeader {
    pub mint: Address,
 }
 
-crate::assert_wire_fields!(BoostAccountHeader;
+assert_wire_fields!(BoostAccountHeader;
    discriminator: 1,
    bump: 1,
    state: 1,

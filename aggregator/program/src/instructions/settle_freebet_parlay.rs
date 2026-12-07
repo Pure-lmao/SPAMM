@@ -30,9 +30,12 @@ use pinocchio_log::log;
 
 use crate::{
    helpers::{
-      clock_unix_timestamp_u32, freebet_helpers::{
+      clock_unix_timestamp_u32,
+      freebet_helpers::{
          apply_freebet_settle_state, require_is_freebet, verify_freebet_settle_preamble,
-      }, min_amount_for_decimals, verify_clock_sysvar,
+      },
+      min_amount_for_decimals, verify_clock_sysvar, verify_config_pda, verify_signer,
+      verify_token_program,
    },
    instructions::settle_parlay::{decode_settle_parlay_ticket, settle_parlay_core},
 };
@@ -64,9 +67,9 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
-   crate::helpers::verify_signer(signer)?;
-   crate::helpers::verify_config_pda(our_config_pda, true)?;
-   crate::helpers::verify_token_program(token_program)?;
+   verify_signer(signer)?;
+   verify_config_pda(our_config_pda, true)?;
+   verify_token_program(token_program)?;
    verify_clock_sysvar(clock_sysvar)?;
 
    let (ticket, _is_cashout) = decode_settle_parlay_ticket(bet_account, true)?;

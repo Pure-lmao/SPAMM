@@ -1,6 +1,8 @@
 use pinocchio::error::ProgramError;
 use zeropod::{Layout, ZeroPod};
 
+use crate::assert_wire_fields;
+
 use super::{
    ix_common::{
       split_freebet_id_prefix, validate_amount_over_min, validate_event_state_sequence,
@@ -24,7 +26,7 @@ pub struct FillBetIxData {
    pub event_game_state: EventGameState,
 }
 
-crate::assert_wire_fields!(FillBetIxData;
+assert_wire_fields!(FillBetIxData;
    bet_id: 8,
    market_id: MARKET_ID_LEN,
    side: 1,

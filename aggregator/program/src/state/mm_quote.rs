@@ -2,9 +2,10 @@ use pinocchio::{AccountView, Address, error::ProgramError};
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    constants::{ADDRESS_LEN, MAX_PARLAY_LEGS, U32_LEN, U64_LEN},
    readers::read_u32_le_unchecked,
-   state::{EventGameState, MarketId},
+   state::{EventGameState, MarketId, MARKET_ID_LEN},
 };
 
 pub struct MMQuote<'a> {
@@ -38,11 +39,11 @@ pub struct MMQuoteBuffer {
    pub event_state_sequence: u16,
 }
 
-crate::assert_wire_fields!(MMQuoteBuffer;
+assert_wire_fields!(MMQuoteBuffer;
    discriminator: 1,
    is_used: 1,
    user_address: ADDRESS_LEN,
-   market_id: crate::state::MARKET_ID_LEN,
+   market_id: MARKET_ID_LEN,
    side: 1,
    max_amount: 8,
    odds_scaled: 4,
@@ -107,7 +108,7 @@ pub struct QuoteData {
    pub odds_scaled: u32,
 }
 
-crate::assert_wire_fields!(QuoteData;
+assert_wire_fields!(QuoteData;
    max_amount: 8,
    odds_scaled: 4,
 );
@@ -139,7 +140,7 @@ pub struct ProxyQuoteData {
    pub odds_scaled: u32,
 }
 
-crate::assert_wire_fields!(ProxyQuoteData;
+assert_wire_fields!(ProxyQuoteData;
    mm_address: ADDRESS_LEN,
    max_amount: 8,
    odds_scaled: 4,
@@ -159,7 +160,7 @@ pub struct GetParlayQuoteReturnHeader {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(GetParlayQuoteReturnHeader;
+assert_wire_fields!(GetParlayQuoteReturnHeader;
    max_amount: 8,
    odds_scaled: 4,
    num_legs: 1,
@@ -309,7 +310,7 @@ pub struct ProxyMarketSideOdds {
    pub odds_scaled: u32,
 }
 
-crate::assert_wire_fields!(ProxyMarketSideOdds;
+assert_wire_fields!(ProxyMarketSideOdds;
    odds_scaled: 4,
 );
 

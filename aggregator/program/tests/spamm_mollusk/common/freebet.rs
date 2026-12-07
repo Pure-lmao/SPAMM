@@ -157,6 +157,7 @@ pub fn remove_freebet_issuer_instruction() -> Instruction {
       vec![
          AccountMeta::new(issuer_auth(), true),
          AccountMeta::new(issuer_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
       ],
    )
 }

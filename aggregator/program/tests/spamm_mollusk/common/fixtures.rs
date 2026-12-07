@@ -293,11 +293,6 @@ pub fn mm_info_pda_for(mm_program: &Pubkey) -> Pubkey {
    Pubkey::find_program_address(&[b"mm_info", mm_program.as_ref()], &agg_program_id()).0
 }
 
-/// Legacy RFQ maker-salt register: `["rfq_register", mm_program]` (migration tests only).
-pub fn legacy_rfq_register_pda_for(mm_program: &Pubkey) -> Pubkey {
-   Pubkey::find_program_address(&[b"rfq_register", mm_program.as_ref()], &agg_program_id()).0
-}
-
 pub fn liability_token_ata() -> Pubkey {
    let enc = encumbrance_pda();
    spl_associated_token_account_interface::address::get_associated_token_address_with_program_id(

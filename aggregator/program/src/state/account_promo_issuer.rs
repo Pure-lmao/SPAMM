@@ -6,7 +6,10 @@
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::ADDRESS_LEN;
+use crate::{
+   assert_wire_fields,
+   constants::ADDRESS_LEN,
+};
 
 pub const PROMO_ISSUER_SEED: &[u8] = b"promo_issuer";
 pub const PROMO_ISSUER_DISCRIMINATOR: u8 = 10;
@@ -20,7 +23,7 @@ pub struct PromoIssuer {
    pub open_count: u32,
 }
 
-crate::assert_wire_fields!(PromoIssuer;
+assert_wire_fields!(PromoIssuer;
    discriminator: 1,
    bump: 1,
    auth: ADDRESS_LEN,

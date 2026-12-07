@@ -8,9 +8,10 @@
 //! 3. `system_program` (readonly)
 //!
 //! `remove_promo_issuer` — close the issuer PDA (when `open_count == 0`). Data: none.
-//! **Accounts (2)**
+//! **Accounts (3)**
 //! 0. `auth` (writable signer)
 //! 1. `issuer_pda` (writable)
+//! 2. `system_program` (readonly) — placeholder (avoid 2-account doppler hot path)
 //!
 //! `withdraw_freebet_funds` — transfer from one issuer ATA to `dest_ata`. Data: `amount: u64`.
 //! **Accounts (6)**
@@ -125,15 +126,17 @@ pub fn process_init(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult 
 }
 
 /// Close the issuer PDA when `open_count == 0`. Close every ATA first.
-/// Accounts: **2**
+/// Accounts: **3**
 /// 0. `auth` (writable signer)
 /// 1. `issuer_pda` (writable)
+/// 2. `system_program` (readonly) — placeholder (avoid 2-account doppler hot path)
 ///
 /// Data: none
 pub fn process_remove(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       auth,
       issuer_pda,
+      _system_program,
    ] = accounts else {
       log!("remove_promo_issuer: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);

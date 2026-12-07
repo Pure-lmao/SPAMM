@@ -3,6 +3,7 @@ use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    constants::MAX_PARLAY_LEGS,
    errors::SpammError,
 };
@@ -16,7 +17,7 @@ pub struct CashoutSnapshot {
    pub event_game_state: EventGameState,
 }
 
-crate::assert_wire_fields!(CashoutSnapshot;
+assert_wire_fields!(CashoutSnapshot;
    event_state_sequence: 2,
    event_game_state: 8,
 );
@@ -67,7 +68,7 @@ pub struct FillParlayCashoutIxHeader {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(FillParlayCashoutIxHeader;
+assert_wire_fields!(FillParlayCashoutIxHeader;
    orig_bet_id: 8,
    cashout_id: 8,
    amount: 8,

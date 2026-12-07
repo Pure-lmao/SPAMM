@@ -5,6 +5,7 @@ use pinocchio::{Address, error::ProgramError};
 use zeropod::ZeroPod;
 
 use crate::{
+   assert_wire_fields,
    constants::{ADDRESS_LEN, MAX_RFQ_PARLAY_LEGS, RFQ_NETWORK_DOMAIN},
    state::MARKET_ID_LEN,
 };
@@ -40,7 +41,7 @@ pub struct RfqBetMessage {
    pub mm_program_id: Address,
 }
 
-crate::assert_wire_fields!(RfqBetMessage;
+assert_wire_fields!(RfqBetMessage;
    network_domain: 1,
    kind: 1,
    user: ADDRESS_LEN,
@@ -88,7 +89,7 @@ pub struct RfqParlayMessageHeader {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(RfqParlayMessageHeader;
+assert_wire_fields!(RfqParlayMessageHeader;
    network_domain: 1,
    kind: 1,
    user: ADDRESS_LEN,
@@ -158,7 +159,7 @@ pub struct RfqCashoutMessage {
    pub mm_program_id: Address,
 }
 
-crate::assert_wire_fields!(RfqCashoutMessage;
+assert_wire_fields!(RfqCashoutMessage;
    network_domain: 1,
    kind: 1,
    user: ADDRESS_LEN,
@@ -216,7 +217,7 @@ pub struct RfqCashoutParlayMessageHeader {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(RfqCashoutParlayMessageHeader;
+assert_wire_fields!(RfqCashoutParlayMessageHeader;
    network_domain: 1,
    kind: 1,
    user: ADDRESS_LEN,

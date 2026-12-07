@@ -7,6 +7,7 @@ use zeropod::{Layout, ZeroPod};
 extern crate alloc;
 
 use crate::{
+   assert_wire_fields,
    constants::MAX_RFQ_PARLAY_LEGS,
    errors::SpammError,
    helpers::parlay_helpers::ensure_parlay_odds_product_matches_at,
@@ -37,7 +38,7 @@ pub struct FillRfqParlayIxHeader {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(FillRfqParlayIxHeader;
+assert_wire_fields!(FillRfqParlayIxHeader;
    bet_id: 8,
    amount: 8,
    odds_scaled: 4,

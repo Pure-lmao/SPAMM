@@ -6,7 +6,7 @@ use crate::{
    ID,
    state::{
       BET_ACCOUNT_SEED, CASHOUT_ACCOUNT_SEED, CASHOUT_ESCROW_SEED, CASHOUT_PARLAY_ACCOUNT_SEED,
-      BOOST_ACCOUNT_SEED, EVENT_STATE_SEED, EventId, FREEBET_ACCOUNT_SEED, LEGACY_RFQ_REGISTER_SEED,
+      BOOST_ACCOUNT_SEED, EVENT_STATE_SEED, EventId, FREEBET_ACCOUNT_SEED,
       PROMO_ISSUER_SEED, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_SEED, MM_INFO_SEED, NETTING_PDA_SEED,
       PARLAY_BET_ACCOUNT_SEED, market_id_pda_seed_parts,
       other::{MM_ENCUMBRANCE_PDA_SEED, MM_MARKET_DATA_PDA_SEED},
@@ -233,20 +233,6 @@ pub fn derive_mm_info_pda(mm_program: &Address, bump: u8) -> Address {
 #[inline(always)]
 pub fn find_mm_info_pda(mm_program: &Address) -> (Address, u8) {
    Address::find_program_address(&[MM_INFO_SEED, mm_program.as_ref()], &ID)
-}
-
-#[inline(always)]
-pub fn derive_legacy_rfq_register_pda(mm_program: &Address, bump: u8) -> Address {
-   Address::derive_address(
-      &[LEGACY_RFQ_REGISTER_SEED, mm_program.as_ref()],
-      Some(bump),
-      &ID,
-   )
-}
-
-#[inline(always)]
-pub fn find_legacy_rfq_register_pda(mm_program: &Address) -> (Address, u8) {
-   Address::find_program_address(&[LEGACY_RFQ_REGISTER_SEED, mm_program.as_ref()], &ID)
 }
 
 #[inline(always)]

@@ -666,6 +666,7 @@ export const getConfigAccountDataEncoder = (): Encoder<ConfigAccountData> =>
       ['discriminator', getU8Encoder()],
       ['status', getU8Encoder()],
       ['authority', getAddressEncoder()],
+      ['liveCashoutDelay', getU32Encoder()],
    ]);
 
 export const getConfigAccountDataDecoder = (): Decoder<ConfigAccountData> =>
@@ -673,6 +674,7 @@ export const getConfigAccountDataDecoder = (): Decoder<ConfigAccountData> =>
       ['discriminator', getU8Decoder()],
       ['status', getU8Decoder()],
       ['authority', getAddressDecoder()],
+      ['liveCashoutDelay', getU32Decoder()],
    ]);
 
 export const getEventStateDataEncoder = (): Encoder<EventStateData> =>

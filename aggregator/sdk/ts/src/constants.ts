@@ -67,8 +67,12 @@ export const MAX_PARLAY_LEGS = 20;
 /** `constants::MAX_RFQ_PARLAY_LEGS` — RFQ fill / cashout / message / bet PDA max. */
 export const MAX_RFQ_PARLAY_LEGS = 40;
 
-/** `constants::LIVE_CASHOUT_DELAY` — unix seconds between live cashout fill and permissionless escrow claim. */
-export const LIVE_CASHOUT_DELAY = 30;
+/** `constants::DEFAULT_LIVE_CASHOUT_DELAY` — default unix seconds between live cashout fill and permissionless escrow claim. */
+export const DEFAULT_LIVE_CASHOUT_DELAY = 30;
+/** `constants::MAX_LIVE_CASHOUT_DELAY` — upper bound on `ConfigPdaData::live_cashout_delay` (1 hour). */
+export const MAX_LIVE_CASHOUT_DELAY = 3600;
+/** Alias for {@link DEFAULT_LIVE_CASHOUT_DELAY}; prefer reading `config.liveCashoutDelay` on-chain. */
+export const LIVE_CASHOUT_DELAY = DEFAULT_LIVE_CASHOUT_DELAY;
 
 /** `constants::SETTLE_BET_TOKEN_BATCH_IX_CAP` */
 export const SETTLE_BET_TOKEN_BATCH_IX_CAP = 13;
@@ -124,8 +128,6 @@ export const NETTING_PDA_SEED = 'netting' as const;
 /** Per-MM aggregator auth / info / RFQ register PDA (`account_mm_info::MM_INFO_SEED`). */
 export const MM_INFO_SEED = 'mm_info' as const;
 export const MM_INFO_RFQ_LINES = 20 as const;
-/** Legacy RFQ register PDA seed (`account_mm_info::LEGACY_RFQ_REGISTER_SEED`; migration only). */
-export const LEGACY_RFQ_REGISTER_SEED = 'rfq_register' as const;
 /** @deprecated Use {@link MM_INFO_RFQ_LINES}. */
 export const RFQ_REGISTER_LINES = MM_INFO_RFQ_LINES;
 export const MM_ENCUMBRANCE_PDA_SEED = 'encumbrance' as const;

@@ -2,11 +2,12 @@
 //! Also: cashout → grade_bets → settle_bet pays the filling MM.
 
 use solana_instruction::{AccountMeta, Instruction};
+use solana_sdk_ids::system_program;
 
-use spamm_aggregator::constants::LIVE_CASHOUT_DELAY;
 use spamm_aggregator::errors::SpammError;
 use spamm_aggregator::instructions::{
    FillBetIxData, FillCashoutIxData, GRADE_BETS_IX_DISCRIMINATOR,
+   SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
 };
 use spamm_aggregator::state::account_bet::BetResult;
 use spamm_aggregator::state::EventGameState;
@@ -21,11 +22,23 @@ use crate::common::{
    upsert_cashout_accounts, user, Env,
 };
 
+const TEST_LIVE_CASHOUT_DELAY: u32 = 30;
+
 fn fill_live_full_cashout(env: &mut Env, bet_id: u64, cashout_id: u64, stake: u64) {
    let mut mid = market_spread_pregame(event_id_soccer());
    mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
+   let set_delay_ix = env.agg_ix(
+      SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+      TEST_LIVE_CASHOUT_DELAY.to_le_bytes().to_vec(),
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
+      ],
+   );
+   assert!(env.run_ix(set_delay_ix).program_result.is_ok());
    env.patch_event_state_sequence(&event_id_soccer(), 2);
 
    let bet = bet_pda_for(&user(), bet_id);
@@ -101,7 +114,7 @@ fn claim_cashout_escrow_after_delay_closes_original() {
    let bet = bet_pda_for(&user(), bet_id);
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
-   env.set_clock_unix_timestamp((1_000 + LIVE_CASHOUT_DELAY + 1) as i64);
+   env.set_clock_unix_timestamp((1_000 + TEST_LIVE_CASHOUT_DELAY + 1) as i64);
    let bat = bet_token_ata(&bet);
    let r = env.run_ix(claim_cashout_escrow_instruction(
       escrow,
@@ -152,7 +165,7 @@ fn claim_blocked_when_rolled_back_then_revert_restores() {
    let escrow_ata = bet_token_ata(&escrow);
 
    grade_cashout(&mut env, co, BetResult::RolledBack as u8);
-   env.set_clock_unix_timestamp((1_000 + LIVE_CASHOUT_DELAY + 1) as i64);
+   env.set_clock_unix_timestamp((1_000 + TEST_LIVE_CASHOUT_DELAY + 1) as i64);
    let claim = env.run_ix(claim_cashout_escrow_instruction(escrow, escrow_ata, bet, bat, co));
    assert_spamm_err(&claim, SpammError::CashoutMustRevert);
 
@@ -266,4 +279,51 @@ fn cashout_grade_settle_pays_filling_mm() {
    assert_ok_record_cu("settle_bet/cashout_won", &r);
    assert_account_closed_or_system_empty(&env, &co);
    assert!(read_token_balance(&env, &liability_token_ata()) > pre_liab);
+}
+
+#[test]
+fn claim_cashout_escrow_respects_updated_config_delay() {
+   let mut env = Env::new();
+   let bet_id = 1805u64;
+   let cashout_id = 9405u64;
+   fill_live_full_cashout(&mut env, bet_id, cashout_id, 4_000_000);
+   let bet = bet_pda_for(&user(), bet_id);
+   let bat = bet_token_ata(&bet);
+   let co = cashout_pda_for(&mm_program_id(), cashout_id);
+   let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
+
+   // Lower delay from 30s to 10s
+   let set_delay_ix = env.agg_ix(
+      SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+      10u32.to_le_bytes().to_vec(),
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
+      ],
+   );
+   assert!(env.run_ix(set_delay_ix).program_result.is_ok());
+
+   // At t = 1009 (9s elapsed): still blocked
+   env.set_clock_unix_timestamp(1_009);
+   let early = env.run_ix(claim_cashout_escrow_instruction(
+      escrow,
+      bet_token_ata(&escrow),
+      bet,
+      bat,
+      co,
+   ));
+   assert_spamm_err(&early, SpammError::CashoutDelayNotElapsed);
+
+   // At t = 1010 (10s elapsed): succeeds
+   env.set_clock_unix_timestamp(1_010);
+   let ok = env.run_ix(claim_cashout_escrow_instruction(
+      escrow,
+      bet_token_ata(&escrow),
+      bet,
+      bat,
+      co,
+   ));
+   assert!(ok.program_result.is_ok(), "{:?}", ok);
+   assert_account_closed_or_system_empty(&env, &escrow);
 }

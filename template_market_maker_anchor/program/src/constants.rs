@@ -1,6 +1,6 @@
 use anchor_lang::prelude::Pubkey;
 
-pub const ID: Pubkey = crate::ID;
+pub use crate::ID;
 
 /// DSTzgVRod95quSPxa7PL89GSdBFT9K8FcXxbT2eUbL1A — aggregator `["config"]`.
 pub const AGGREGATOR_CONFIG_PDA: Pubkey = Pubkey::new_from_array([

@@ -10,6 +10,7 @@ use pinocchio::{Address, error::ProgramError};
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    constants::{MAX_PARLAY_LEGS, ODDS_SCALE},
    state::{
       EventGameState, EventId, MarketId, MARKET_ID_LEN, account_bet::BetResult, ids::INVALID_SPORT,
@@ -50,7 +51,7 @@ pub struct ParlayLegSel {
    pub event_game_state: EventGameState,
 }
 
-crate::assert_wire_fields!(ParlayLegSel;
+assert_wire_fields!(ParlayLegSel;
    market_id: MARKET_ID_LEN,
    side: 1,
    event_state_sequence: 2,
@@ -117,7 +118,7 @@ pub struct ParlayLegQuoted {
    pub odds_scaled: u32,
 }
 
-crate::assert_wire_fields!(ParlayLegQuoted;
+assert_wire_fields!(ParlayLegQuoted;
    market_id: MARKET_ID_LEN,
    side: 1,
    event_state_sequence: 2,
@@ -188,7 +189,7 @@ pub struct ParlayLegWire {
    pub result: BetResult,
 }
 
-crate::assert_wire_fields!(ParlayLegWire;
+assert_wire_fields!(ParlayLegWire;
    market_id: MARKET_ID_LEN,
    side: 1,
    event_state_sequence: 2,
@@ -256,7 +257,7 @@ pub struct MMParlayQuoteBuffer {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(MMParlayQuoteBuffer;
+assert_wire_fields!(MMParlayQuoteBuffer;
    discriminator: 1,
    is_used: 1,
    user_address: 32,
@@ -355,7 +356,7 @@ pub struct GetQuoteParlayIxHeader {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(GetQuoteParlayIxHeader;
+assert_wire_fields!(GetQuoteParlayIxHeader;
    instruction_discriminator: 1,
    amount: 8,
    odds_scaled: 4,
@@ -610,7 +611,7 @@ pub struct FillParlayQuoteIxData {
    pub amount_to_send: u64,
 }
 
-crate::assert_wire_fields!(FillParlayQuoteIxData;
+assert_wire_fields!(FillParlayQuoteIxData;
    instruction_discriminator: 1,
    amount_to_fill: 8,
    odds_scaled: 4,

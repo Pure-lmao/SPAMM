@@ -23,7 +23,7 @@ use spamm_aggregator::state::{
 pub fn encumbrance_pda(mint: Pubkey) -> Pubkey {
    let aggregator = Pubkey::new_from_array(spamm_aggregator::ID.to_bytes());
    Pubkey::find_program_address(
-      &[b"encumbrance", crate::ID.as_ref(), mint.as_ref()],
+      &[b"encumbrance", ID.as_ref(), mint.as_ref()],
       &aggregator,
    ).0
 }

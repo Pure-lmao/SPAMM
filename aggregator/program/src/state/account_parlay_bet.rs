@@ -8,7 +8,10 @@ use core::mem::MaybeUninit;
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::{ADDRESS_LEN, MAX_RFQ_PARLAY_LEGS};
+use crate::{
+   constants::{ADDRESS_LEN, MAX_RFQ_PARLAY_LEGS},
+   wire_offsets,
+};
 
 use super::{
    account_bet::BetResult,
@@ -41,7 +44,7 @@ pub struct ParlayBetAccountHeader {
    pub num_legs: u8,
 }
 
-crate::wire_offsets!(parlay_bet_account_header_offsets for ParlayBetAccountHeader {
+wire_offsets!(parlay_bet_account_header_offsets for ParlayBetAccountHeader {
    discriminator: 1,
    bump: 1,
    owner: ADDRESS_LEN,

@@ -1,8 +1,8 @@
 import { getU32Encoder } from '../../aggregator/sdk/ts/node_modules/@solana/kit/dist/index.node.mjs';
 import {
    BetResult,
-   LIVE_CASHOUT_DELAY,
    decodeProxyCashoutQuoteReturnData,
+   getAggregatorConfigData,
    getBetData,
    getBetPda,
    getCashoutData,
@@ -103,8 +103,12 @@ async function ensureLiveMarket(
    return { mktLive, liveSeq: ev.sequence };
 }
 
-async function waitForChainTime(clients: Awaited<ReturnType<typeof createDevnetClients>>, targetUnixSec: number) {
-   console.log(`  Waiting for devnet clock >= ${targetUnixSec} (delay ~${LIVE_CASHOUT_DELAY}s)...`);
+async function waitForChainTime(
+   clients: Awaited<ReturnType<typeof createDevnetClients>>,
+   targetUnixSec: number,
+   delaySec: number,
+) {
+   console.log(`  Waiting for devnet clock >= ${targetUnixSec} (delay ~${delaySec}s)...`);
    const deadline = Date.now() + 90_000;
    while (Date.now() < deadline) {
       const slot = await clients.rpc.getSlot({ commitment: 'confirmed' }).send();
@@ -257,7 +261,8 @@ async function main() {
       isParlay: false,
    });
    const liveCashoutTicket = await getCashoutData(clients.rpc, { fillingMm: MM_PROGRAM_ID, cashoutId: liveCashoutId });
-   const claimAfter = liveEscrow.timestamp + LIVE_CASHOUT_DELAY;
+   const config = await getAggregatorConfigData(clients.rpc);
+   const claimAfter = liveEscrow.timestamp + config.liveCashoutDelay;
    console.log('  Decoded live escrow:', {
       origBetId: liveEscrow.origBetId,
       cashoutId: liveEscrow.cashoutId,
@@ -269,7 +274,7 @@ async function main() {
    assertEq('live escrow cashoutId', liveEscrow.cashoutId, liveCashoutId);
    assertEq('live cashout ticket origBetId', liveCashoutTicket.origBetId, liveBetId);
 
-   await waitForChainTime(clients, claimAfter);
+   await waitForChainTime(clients, claimAfter, config.liveCashoutDelay);
 
    const userBalBeforeClaim = await getWalletUsdcTokenBalance(clients.rpc, user.address, DEVNET_USDC_MINT);
    const claimIx = await getClaimCashoutEscrowIx(user.address, liveEscrow, liveBet, DEVNET_USDC_MINT);

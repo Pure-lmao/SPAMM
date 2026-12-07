@@ -35,6 +35,7 @@ use pinocchio_log::log;
 
 use crate::{
    constants::MAX_NUMBER_OF_MMS,
+   errors::SpammError,
    helpers::{
       clock_unix_timestamp_u32, close_pda_return_rent, get_token_account_balance,
       min_amount_for_decimals, verify_clock_sysvar, verify_config_pda, verify_mint, verify_signer,
@@ -83,7 +84,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    let ticket = decode_settle_bet_ticket(
       bet_account,
       &mut fillers_buf,
-      Some(crate::errors::SpammError::InvalidFreebet),
+      Some(SpammError::InvalidFreebet),
    )?;
    let header = ticket.header;
    let decimals = verify_mint(mint, &header.market_id.mint)?;

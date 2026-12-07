@@ -6,6 +6,7 @@ use pinocchio_system::instructions::Transfer;
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    helpers::{get_rent, verify_system_program},
    state::{EventId, MarketId, ids::SOCCER},
    writers::write_netting_line_unchecked,
@@ -26,7 +27,7 @@ pub struct NettingPdaDataHeader {
    pub number_of_lines: u8,
 }
 
-crate::assert_wire_fields!(NettingPdaDataHeader;
+assert_wire_fields!(NettingPdaDataHeader;
    discriminator: 1,
    bump: 1,
    event_id: EventId::WIRE_SIZE,
@@ -45,7 +46,7 @@ pub struct NettingLine {
    pub open_1: u64,
 }
 
-crate::assert_wire_fields!(NettingLine;
+assert_wire_fields!(NettingLine;
    period: 1,
    mkt: 2,
    open_0: 8,

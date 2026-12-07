@@ -4,7 +4,6 @@ import {
    MM_LIST_PDA,
    getAggregatorConfigData,
    getAta,
-   getLegacyRfqRegisterPda,
    getMmAccountConfigData,
    getMmEncumbranceData,
    getMmInfoData,
@@ -115,12 +114,6 @@ async function main() {
             activeEntries: mmInfo.lines.filter((e) => e.makerSalt !== 0n || e.expiry !== 0).length,
          });
       }
-   }
-
-   const [legacyRfqPda] = await getLegacyRfqRegisterPda(MM_PROGRAM_ID);
-   const legacyRfqRaw = await readAccountDataRaw(clients.rpc, legacyRfqPda);
-   if (legacyRfqRaw !== null) {
-      console.log(`  Legacy RFQ register PDA (${legacyRfqPda}): ${legacyRfqRaw.length} bytes (pending create_mm_auth migration)`);
    }
 }
 

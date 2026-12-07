@@ -7,6 +7,7 @@ use pinocchio::{
    cpi::{Seed, Signer},
    error::ProgramError,
    hint::unlikely,
+   instruction::{InstructionAccount, InstructionView},
    AccountView, Address, ProgramResult,
 };
 use pinocchio_associated_token_account::instructions::CreateIdempotent;
@@ -19,16 +20,16 @@ use super::derive_pdas::{find_cashout_escrow_pda, find_cashout_parlay_pda, find_
 use super::fill_helpers::{mm_cpi_return_data, require_exact_token_increase};
 use super::freebet_helpers::require_not_promo;
 use crate::{
-   constants::MAX_NUMBER_OF_MMS,
+   constants::{MAX_NUMBER_OF_MMS, MAX_PARLAY_QUOTE_CPI_ACCOUNTS},
    errors::SpammError,
    helpers::{
       bump_open_cashout_tickets, calc_potential_payout, calc_potential_profit,
       close_pda_return_rent, create_pda_account, ensure_pda_unused, get_encumbrance, get_rent,
-      get_token_account_balance, require_positive_reserved_profit, safe_close_ata,
-      verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_event_state,
-      verify_mint, verify_mm_encumbrance_pda, verify_mm_market_data_pda, verify_rent_sysvar,
-      verify_signal_signer, verify_signer, verify_system_program, verify_token_account,
-      verify_token_program,
+      get_token_account_balance, invoke_parlay_quote_cpi, require_positive_reserved_profit,
+      safe_close_ata, verify_associated_token_program, verify_clock_sysvar, verify_config_pda,
+      verify_event_state, verify_mint, verify_mm_encumbrance_pda, verify_mm_market_data_pda,
+      verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program,
+      verify_token_account, verify_token_program,
    },
    state::{
       account_bet::{
@@ -1187,13 +1188,12 @@ pub fn cpi_get_cashout_quote_parlay(
    mm_buf: &AccountView,
    leg_accounts: &[AccountView],
 ) -> bool {
-   use pinocchio::instruction::{InstructionAccount, InstructionView};
    let nmeta = 5 + 2 * num_legs;
-   if nmeta > crate::constants::MAX_PARLAY_QUOTE_CPI_ACCOUNTS || leg_accounts.len() < 2 * num_legs {
+   if nmeta > MAX_PARLAY_QUOTE_CPI_ACCOUNTS || leg_accounts.len() < 2 * num_legs {
       return false;
    }
    let mut metas = [const { MaybeUninit::<InstructionAccount>::uninit() };
-      crate::constants::MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
+      MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    metas[0].write(InstructionAccount::new(user.address(), false, false));
    metas[1].write(InstructionAccount::new(
       signal_signer.address(),
@@ -1226,7 +1226,7 @@ pub fn cpi_get_cashout_quote_parlay(
       accounts: metas_init,
       data,
    };
-   crate::helpers::invoke_parlay_quote_cpi(
+   invoke_parlay_quote_cpi(
       num_legs,
       &ix,
       user,

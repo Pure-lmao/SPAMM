@@ -1,11 +1,12 @@
 import { address, type Address } from "@solana/kit";
 import {
-   LIVE_CASHOUT_DELAY,
+   DEFAULT_LIVE_CASHOUT_DELAY,
    MAX_NUMBER_OF_MMS,
    MAX_NUMBER_OF_MMS_PROXY,
    MAX_PARLAY_LEGS,
    decodeProxyCashoutQuoteReturnData,
    decodeRfqSignatureBase64,
+   getAggregatorConfigData,
    getCashoutEscrowData,
    getClaimCashoutEscrowIx,
    getFillCashoutIx,
@@ -198,8 +199,29 @@ export async function loadEscrow(user: Address, origBetId: bigint): Promise<Cash
    }
 }
 
-export function escrowReady(escrow: CashoutEscrowAccountData, now = Math.floor(Date.now() / 1000)): boolean {
-   return now >= escrow.timestamp + LIVE_CASHOUT_DELAY;
+const CONFIG_DELAY_CACHE_MS = 60_000;
+let cachedDelay: { value: number; expiresAt: number } | null = null;
+
+export async function getLiveCashoutDelay(): Promise<number> {
+   const now = Date.now();
+   if (cachedDelay != null && now < cachedDelay.expiresAt) {
+      return cachedDelay.value;
+   }
+   try {
+      const config = await getAggregatorConfigData(rpc);
+      cachedDelay = { value: config.liveCashoutDelay, expiresAt: now + CONFIG_DELAY_CACHE_MS };
+      return config.liveCashoutDelay;
+   } catch {
+      return cachedDelay?.value ?? DEFAULT_LIVE_CASHOUT_DELAY;
+   }
+}
+
+export function escrowReady(
+   escrow: CashoutEscrowAccountData,
+   liveCashoutDelay: number = DEFAULT_LIVE_CASHOUT_DELAY,
+   now = Math.floor(Date.now() / 1000),
+): boolean {
+   return now >= escrow.timestamp + liveCashoutDelay;
 }
 
 export async function claimEscrow(wallet: BotWallet, escrow: CashoutEscrowAccountData, ticketFeepayer: Address): Promise<string> {

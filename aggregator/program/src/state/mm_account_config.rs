@@ -2,7 +2,10 @@
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::ADDRESS_LEN;
+use crate::{
+   assert_wire_fields,
+   constants::ADDRESS_LEN,
+};
 
 /// MM-owned config PDA body (`["config"]` under the MM program). Discriminator `101`; `admin`
 /// is the key allowed to invoke this aggregator for non-quoting flows that pass `config_pda`.
@@ -16,7 +19,7 @@ pub struct MmAccountConfig {
    pub rfq_signer: Address,
 }
 
-crate::assert_wire_fields!(MmAccountConfig;
+assert_wire_fields!(MmAccountConfig;
    discriminator: 1,
    bump: 1,
    admin: ADDRESS_LEN,

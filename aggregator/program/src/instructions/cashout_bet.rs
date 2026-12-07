@@ -54,8 +54,9 @@ use crate::{
          accept_cashout_payment, cashout_payment_dest, cashout_requires_delay, finish_cashout_single,
          CashoutFillPreamble, FinishCashoutSingle, maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow,
          parse_cashout_quote_return_for_mm, pay_cashout_from_free_liability,
-         require_cashout_sequence_at_least, split_fillers, validate_cashout_size,
-         verify_cashout_fill_preamble, verify_cashout_mm_encumbrance, verify_ticket_feepayer,
+         require_cashout_sequence_at_least, require_no_live_cashout_escrow, split_fillers,
+         validate_cashout_size, verify_cashout_fill_preamble, verify_cashout_mm_encumbrance,
+         verify_ticket_feepayer,
       }, freebet_helpers::require_not_promo,
    }, state::{
       BetAccountData, CASHOUT_ESCROW_SEED, CashoutEscrow, EventGameState,
@@ -319,7 +320,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let timestamp = clock_unix_timestamp_u32(clock_sysvar)?;
 
    if !delay {
-      crate::helpers::require_no_live_cashout_escrow(escrow_pda, user.address(), orig.bet_id, false)?;
+      require_no_live_cashout_escrow(escrow_pda, user.address(), orig.bet_id, false)?;
    }
 
    for winner in valid_quotes.iter() {

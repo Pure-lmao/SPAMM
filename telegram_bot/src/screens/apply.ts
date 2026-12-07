@@ -1,8 +1,8 @@
 import { address } from "@solana/kit";
-import { LIVE_CASHOUT_DELAY, MAX_PARLAY_LEGS } from "spamm-aggregator-sdk";
+import { MAX_PARLAY_LEGS } from "spamm-aggregator-sdk";
 import { txUrl } from "../network";
 import { claimGraded, describeRow, fetchHistory, fetchOpenBets, rowAmount, rowPayout } from "../betting/bets";
-import { cashoutUsesRfq, claimEscrow, escrowReady, fillCashout, fillRfqCashout, loadEscrow, quoteCashout } from "../betting/cashout";
+import { cashoutUsesRfq, claimEscrow, escrowReady, fillCashout, fillRfqCashout, getLiveCashoutDelay, loadEscrow, quoteCashout } from "../betting/cashout";
 import { placeAuction, placeRfq, type VoucherPick } from "../betting/place";
 import { eligibleBoosts, eligibleFreebets, filterQuotes, loadVouchers, voucherReason, type SlipBoost, type SlipFreebet } from "../betting/vouchers";
 import { oddsCoveringStake, quoteParlay, quoteSingle } from "../betting/quote";
@@ -377,13 +377,16 @@ export async function applyAct(session: Session, wallet: BotWallet, act: Act): P
       }
       const betId = row.kind === "single" ? row.data.betId : row.account.betId;
       const feepayer = row.kind === "single" ? row.data.feepayer : row.account.feepayer;
-      const escrow = await loadEscrow(wallet.address, betId);
+      const [escrow, liveCashoutDelay] = await Promise.all([
+         loadEscrow(wallet.address, betId),
+         getLiveCashoutDelay(),
+      ]);
       if (escrow == null) {
          session.notice = "No cashout escrow on this bet.";
          return;
       }
-      if (!escrowReady(escrow)) {
-         const left = escrow.timestamp + LIVE_CASHOUT_DELAY - Math.floor(Date.now() / 1000);
+      if (!escrowReady(escrow, liveCashoutDelay)) {
+         const left = escrow.timestamp + liveCashoutDelay - Math.floor(Date.now() / 1000);
          session.notice = `Claim cashout in ${Math.max(left, 0)}s.`;
          return;
       }

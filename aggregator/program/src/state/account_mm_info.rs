@@ -8,17 +8,14 @@ use pinocchio::{error::ProgramError, hint::unlikely, AccountView, ProgramResult}
 use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
-use crate::errors::SpammError;
+use crate::{
+   assert_wire_fields,
+   errors::SpammError,
+};
 
 pub const MM_INFO_SEED: &[u8] = b"mm_info";
 pub const MM_INFO_DISCRIMINATOR: u8 = 13;
 pub const MM_INFO_RFQ_LINES: usize = 20;
-
-/// Legacy RFQ register PDA constants (migration in `create_mm_auth` only).
-pub const LEGACY_RFQ_REGISTER_SEED: &[u8] = b"rfq_register";
-pub const LEGACY_RFQ_REGISTER_HEADER_LEN: usize = 2;
-pub const LEGACY_RFQ_REGISTER_LEN: usize =
-   LEGACY_RFQ_REGISTER_HEADER_LEN + MM_INFO_RFQ_LINES * RFQ_REGISTER_LINE_LEN;
 
 /// One consumed RFQ salt: `expiry` is the signed `offer_expiry`; `maker_salt` is the salt.
 /// Packed as `(u32, u64)` with no padding (12 bytes).
@@ -29,7 +26,7 @@ pub struct RfqRegisterLine {
    pub maker_salt: u64,
 }
 
-crate::assert_wire_fields!(RfqRegisterLine;
+assert_wire_fields!(RfqRegisterLine;
    expiry: 4,
    maker_salt: 8,
 );
@@ -50,7 +47,7 @@ pub struct MmInfoHeader {
    pub open_vaults: u8,
 }
 
-crate::assert_wire_fields!(MmInfoHeader;
+assert_wire_fields!(MmInfoHeader;
    discriminator: 1,
    bump: 1,
    blacklisted: 1,

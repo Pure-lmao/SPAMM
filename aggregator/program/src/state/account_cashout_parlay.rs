@@ -9,6 +9,7 @@ use pinocchio::{Address, error::ProgramError, hint::unlikely};
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    constants::{ADDRESS_LEN, MAX_RFQ_PARLAY_LEGS},
    state::{
       EventGameState, MARKET_ID_LEN,
@@ -34,7 +35,7 @@ pub struct CashoutParlayLeg {
    pub result: BetResult,
 }
 
-crate::assert_wire_fields!(CashoutParlayLeg;
+assert_wire_fields!(CashoutParlayLeg;
    market_id: MARKET_ID_LEN,
    side: 1,
    orig_event_state_sequence: 2,
@@ -69,7 +70,7 @@ pub struct CashoutParlayHeader {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(CashoutParlayHeader;
+assert_wire_fields!(CashoutParlayHeader;
    discriminator: 1,
    bump: 1,
    mm: ADDRESS_LEN,

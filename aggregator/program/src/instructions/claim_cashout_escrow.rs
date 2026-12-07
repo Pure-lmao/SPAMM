@@ -25,7 +25,7 @@ use pinocchio_log::log;
 use zeropod::ZeroPod;
 
 use crate::{
-   ID, constants::LIVE_CASHOUT_DELAY, errors::SpammError, helpers::{
+   ID, errors::SpammError, helpers::{
       any_cashout_parlay_leg_rolled_back, any_parlay_leg_rolled_back,
       cashout_helpers::verify_ticket_feepayer, clock_unix_timestamp_u32, close_pda_return_rent,
       derive_cashout_escrow_pda, safe_close_ata, verify_bet_pda, verify_cashout_pda,
@@ -34,7 +34,7 @@ use crate::{
       verify_token_program,
    }, state::{
       BetAccountData, CASHOUT_ESCROW_SEED, CashoutAccountData, CashoutEscrow,
-      CashoutParlayAccountData, account_bet::{BET_ACCOUNT_SEED, BetResult},
+      CashoutParlayAccountData, ConfigPdaData, account_bet::{BET_ACCOUNT_SEED, BetResult},
       account_parlay_bet::{PARLAY_BET_ACCOUNT_SEED, ParlayBetAccountData},
    },
 };
@@ -98,9 +98,13 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    }
    verify_token_account(true, escrow_ata, escrow_pda, mint, token_program, true)?;
 
+   let live_cashout_delay = {
+      let raw = config_pda.try_borrow()?;
+      ConfigPdaData::read_live_cashout_delay(raw.as_ref())?
+   };
    let now = clock_unix_timestamp_u32(clock_sysvar)?;
    let ready_at = escrow.timestamp
-      .checked_add(LIVE_CASHOUT_DELAY).ok_or(ProgramError::ArithmeticOverflow)?;
+      .checked_add(live_cashout_delay).ok_or(ProgramError::ArithmeticOverflow)?;
    if unlikely(now < ready_at) {
       return Err(SpammError::CashoutDelayNotElapsed.into());
    }

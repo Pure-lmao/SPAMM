@@ -45,7 +45,10 @@ use crate::{
       fill_bet::FillBetStake,
       fill_rfq_parlay::decode_and_run_fill_rfq_parlay,
    },
-   state::{split_promo_id_prefix, FILL_RFQ_PARLAY_IX_HEADER_LEN},
+   state::{
+      ix_fill_rfq_parlay::FillRfqParlayIxHeader, split_promo_id_prefix,
+      FILL_RFQ_PARLAY_IX_HEADER_LEN,
+   },
 };
 
 pub const BOOSTED_FILL_RFQ_PARLAY_IX_DISCRIMINATOR: u8 = 33;
@@ -79,7 +82,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    if ix_body.len() < FILL_RFQ_PARLAY_IX_HEADER_LEN {
       return Err(ProgramError::InvalidInstructionData);
    }
-   let header_view = crate::state::ix_fill_rfq_parlay::FillRfqParlayIxHeader::view(
+   let header_view = FillRfqParlayIxHeader::view(
       &ix_body[..FILL_RFQ_PARLAY_IX_HEADER_LEN],
    )
    .map_err(|_| ProgramError::InvalidInstructionData)?;

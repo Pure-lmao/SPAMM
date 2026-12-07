@@ -9,6 +9,7 @@ use pinocchio::{Address, error::ProgramError, hint::unlikely};
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    constants::{ADDRESS_LEN, MAX_NUMBER_OF_MMS},
    state::{
       BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, EventGameState, MarketId, PromoType, MARKET_ID_LEN,
@@ -42,7 +43,7 @@ pub struct CashoutAccountHeader {
    pub num_fillers: u8,
 }
 
-crate::assert_wire_fields!(CashoutAccountHeader;
+assert_wire_fields!(CashoutAccountHeader;
    discriminator: 1,
    bump: 1,
    mm: ADDRESS_LEN,

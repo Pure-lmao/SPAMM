@@ -1056,6 +1056,7 @@ The first byte of aggregator instruction `data` selects the handler.
 | 4 | `init_mm_mint_vault` |
 | 5 | `close_mm_mint_vault` |
 | 6 | `set_mm_blacklist` |
+| 7 | `set_live_cashout_delay` |
 | 10 | `fill_bet` |
 | 11 | `fill_parlay` |
 | 12 | `fill_rfq_bet` |
@@ -1102,7 +1103,6 @@ The first byte of aggregator instruction `data` selects the handler.
 | 203 | `get_cashout_quote_proxy` |
 | 204 | `get_parlay_cashout_quote_proxy` |
 | 220 | `message` |
-| 253 | `create_mm_auth` |
 | 254 | `write_arbitrary_data` |
 | 255 | `force_close_pda` |
 
@@ -1143,8 +1143,9 @@ Accounts:
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
-| 0 | aggregator authority | writable, signer | Must match `authority` in config PDA |
+| 0 | aggregator authority | signer | Must match `authority` in config PDA |
 | 1 | config pda | writable | |
+| 2 | system program | readonly | Placeholder |
 
 ### register_mm
 
@@ -1269,6 +1270,31 @@ Accounts (**4**):
 | 3 | mm info pda | writable | Seeds `["mm_info", mm_program]` |
 
 `mm_info` layout (244 bytes): discriminator **13**, `bump: u8`, `blacklisted: u8`, `open_vaults: u8`, then **20** lines of packed `(expiry: u32, maker_salt: u64)`. Empty RFQ salt slots use `expiry == 0`.
+
+### set_live_cashout_delay
+
+Discriminator: **7**
+
+Called by the aggregator authority to set `live_cashout_delay` (seconds, `<= 3600`) on the aggregator config PDA.
+
+Data (4 bytes):
+
+```rust
+struct SetLiveCashoutDelayIxData {
+   discriminator: u8,       // 7
+   live_cashout_delay: u32, // seconds, <= 3600
+}
+```
+
+Accounts (**3**):
+
+| Index | Account | Role | Notes |
+| --- | --- | --- | --- |
+| 0 | aggregator authority | signer | Must match `authority` in aggregator config PDA |
+| 1 | config pda | writable | |
+| 2 | system program | readonly | Placeholder |
+
+`config` PDA layout (38 bytes): discriminator **4**, `status: u8`, `authority: Address`, `live_cashout_delay: u32`.
 
 ### init_freebet_issuer
 
@@ -1728,7 +1754,7 @@ Discriminator: **90**
 Auction cashout of an open single-bet ticket. CPIs each MM’s `get_cashout_quote`, picks the best **payment**, then pays that amount to the dest (user ATA pregame, or escrow ATA when live delay applies): the aggregator spends **free** tokens on the filling MM’s liability ATA first (`balance − max(encumbrance, 0)`), then CPIs `fill_cashout_quote` with `amount_to_send` = remainder from the MM token ATA (CPI still runs when remainder is 0 so the quote buffer is marked used). Dest must rise by the **full** quoted payment. Novates the cashed slice onto a **Cashout Account** owned by the filling MM, and moves stake from the bet ATA to the cashout ATA. Encumbrance is not written.
 
 - **Pregame** (market `is_pregame` and both ticket and quoted event sequence `< 2`): payment is sent immediately to the user; full cashout closes the original bet; partial leaves remaining stake `Pending`.
-- **Live** (not pregame, or either sequence ≥ 2): payment lands in a **Cashout Escrow** for `LIVE_CASHOUT_DELAY` (30s). Full cashout sets original `result = CashedOut (9)`; claim closes escrow (+ original if still `CashedOut`). `RolledBack` on original or cashout → claim fails with `CashoutMustRevert`; use `revert_cashout`.
+- **Live** (not pregame, or either sequence ≥ 2): payment lands in a **Cashout Escrow** for `live_cashout_delay` seconds (configured on the aggregator config PDA). Full cashout sets original `result = CashedOut (9)`; claim closes escrow (+ original if still `CashedOut`). `RolledBack` on original or cashout → claim fails with `CashoutMustRevert`; use `revert_cashout`.
 - Quoted `event_state_sequence` must be **≥** the original ticket (or per-leg) sequence (`InvalidInstructionData` if older).
 
 Data:
@@ -1979,7 +2005,7 @@ Then the MM (**6** — no per-leg PDAs):
 
 Discriminator: **94**
 
-Permissionless claim after `LIVE_CASHOUT_DELAY`. Closes escrow ATA → user ATA and escrow PDA → `rent_recipient` (must equal stored `escrow.feepayer`). If original ticket `result == CashedOut`, closes the original bet ATA (any leftover dust → user ATA) **then** the original bet PDA. Fails with `CashoutDelayNotElapsed` too early; `CashoutMustRevert` if original or cashout is `RolledBack`.
+Permissionless claim after `config.live_cashout_delay` seconds. Closes escrow ATA → user ATA and escrow PDA → `rent_recipient` (must equal stored `escrow.feepayer`). If original ticket `result == CashedOut`, closes the original bet ATA (any leftover dust → user ATA) **then** the original bet PDA. Fails with `CashoutDelayNotElapsed` too early; `CashoutMustRevert` if original or cashout is `RolledBack`.
 
 Data: `None`
 
@@ -3000,36 +3026,6 @@ Accounts:
 | --- | --- | --- | --- |
 | 0 | market operator | readonly, signer | Any signer; not checked against a market or the config PDA |
 
-### create_mm_auth
-
-Discriminator: **253**
-
-Temporary migration instruction for existing registered MMs. Creates `mm_info` (`["mm_info", mm_program]`), sets `blacklisted` and `open_vaults` (verified from the passed `(mint, mm_encumbrance_pda)` pairs), copies any RFQ salt lines from a legacy `["rfq_register", mm_program]` PDA, and closes that legacy PDA if present.
-
-Data (1 byte):
-
-```rust
-struct CreateMmAuthIxData {
-   discriminator: u8, // 253
-   blacklisted: u8,   // 0 = active, 1 = blacklisted
-}
-```
-
-Accounts (**8** fixed + **2 × M** `(mint, mm_encumbrance_pda)` pairs):
-
-| Index | Account | Role | Notes |
-| --- | --- | --- | --- |
-| 0 | aggregator authority | writable, signer | Must match `authority` in aggregator config PDA; pays `mm_info` rent |
-| 1 | mm program | readonly | Must be executable and on `mm_list` |
-| 2 | aggregator config pda | readonly | |
-| 3 | mm list pda | readonly | |
-| 4 | mm info pda | writable | Must be uninitialized; seeds `["mm_info", mm_program]` |
-| 5 | legacy rfq register pda | writable | Existing `["rfq_register", mm_program]` PDA, or system program if none |
-| 6 | rent sysvar | readonly | |
-| 7 | system program | readonly | |
-| 8 + 2i | mint | readonly | Distinct mint per open vault |
-| 9 + 2i | mm encumbrance pda | readonly | Verified `["encumbrance", mm_program, mint]` |
-
 ### write_arbitrary_data
 
 Discriminator: **254**
@@ -3089,7 +3085,7 @@ Failures a client is expected to branch on return `ProgramError::Custom(code)`. 
 | 11 | `InvalidParlayLegCount` | `num_legs` outside the allowed range |
 | 12 | `ParlayOddsMismatch` | Leg odds product ≠ ticket `odds_scaled` |
 | 13 | `ParlayEventRuleViolation` | An event group has no positive-odds leg, or the ticket has duplicate `MarketId`s |
-| 14 | `CashoutDelayNotElapsed` | Live cashout escrow claim before `LIVE_CASHOUT_DELAY` |
+| 14 | `CashoutDelayNotElapsed` | Live cashout escrow claim before `config.live_cashout_delay` has elapsed |
 | 15 | `InvalidCashout` | Cashout amount, floor, ticket state, or escrow invalid |
 | 16 | `CashoutMustRevert` | Escrow/ticket RolledBack — use `revert_cashout` |
 | 17 | `FreebetExpired` | Freebet `expiry` is in the past |

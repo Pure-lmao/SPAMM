@@ -3,6 +3,8 @@
 use pinocchio::error::ProgramError;
 use zeropod::{Layout, ZeroPod};
 
+use crate::assert_wire_fields;
+
 /// Single-bet RFQ collateral CPI (`fill_bet_rfq`).
 pub const FILL_BET_RFQ_IX_DISCRIMINATOR: u8 = 130;
 /// Parlay RFQ collateral CPI (`fill_parlay_rfq`).
@@ -19,7 +21,7 @@ pub struct FillRfqIxData {
    pub amount_to_send: u64,
 }
 
-crate::assert_wire_fields!(FillRfqIxData;
+assert_wire_fields!(FillRfqIxData;
    instruction_discriminator: 1,
    amount_to_send: 8,
 );

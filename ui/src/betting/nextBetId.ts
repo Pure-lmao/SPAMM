@@ -17,7 +17,7 @@ export function nextBetId(): bigint {
    const suffix = randomBetIdSuffix().toString().padStart(9, "0");
    const id = BigInt(`1${unixSec}${suffix}`);
    if (id > U64_MAX) {
-      throw new RangeError("nextBetId: generated id exceeds u64 max");
+      return nextBetId();
    }
    return id;
 }

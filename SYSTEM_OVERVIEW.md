@@ -98,7 +98,7 @@ User stake → **bet ATA** (authority = bet PDA). MM profit collateral → **lia
 
 **RFQ** → `register_mm` creates `mm_info` (`blacklisted = 1` until authority clears via `set_mm_blacklist`) → `rfq_signer` + `/ws/mm` hello → `POST /api/rfq` → signed quote (`maker_salt` unique per offer) → `fill_rfq_*` checks `!blacklisted`, consumes salt into `mm_info` (dup → `RfqMakerIdAlreadyUsed`; full → `RfqRegisterFull`) then CPIs the MM (signed by `mm_info`). Domain byte + kind `1`–`4` in `state/rfq_message.rs`. Open-quote signature covers `max_stake` (+ `maker_salt`), **not** fill `amount`. RFQ parlay: **no** per-leg PDAs.
 
-**Cashout** → novate slice to `["cashout"|"cashout_parlay", filling_mm, cashout_id]`. Auction `90`/`91`, RFQ `92`/`93` (RFQ also consumes `maker_salt`). Payment = free liability first, then MM `amount_to_send` remainder. Pregame → user; live → escrow `["cashout_escrow", user, orig_bet_id, is_parlay]` + `LIVE_CASHOUT_DELAY` → `claim_cashout_escrow` / `revert_cashout` on rollback. Opening a cashout increments the filling MM’s `open_cashout_tickets`; settle and revert decrement it. **Freebets and boosts cannot cash out.** Settle cashouts pay filling MM **liability ATA**.
+**Cashout** → novate slice to `["cashout"|"cashout_parlay", filling_mm, cashout_id]`. Auction `90`/`91`, RFQ `92`/`93` (RFQ also consumes `maker_salt`). Payment = free liability first, then MM `amount_to_send` remainder. Pregame → user; live → escrow `["cashout_escrow", user, orig_bet_id, is_parlay]` + `config.live_cashout_delay` → `claim_cashout_escrow` / `revert_cashout` on rollback. Opening a cashout increments the filling MM’s `open_cashout_tickets`; settle and revert decrement it. **Freebets and boosts cannot cash out.** Settle cashouts pay filling MM **liability ATA**.
 
 **Freebet** → issuer ATA funds stake (`freebet_fill_*` `20–23`: `freebet_id` prefix + fill body; RFQ sig still **unprefixed**). The ticket stores that freebet PDA in `promo_account`. All-or-nothing amount. Settle `112`/`113` matches that PDA: leftovers → issuer; profit → user; reinstate on void/half.
 
@@ -110,7 +110,7 @@ User stake → **bet ATA** (authority = bet PDA). MM profit collateral → **lia
 
 ## Discriminators (ranges)
 
-**Aggregator:** `0–6` admin/register/vaults/blacklist · `10–13` fills · `20–23` freebet fills · `30–33` boosted fills · `90–95` cashout · `100–101` grade · `110–115` settle · `130–133` netting · `150` withdraw liability · `160–168` promo issuer · `200–204` proxies · `220` message · `253` `create_mm_auth` migration · `254–255` devnet admin.
+**Aggregator:** `0–7` admin/register/vaults/blacklist/cashout-delay · `10–13` fills · `20–23` freebet fills · `30–33` boosted fills · `90–95` cashout · `100–101` grade · `110–115` settle · `130–133` netting · `150` withdraw liability · `160–168` promo issuer · `200–204` proxies · `220` message · `254–255` devnet admin.
 
 **MM:** `100–102` init/signer/ATA · `110–114` event/market · `120–123` auction quote/fill · `130–131` RFQ fill · `140–145` cashout quote/fill · `150` withdraw · `254–255` admin. Quote CPIs **must never error** — return `(0,0)` / `max_payment=0`.
 

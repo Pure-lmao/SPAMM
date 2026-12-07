@@ -18,8 +18,8 @@ use crate::{
    ID, helpers::{
       parlay_helpers::{
          fold_cashout_parlay_ticket_result_from_account, fold_parlay_ticket_result_from_account,
-      }, verify_config_pda, verify_signer,
-      verify_cashout_parlay_pda_address, verify_parlay_pda_address,
+      }, verify_authority, verify_cashout_parlay_pda_address, verify_config_pda,
+      verify_parlay_pda_address, verify_signer,
    }, state::{
       CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR, CASHOUT_PARLAY_HEADER_LEN, CashoutParlayAccountData,
       CashoutParlayHeader, PARLAY_BET_ACCOUNT_DISCRIMINATOR, PARLAY_BET_HEADER_LEN,
@@ -77,7 +77,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::InvalidInstructionData);
    }
 
-   let is_config_authority = crate::helpers::verify_authority(authority, config_pda).is_ok();
+   let is_config_authority = verify_authority(authority, config_pda).is_ok();
    let cashed_out_orig = !is_cashout && ticket_result == BetResult::CashedOut;
    let mut wrote_any_leg = false;
 

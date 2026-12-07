@@ -82,7 +82,6 @@ pub use account_netting::{
    NETTING_PDA_MIN_LEN, NETTING_PDA_SEED, NettingLine, NettingPdaDataHeader,
 };
 pub use account_mm_info::{
-   LEGACY_RFQ_REGISTER_HEADER_LEN, LEGACY_RFQ_REGISTER_LEN, LEGACY_RFQ_REGISTER_SEED,
    MM_INFO_DISCRIMINATOR, MM_INFO_HEADER_LEN, MM_INFO_LEN, MM_INFO_LINES_OFFSET,
    MM_INFO_RFQ_LINES, MM_INFO_SEED, MmInfo, MmInfoHeader, RFQ_REGISTER_LINE_LEN, RfqRegisterLine,
    consume_rfq_maker_salt,

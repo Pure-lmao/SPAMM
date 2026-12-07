@@ -3,7 +3,10 @@
 use pinocchio::Address;
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::ADDRESS_LEN;
+use crate::{
+   assert_wire_fields,
+   constants::ADDRESS_LEN,
+};
 
 pub const SOCCER: u8 = 1;
 pub const INVALID_SPORT: u8 = 0;
@@ -16,7 +19,7 @@ pub struct EventId {
    pub sport: u8,
 }
 
-crate::assert_wire_fields!(EventId;
+assert_wire_fields!(EventId;
    event: 8,
    league: 2,
    sport: 1,
@@ -68,7 +71,7 @@ pub struct MarketId {
    pub mint: Address,
 }
 
-crate::assert_wire_fields!(MarketId;
+assert_wire_fields!(MarketId;
    event_id: EventId::WIRE_SIZE,
    player: 8,
    mkt: 2,

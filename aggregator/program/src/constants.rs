@@ -42,9 +42,8 @@ pub const MAX_PARLAY_QUOTE_CPI_ACCOUNTS: usize = 5 + 2 * MAX_PARLAY_LEGS;
 
 pub const ODDS_SCALE: u128 = 10000;
 
-/// Seconds between a live cashout fill and permissionless escrow claim.
-/// Compared to `Clock::unix_timestamp`, not slots.
-pub const LIVE_CASHOUT_DELAY: u32 = 30;
+/// Upper bound on `ConfigPdaData::live_cashout_delay` (1 hour).
+pub const MAX_LIVE_CASHOUT_DELAY: u32 = 3600;
 
 /// Smallest accepted SPL mint decimals. `0` cannot represent 0.1 of a token.
 pub const MIN_MINT_DECIMALS: u8 = 1;

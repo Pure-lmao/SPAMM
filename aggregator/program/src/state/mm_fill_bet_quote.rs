@@ -1,7 +1,10 @@
 use pinocchio::error::ProgramError;
 use zeropod::{Layout, ZeroPod};
 
-use crate::state::{EventGameState, MarketId, MARKET_ID_LEN};
+use crate::{
+   assert_wire_fields,
+   state::{EventGameState, MarketId, MARKET_ID_LEN},
+};
 
 pub const FILL_BET_QUOTE_IX_DISCRIMINATOR: u8 = 121;
 
@@ -18,7 +21,7 @@ pub struct FillBetQuoteIxData {
    pub amount_to_send: u64,
 }
 
-crate::assert_wire_fields!(FillBetQuoteIxData;
+assert_wire_fields!(FillBetQuoteIxData;
    instruction_discriminator: 1,
    amount_to_fill: 8,
    odds_scaled: 4,

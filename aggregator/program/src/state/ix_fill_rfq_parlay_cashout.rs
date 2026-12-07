@@ -3,6 +3,7 @@ use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    constants::MAX_RFQ_PARLAY_LEGS,
    errors::SpammError,
 };
@@ -25,7 +26,7 @@ pub struct FillRfqParlayCashoutIxHeader {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(FillRfqParlayCashoutIxHeader;
+assert_wire_fields!(FillRfqParlayCashoutIxHeader;
    orig_bet_id: 8,
    cashout_id: 8,
    amount: 8,

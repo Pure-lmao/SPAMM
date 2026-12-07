@@ -17,7 +17,8 @@ use pinocchio_log::log;
 use crate::{
    ID,
    constants::{
-      CONFIG_PDA_BUMP, CONFIG_PDA_SEED, MM_LIST_BUMP, MM_LIST_PDA, MM_LIST_PDA_SEED
+      CONFIG_PDA_BUMP, CONFIG_PDA_SEED, MM_LIST_BUMP, MM_LIST_PDA,
+      MM_LIST_PDA_SEED,
    },
    helpers::{
       create_pda_account, ensure_pda_unused, get_rent, verify_config_pda, verify_rent_sysvar,
@@ -79,9 +80,11 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       discriminator: CONFIG_PDA_DISCRIMINATOR,
       status: 0,
       authority: *authority.address(),
+      live_cashout_delay: 0,
    };
-   unsafe {
-      core::ptr::write(config_pda.data_mut_ptr().cast::<ConfigPdaData>(), body);
+   {
+      let mut out = config_pda.try_borrow_mut()?;
+      zeropod::write(&body, out.as_mut())?;
    }
 
    //-----MM LIST PDA-----

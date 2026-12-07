@@ -1,4 +1,11 @@
-import { ODDS_SCALE, MAX_RFQ_PARLAY_LEGS, LIVE_CASHOUT_DELAY, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS } from './constants.js';
+import {
+   ODDS_SCALE,
+   MAX_RFQ_PARLAY_LEGS,
+   DEFAULT_LIVE_CASHOUT_DELAY,
+   MAX_LIVE_CASHOUT_DELAY,
+   MAX_PROMO_ALLOWED_MMS,
+   MAX_PROMO_ALLOWED_OPERATORS,
+} from './constants.js';
 import { numSidesForMkt } from './helpers.js';
 import {
    MAX_PARLAY_LEGS,
@@ -558,20 +565,32 @@ export function validateCashoutSize(
    }
 }
 
+export function validateLiveCashoutDelay(
+   liveCashoutDelay: number,
+   label = 'setLiveCashoutDelay.liveCashoutDelay',
+): void {
+   validateU32Number(liveCashoutDelay, label);
+   if (liveCashoutDelay > MAX_LIVE_CASHOUT_DELAY) {
+      throw new RangeError(`${label} must be <= ${MAX_LIVE_CASHOUT_DELAY}`);
+   }
+}
+
 /**
- * Escrow claim is allowed when `nowUnixSecs >= escrowTimestamp + LIVE_CASHOUT_DELAY`.
- * Matches on-chain `claim_cashout_escrow` delay check.
+ * Escrow claim is allowed when `nowUnixSecs >= escrowTimestamp + liveCashoutDelay`.
+ * Matches on-chain `claim_cashout_escrow` delay check (reading `config.liveCashoutDelay`).
  */
 export function validateCashoutClaimDelay(
    escrowTimestamp: number,
+   liveCashoutDelay: number = DEFAULT_LIVE_CASHOUT_DELAY,
    label = 'cashoutClaim',
    nowUnixSecs: number = Math.floor(Date.now() / 1000),
 ): void {
    validateU32Number(escrowTimestamp, `${label}.escrowTimestamp`);
-   const readyAt = escrowTimestamp + LIVE_CASHOUT_DELAY;
+   validateU32Number(liveCashoutDelay, `${label}.liveCashoutDelay`);
+   const readyAt = escrowTimestamp + liveCashoutDelay;
    if (nowUnixSecs < readyAt) {
       throw new RangeError(
-         `${label}: delay not elapsed (now=${nowUnixSecs}, readyAt=${readyAt}, delay=${LIVE_CASHOUT_DELAY}s)`,
+         `${label}: delay not elapsed (now=${nowUnixSecs}, readyAt=${readyAt}, delay=${liveCashoutDelay}s)`,
       );
    }
 }

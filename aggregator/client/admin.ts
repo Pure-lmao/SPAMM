@@ -1,4 +1,4 @@
-import { AGGREGATOR_PROGRAM_ID, BetResult, CONFIG_PDA, decodeAggregatorInstructionData, decodeMmAccountConfig, getBetPda, getBetsData, getCashoutData, getCashoutParlaysData, getCashoutsData, getChangeConfigStatusIx, getConfigPda, getCreateMmAuthIx, getDeregisterMmIx, getForceClosePdaIx, getFreebetFillBetIx, getGradeBetsIx, getGradeParlayIx, getCreatePromoIssuerAtaIx, getInitFreebetIssuerIx, getInitProgramIx, getIssueFreebetIx, getMmAccountConfigDecoder, getMmConfigPda, getMmEncumbranceData, getMmInfoData, getMmInfoPda, getMmListData, getMmListPda, getNettingPda, getParlayBetPda, getParlaysData, getSetMmBlacklistIx, getSettleBetIx, getSettleParlayIx, getWriteArbitraryDataIx, ODDS_SCALE, readAccountDataRaw, type IssueFreebetIxData, getMessageIx, decodeMessageIxData } from "spamm-aggregator-sdk";
+import { AGGREGATOR_PROGRAM_ID, BetResult, CONFIG_PDA, decodeAggregatorInstructionData, decodeMmAccountConfig, getBetPda, getBetsData, getCashoutData, getCashoutParlaysData, getCashoutsData, getChangeConfigStatusIx, getConfigPda, getDeregisterMmIx, getForceClosePdaIx, getFreebetFillBetIx, getGradeBetsIx, getGradeParlayIx, getCreatePromoIssuerAtaIx, getInitFreebetIssuerIx, getInitProgramIx, getIssueFreebetIx, getMmAccountConfigDecoder, getMmConfigPda, getMmEncumbranceData, getMmInfoData, getMmInfoPda, getMmListData, getMmListPda, getNettingPda, getParlayBetPda, getParlaysData, getSetMmBlacklistIx, getSettleBetIx, getSettleParlayIx, getWriteArbitraryDataIx, ODDS_SCALE, readAccountDataRaw, type IssueFreebetIxData, getMessageIx, decodeMessageIxData } from "spamm-aggregator-sdk";
 import { loadKeypairSignerFromJsonFile } from "./utils.ts";
 import { createRpcClients, sendAndConfirmInstructions, simulateTransaction } from "./txSend.ts";
 import { address, type Address, type Instruction } from "@solana/kit";
@@ -119,25 +119,6 @@ async function deregisterMm(mm: Address) {
    console.log(txResult);
 }
 // deregisterMm("DUMBu4faqgx9KJWKAp8xRzKMiHEcBUvuH7pMkvMneMTt" as Address).catch(console.error);
-
-async function createMmAuth(
-   mm: Address,
-   blacklisted: boolean,
-   mints: readonly Address[] = [DEVNET_USDC_MINT],
-   hasLegacyRfqRegister: boolean = false,
-) {
-   const ix = await getCreateMmAuthIx(
-      ROUTER_ADMIN_SIGNER.address,
-      mm,
-      blacklisted,
-      mints,
-      hasLegacyRfqRegister,
-   );
-   const txResult = await sendAndConfirmInstructions([ix], [ROUTER_ADMIN_SIGNER]);
-   const [pda] = await getMmInfoPda(mm);
-   console.log('mm_info migrated:', pda, txResult);
-}
-// createMmAuth("DUMBu4faqgx9KJWKAp8xRzKMiHEcBUvuH7pMkvMneMTt" as Address, false, [DEVNET_USDC_MINT], true).catch(console.error);
 
 async function setMmBlacklist(mm: Address, blacklisted: boolean) {
    const ix = await getSetMmBlacklistIx(ROUTER_ADMIN_SIGNER.address, mm, blacklisted);

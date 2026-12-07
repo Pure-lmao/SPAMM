@@ -2,7 +2,10 @@
 use pinocchio::error::ProgramError;
 use zeropod::{Layout, ZeroPod};
 
-use crate::state::{EventGameState, MarketId, MARKET_ID_LEN};
+use crate::{
+   assert_wire_fields,
+   state::{EventGameState, MarketId, MARKET_ID_LEN},
+};
 
 pub const GET_QUOTE_IX_DISCRIMINATOR: u8 = 120;
 
@@ -18,7 +21,7 @@ pub struct GetQuoteIxData {
    pub event_state_sequence: u16,
 }
 
-crate::assert_wire_fields!(GetQuoteIxData;
+assert_wire_fields!(GetQuoteIxData;
    instruction_discriminator: 1,
    amount: 8,
    odds_scaled: 4,

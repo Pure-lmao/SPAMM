@@ -115,6 +115,7 @@ fn withdraw_rejected_while_agg_paused() {
       vec![
          AccountMeta::new(crate::common::admin(), true),
          AccountMeta::new(crate::common::config_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
       ],
    );
    assert!(env.run_ix(pause).program_result.is_ok());

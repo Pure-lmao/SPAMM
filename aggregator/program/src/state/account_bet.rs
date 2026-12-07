@@ -10,8 +10,10 @@ use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
+   assert_wire_fields,
    constants::{ADDRESS_LEN, MAX_NUMBER_OF_MMS},
    state::{EventGameState, MarketId, MARKET_ID_LEN},
+   wire_offsets,
 };
 
 use super::promo::PromoType;
@@ -31,7 +33,7 @@ pub struct BetFiller {
    pub is_potentially_netted: bool,
 }
 
-crate::assert_wire_fields!(BetFiller;
+assert_wire_fields!(BetFiller;
    mm_address: ADDRESS_LEN,
    amount: 8,
    reserved_profit: 8,
@@ -129,7 +131,7 @@ pub struct BetAccountHeader {
    pub num_fillers: u8,
 }
 
-crate::wire_offsets!(bet_account_header_offsets for BetAccountHeader {
+wire_offsets!(bet_account_header_offsets for BetAccountHeader {
    discriminator: 1,
    bump: 1,
    owner: ADDRESS_LEN,

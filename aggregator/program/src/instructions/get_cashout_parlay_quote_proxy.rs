@@ -37,9 +37,9 @@ use crate::{
    state::{
       account_bet::BetResult,
       account_parlay_bet::ParlayBetAccountData,
-      get_cashout_quote_parlay_ix_wire_len, write_cashout_quote_parlay_from_bet,
+      get_cashout_quote_parlay_ix_wire_len, write_cashout_quote_parlay_from_bet, EventId,
       FillParlayCashoutIxData, ProxyCashoutQuoteData, GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN,
-      PARLAY_LEG_SEL_LEN,
+      MARKET_ID_LEN, PARLAY_BET_HEADER_LEN, PARLAY_LEG_SEL_LEN, PARLAY_LEG_WIRE_LEN,
    },
 };
 
@@ -253,14 +253,14 @@ fn legs_ok_for_proxy(
    };
    let data = raw.as_ref();
    for li in 0..num_legs {
-      let off = crate::state::PARLAY_BET_HEADER_LEN + li * crate::state::PARLAY_LEG_WIRE_LEN;
-      let Ok(market_wire) = <&[u8; crate::state::MARKET_ID_LEN]>::try_from(
-         &data[off..off + crate::state::MARKET_ID_LEN],
+      let off = PARLAY_BET_HEADER_LEN + li * PARLAY_LEG_WIRE_LEN;
+      let Ok(market_wire) = <&[u8; MARKET_ID_LEN]>::try_from(
+         &data[off..off + MARKET_ID_LEN],
       ) else {
          return false;
       };
-      let Ok(event_wire) = <&[u8; crate::state::EventId::WIRE_SIZE]>::try_from(
-         &data[off..off + crate::state::EventId::WIRE_SIZE],
+      let Ok(event_wire) = <&[u8; EventId::WIRE_SIZE]>::try_from(
+         &data[off..off + EventId::WIRE_SIZE],
       ) else {
          return false;
       };

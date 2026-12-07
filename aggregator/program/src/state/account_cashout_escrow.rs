@@ -6,7 +6,10 @@
 use pinocchio::{Address, error::ProgramError, hint::unlikely};
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::ADDRESS_LEN;
+use crate::{
+   assert_wire_fields,
+   constants::ADDRESS_LEN,
+};
 
 pub const CASHOUT_ESCROW_SEED: &[u8] = b"cashout_escrow";
 pub const CASHOUT_ESCROW_DISCRIMINATOR: u8 = 7;
@@ -29,7 +32,7 @@ pub struct CashoutEscrow {
    pub is_parlay: bool,
 }
 
-crate::assert_wire_fields!(CashoutEscrow;
+assert_wire_fields!(CashoutEscrow;
    discriminator: 1,
    bump: 1,
    owner: ADDRESS_LEN,

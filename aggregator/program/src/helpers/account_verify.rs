@@ -15,8 +15,8 @@ use zeropod::Layout;
 
 use super::derive_pdas::{
    derive_bet_pda, derive_cashout_parlay_pda, derive_cashout_pda, derive_encumbrance_pda,
-   derive_event_state_pda, derive_legacy_rfq_register_pda, derive_mm_config_pda,
-   derive_mm_info_pda, derive_mm_market_data_pda, derive_netting_pda, derive_parlay_pda,
+   derive_event_state_pda, derive_mm_config_pda, derive_mm_info_pda, derive_mm_market_data_pda,
+   derive_netting_pda, derive_parlay_pda,
 };
 use crate::{
    constants::{
@@ -31,10 +31,11 @@ use crate::{
          MM_ENCUMBRANCE_PDA_LEN, MM_MARKET_DATA_PDA_MIN_LEN,
       },
       EventGameState, EventId, MmAccountConfig, MmInfoHeader, EVENT_STATE_DISCRIMINATOR,
-      EVENT_STATE_HEADER_LEN, LEGACY_RFQ_REGISTER_LEN, MARKET_ID_LEN, MM_CONFIG_PDA_HEADER_LEN,
-      MM_INFO_DISCRIMINATOR, MM_INFO_HEADER_LEN, MM_INFO_LEN, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR,
-      MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
-      NETTING_PDA_DISCRIMINATOR, NETTING_PDA_MIN_LEN,
+      EVENT_STATE_HEADER_LEN, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_DISCRIMINATOR,
+      MM_CONFIG_PDA_HEADER_LEN, MM_ENCUMBRANCE_PDA_DISCRIMINATOR, MM_INFO_DISCRIMINATOR, MM_INFO_HEADER_LEN, MM_INFO_LEN, MM_MARKET_DATA_PDA_DISCRIMINATOR,
+      MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR, MM_PARLAY_QUOTE_BUFFER_LEN,
+      MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN, NETTING_PDA_DISCRIMINATOR,
+      NETTING_PDA_MIN_LEN,
    },
    ID,
 };
@@ -318,7 +319,7 @@ pub fn verify_mm_market_data_pda(
    let data = unsafe {
       core::slice::from_raw_parts(mm_market_data_pda.data_ptr(), mm_market_data_pda.data_len())
    };
-   if unlikely(data[0] != crate::state::MM_MARKET_DATA_PDA_DISCRIMINATOR) {
+   if unlikely(data[0] != MM_MARKET_DATA_PDA_DISCRIMINATOR) {
       return false;
    }
    let Ok(bump) = MmMarketDataPdaData::read_bump(data) else {
@@ -424,26 +425,6 @@ pub fn verify_mm_info_pda(
       return Err(SpammError::MmBlacklisted.into());
    }
    Ok(bump)
-}
-
-/// Verify a legacy `["rfq_register", mm_program]` PDA for migration in `create_mm_auth`.
-pub fn verify_legacy_rfq_register_pda(
-   rfq_register_pda: &AccountView,
-   mm_program_account: &AccountView,
-) -> bool {
-   if unlikely(!rfq_register_pda.owned_by(&ID)) {
-      return false;
-   }
-   if unlikely(rfq_register_pda.data_len() != LEGACY_RFQ_REGISTER_LEN) {
-      return false;
-   }
-   let disc = unsafe { read_u8_unchecked(rfq_register_pda.data_ptr(), 0) };
-   if unlikely(disc != MM_INFO_DISCRIMINATOR) {
-      return false;
-   }
-   let bump = unsafe { read_u8_unchecked(rfq_register_pda.data_ptr(), 1) };
-   let expected = derive_legacy_rfq_register_pda(mm_program_account.address(), bump);
-   address_eq(rfq_register_pda.address(), &expected)
 }
 
 pub fn verify_netting_pda(
@@ -667,7 +648,7 @@ pub fn verify_mm_config_pda(mm_config_pda: &AccountView, mm_program_account: &Ac
 
    let data =
       unsafe { core::slice::from_raw_parts(mm_config_pda.data_ptr(), mm_config_pda.data_len()) };
-   if unlikely(data[0] != crate::state::MM_ACCOUNT_CONFIG_DISCRIMINATOR) {
+   if unlikely(data[0] != MM_ACCOUNT_CONFIG_DISCRIMINATOR) {
       return false;
    }
    let Ok(stored_bump) = MmAccountConfig::read_bump(data) else {
@@ -700,7 +681,7 @@ pub fn verify_mm_admin(
    }
 
    let data = unsafe { core::slice::from_raw_parts(config_pda.data_ptr(), config_pda.data_len()) };
-   if unlikely(data[0] != crate::state::MM_ACCOUNT_CONFIG_DISCRIMINATOR) {
+   if unlikely(data[0] != MM_ACCOUNT_CONFIG_DISCRIMINATOR) {
       log!("verify_mm_admin: invalid config pda discriminator");
       return Err(ProgramError::InvalidAccountData);
    }
@@ -742,7 +723,7 @@ pub fn verify_mm_encumbrance_pda(
    let data = unsafe {
       core::slice::from_raw_parts(mm_encumbrance_pda.data_ptr(), mm_encumbrance_pda.data_len())
    };
-   if unlikely(data[0] != crate::state::MM_ENCUMBRANCE_PDA_DISCRIMINATOR) {
+   if unlikely(data[0] != MM_ENCUMBRANCE_PDA_DISCRIMINATOR) {
       return None;
    }
    let Ok(stored_bump) = MmEncumbrancePdaData::read_bump(data) else {

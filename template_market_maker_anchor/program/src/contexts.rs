@@ -3,6 +3,7 @@ use anchor_spl::{
    token::{Mint, Token, TokenAccount},
 };
 
+use crate::checks::encumbrance_pda;
 use crate::constants::{MM_PARLAY_QUOTE_BUFFER_SEED, MM_QUOTE_BUFFER_SEED};
 use crate::errors::TemplateError;
 use crate::state::{Config, EventState, Market, QuoteBuffer};
@@ -269,7 +270,7 @@ pub struct FillBetQuote<'info> {
    #[account(
       mut,
       token::mint = mint,
-      constraint = liability.owner == crate::checks::encumbrance_pda(mint.key())
+      constraint = liability.owner == encumbrance_pda(mint.key())
    )]
    pub liability: Account<'info, TokenAccount>,
    pub mint: Account<'info, Mint>,
@@ -295,7 +296,7 @@ pub struct FillBetRfq<'info> {
    #[account(
       mut,
       token::mint = mint,
-      constraint = liability.owner == crate::checks::encumbrance_pda(mint.key())
+      constraint = liability.owner == encumbrance_pda(mint.key())
    )]
    pub liability: Account<'info, TokenAccount>,
    pub mint: Account<'info, Mint>,
@@ -318,7 +319,7 @@ pub struct FillParlayQuote<'info> {
    #[account(
       mut,
       token::mint = mint,
-      constraint = liability.owner == crate::checks::encumbrance_pda(mint.key())
+      constraint = liability.owner == encumbrance_pda(mint.key())
    )]
    pub liability: Account<'info, TokenAccount>,
    pub mint: Account<'info, Mint>,
@@ -340,7 +341,7 @@ pub struct FillParlayRfq<'info> {
    #[account(
       mut,
       token::mint = mint,
-      constraint = liability.owner == crate::checks::encumbrance_pda(mint.key())
+      constraint = liability.owner == encumbrance_pda(mint.key())
    )]
    pub liability: Account<'info, TokenAccount>,
    pub mint: Account<'info, Mint>,

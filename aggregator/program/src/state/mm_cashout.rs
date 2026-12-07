@@ -6,6 +6,7 @@ use zeropod::{Layout, ZeroPod};
 use super::account_parlay_bet::ParlayBetAccountData;
 use super::ix_fill_parlay_cashout::CashoutSnapshot;
 use crate::{
+   assert_wire_fields,
    constants::MAX_RFQ_PARLAY_LEGS,
    readers::read_u64_le_unchecked,
    state::{EventGameState, MarketId, MARKET_ID_LEN, ParlayLegSel, write_parlay_leg_sels, PARLAY_LEG_SEL_LEN},
@@ -52,7 +53,7 @@ pub struct GetCashoutQuoteIxData {
    pub event_state_sequence: u16,
 }
 
-crate::assert_wire_fields!(GetCashoutQuoteIxData;
+assert_wire_fields!(GetCashoutQuoteIxData;
    instruction_discriminator: 1,
    amount: 8,
    payout: 8,
@@ -104,7 +105,7 @@ pub struct FillCashoutQuoteIxData {
    pub event_state_sequence: u16,
 }
 
-crate::assert_wire_fields!(FillCashoutQuoteIxData;
+assert_wire_fields!(FillCashoutQuoteIxData;
    instruction_discriminator: 1,
    amount: 8,
    amount_to_send: 8,
@@ -158,7 +159,7 @@ pub struct GetCashoutQuoteParlayIxHeader {
    pub num_legs: u8,
 }
 
-crate::assert_wire_fields!(GetCashoutQuoteParlayIxHeader;
+assert_wire_fields!(GetCashoutQuoteParlayIxHeader;
    instruction_discriminator: 1,
    amount: 8,
    payout: 8,
@@ -180,7 +181,7 @@ pub struct FillCashoutParlayQuoteIxData {
    pub amount_to_send: u64,
 }
 
-crate::assert_wire_fields!(FillCashoutParlayQuoteIxData;
+assert_wire_fields!(FillCashoutParlayQuoteIxData;
    instruction_discriminator: 1,
    amount: 8,
    amount_to_send: 8,

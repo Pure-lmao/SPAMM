@@ -36,6 +36,7 @@ pub use promo_issuer::{
 pub use revert_cashout::REVERT_CASHOUT_IX_DISCRIMINATOR;
 pub use revoke_boost::REVOKE_BOOST_IX_DISCRIMINATOR;
 pub use revoke_freebet::REVOKE_FREEBET_IX_DISCRIMINATOR;
+pub use set_live_cashout_delay::SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR;
 pub use settle_bet::SETTLE_BET_IX_DISCRIMINATOR;
 pub use settle_boosted_bet::SETTLE_BOOSTED_BET_IX_DISCRIMINATOR;
 pub use settle_boosted_parlay::SETTLE_BOOSTED_PARLAY_IX_DISCRIMINATOR;
@@ -48,7 +49,6 @@ use crate::instructions::{
    change_config_status::CHANGE_CONFIG_STATUS_IX_DISCRIMINATOR,
    close_mm_mint_vault::CLOSE_MM_MINT_VAULT_IX_DISCRIMINATOR,
    close_netting_account::CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR,
-   create_mm_auth::CREATE_MM_AUTH_IX_DISCRIMINATOR,
    create_netting_account::CREATE_NETTING_ACCOUNT_IX_DISCRIMINATOR,
    deregister_mm::DEREGISTER_MM_IX_DISCRIMINATOR,
    init_mm_mint_vault::INIT_MM_MINT_VAULT_IX_DISCRIMINATOR,
@@ -71,7 +71,6 @@ mod change_config_status;
 mod claim_cashout_escrow;
 mod close_mm_mint_vault;
 mod close_netting_account;
-mod create_mm_auth;
 mod create_netting_account;
 mod deregister_mm;
 mod fill_bet;
@@ -102,6 +101,7 @@ mod remove_line_from_netting_account;
 mod revert_cashout;
 mod revoke_boost;
 mod revoke_freebet;
+mod set_live_cashout_delay;
 mod set_mm_blacklist;
 mod settle_bet;
 mod settle_boosted_bet;
@@ -127,7 +127,7 @@ pub use crate::state::{
 #[inline(never)]
 pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResult {
    match d {
-      // set up - 0-6
+      // set up - 0-7
       INIT_PROGRAM_IX_DISCRIMINATOR => init_program::process(accounts, data),
       CHANGE_CONFIG_STATUS_IX_DISCRIMINATOR => change_config_status::process(accounts, data),
       REGISTER_MM_IX_DISCRIMINATOR => register_mm::process(accounts, data),
@@ -135,6 +135,7 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
       INIT_MM_MINT_VAULT_IX_DISCRIMINATOR => init_mm_mint_vault::process(accounts, data),
       CLOSE_MM_MINT_VAULT_IX_DISCRIMINATOR => close_mm_mint_vault::process(accounts, data),
       SET_MM_BLACKLIST_IX_DISCRIMINATOR => set_mm_blacklist::process(accounts, data),
+      SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR => set_live_cashout_delay::process(accounts, data),
 
       // bets - 10-13
       FILL_BET_IX_DISCRIMINATOR => fill_bet::process(accounts, data),
@@ -211,9 +212,6 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
 
       //message - 220
       MESSAGE_IX_DISCRIMINATOR => message::process(accounts, data),
-
-      // temporary migration (253)
-      CREATE_MM_AUTH_IX_DISCRIMINATOR => create_mm_auth::process(accounts, data),
 
       // devnet-only admin tooling (254 / 255)
       #[cfg(all(feature = "devnet", not(feature = "mainnet")))]

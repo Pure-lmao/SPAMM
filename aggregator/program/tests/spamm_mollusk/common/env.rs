@@ -384,6 +384,7 @@ impl Env {
          vec![
             AccountMeta::new(admin(), true),
             AccountMeta::new(config_pda(), false),
+            AccountMeta::new_readonly(sys_pk, false),
          ],
       );
       let r2 = self.run_ix(unpause);

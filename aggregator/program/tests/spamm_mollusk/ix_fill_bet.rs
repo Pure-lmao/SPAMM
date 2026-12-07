@@ -90,6 +90,7 @@ fn fill_bet_aggregator_paused() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
       ],
    );
    assert!(env.run_ix(pause).program_result.is_ok());

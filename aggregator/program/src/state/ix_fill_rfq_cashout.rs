@@ -1,6 +1,8 @@
 use pinocchio::error::ProgramError;
 use zeropod::{Layout, ZeroPod};
 
+use crate::assert_wire_fields;
+
 use super::{
    ix_common::IX_ED25519_SIGNATURE_LEN,
    other::EventGameState,
@@ -20,7 +22,7 @@ pub struct FillRfqCashoutIxData {
    pub event_game_state: EventGameState,
 }
 
-crate::assert_wire_fields!(FillRfqCashoutIxData;
+assert_wire_fields!(FillRfqCashoutIxData;
    orig_bet_id: 8,
    cashout_id: 8,
    amount: 8,

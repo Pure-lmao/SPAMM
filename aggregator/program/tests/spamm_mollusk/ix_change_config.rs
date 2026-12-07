@@ -1,8 +1,15 @@
 //! `change_config_status` tests.
 use solana_instruction::AccountMeta;
 use solana_program_error::ProgramError;
+use solana_sdk_ids::system_program;
+use spamm_aggregator::constants::MAX_LIVE_CASHOUT_DELAY;
+use spamm_aggregator::instructions::SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR;
+use spamm_aggregator::state::ConfigPdaData;
 
-use crate::common::{admin, assert_program_err, config_pda, read_config_authority_status, record_cu_success, wrong_signer, Env};
+use crate::common::{
+   admin, assert_program_err, config_pda, read_config_authority_status, record_cu_success,
+   wrong_signer, Env,
+};
 
 #[test]
 fn change_config_pause_toggle() {
@@ -15,6 +22,7 @@ fn change_config_pause_toggle() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
       ],
    );
    assert!(env.run_ix(ix_pause_first).program_result.is_ok());
@@ -26,6 +34,7 @@ fn change_config_pause_toggle() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
       ],
    );
    let r = env.run_ix(ix_act);
@@ -39,6 +48,7 @@ fn change_config_pause_toggle() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
       ],
    );
    let r2 = env.run_ix(ix_paused);
@@ -57,6 +67,7 @@ fn change_config_non_admin() {
       vec![
          AccountMeta::new(wrong_signer(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
       ],
    );
    let r = env.run_ix(ix);
@@ -73,6 +84,7 @@ fn change_config_bad_status_byte() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
       ],
    );
    let r = env.run_ix(ix);
@@ -89,6 +101,7 @@ fn change_config_wrong_data_len() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
       ],
    );
    let r = env.run_ix(ix);
@@ -107,8 +120,70 @@ fn change_config_wrong_config_pda() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(bad, false),
+         AccountMeta::new_readonly(system_program::ID, false),
       ],
    );
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidSeeds);
+}
+
+#[test]
+fn set_live_cashout_delay_happy_and_errors() {
+   let mut env = Env::new();
+   env.bootstrap_agg_only();
+
+   // Initialized to 0 by init_program
+   let cfg = &env.accounts.iter().find(|(k, _)| *k == config_pda()).unwrap().1;
+   assert_eq!(ConfigPdaData::read_live_cashout_delay(&cfg.data).unwrap(), 0);
+
+   // Update to 15s
+   let ix = env.agg_ix(
+      SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+      15u32.to_le_bytes().to_vec(),
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
+      ],
+   );
+   let r = env.run_ix(ix);
+   assert!(r.program_result.is_ok(), "{:?}", r);
+   let cfg = &env.accounts.iter().find(|(k, _)| *k == config_pda()).unwrap().1;
+   assert_eq!(ConfigPdaData::read_live_cashout_delay(&cfg.data).unwrap(), 15);
+
+   // Non-admin rejected
+   let bad_auth = env.agg_ix(
+      SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+      10u32.to_le_bytes().to_vec(),
+      vec![
+         AccountMeta::new_readonly(wrong_signer(), true),
+         AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
+      ],
+   );
+   assert_program_err(&env.run_ix(bad_auth), ProgramError::IncorrectAuthority);
+
+   // Over MAX_LIVE_CASHOUT_DELAY rejected
+   let over_max = env.agg_ix(
+      SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+      (MAX_LIVE_CASHOUT_DELAY + 1).to_le_bytes().to_vec(),
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
+      ],
+   );
+   assert_program_err(&env.run_ix(over_max), ProgramError::InvalidInstructionData);
+
+   // Bad payload length rejected
+   let bad_len = env.agg_ix(
+      SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+      vec![1, 2],
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(system_program::ID, false),
+      ],
+   );
+   assert_program_err(&env.run_ix(bad_len), ProgramError::InvalidInstructionData);
 }

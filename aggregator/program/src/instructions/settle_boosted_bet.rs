@@ -40,10 +40,12 @@ use pinocchio_token::instructions::Transfer;
 
 use crate::{
    constants::MAX_NUMBER_OF_MMS,
+   errors::SpammError,
    helpers::{
-      apply_boost_settle_state, clock_unix_timestamp_u32, get_token_account_balance, issuer_signer_seeds,
-      require_is_boost, verify_boost_settle_accounts, verify_clock_sysvar,
-      verify_config_pda, verify_mint, verify_signer, verify_token_account, verify_token_program,
+      apply_boost_settle_state, clock_unix_timestamp_u32, close_pda_return_rent,
+      get_token_account_balance, issuer_signer_seeds, require_is_boost,
+      verify_boost_settle_accounts, verify_clock_sysvar, verify_config_pda, verify_mint,
+      verify_signer, verify_token_account, verify_token_program,
    },
    instructions::settle_bet::{
       decode_settle_bet_ticket, settle_fillers, unwind_fillers_encumbrance_after_settle,
@@ -85,7 +87,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    let ticket = decode_settle_bet_ticket(
       bet_account,
       &mut fillers_buf,
-      Some(crate::errors::SpammError::InvalidBoost),
+      Some(SpammError::InvalidBoost),
    )?;
    let header = ticket.header;
    verify_mint(mint, &header.market_id.mint)?;
@@ -127,7 +129,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       BET_ACCOUNT_SEED,
    )?;
    unwind_fillers_encumbrance_after_settle(&header, fillers, filler_accounts)?;
-   crate::helpers::close_pda_return_rent(bet_account, bet_feepayer)?;
+   close_pda_return_rent(bet_account, bet_feepayer)?;
 
    let now = clock_unix_timestamp_u32(clock_sysvar)?;
    let pay = apply_boost_settle_state(

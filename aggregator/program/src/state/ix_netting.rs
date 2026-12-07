@@ -1,7 +1,10 @@
 use pinocchio::{Address, error::ProgramError};
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::ADDRESS_LEN;
+use crate::{
+   assert_wire_fields,
+   constants::ADDRESS_LEN,
+};
 
 use super::ids::EventId;
 
@@ -13,7 +16,7 @@ pub struct NettingScopeIxData {
    pub mint: Address,
 }
 
-crate::assert_wire_fields!(NettingScopeIxData;
+assert_wire_fields!(NettingScopeIxData;
    event_id: EventId::WIRE_SIZE,
    operator: ADDRESS_LEN,
    mint: ADDRESS_LEN,
@@ -46,7 +49,7 @@ pub struct AddLineToLiabilityNettingIxData {
    pub mkt: u16,
 }
 
-crate::assert_wire_fields!(AddLineToLiabilityNettingIxData;
+assert_wire_fields!(AddLineToLiabilityNettingIxData;
    event_id: EventId::WIRE_SIZE,
    operator: ADDRESS_LEN,
    mint: ADDRESS_LEN,
@@ -91,7 +94,7 @@ pub struct RemoveLineFromLiabilityNettingIxData {
    pub mkt: u16,
 }
 
-crate::assert_wire_fields!(RemoveLineFromLiabilityNettingIxData;
+assert_wire_fields!(RemoveLineFromLiabilityNettingIxData;
    event_id: EventId::WIRE_SIZE,
    operator: ADDRESS_LEN,
    mint: ADDRESS_LEN,

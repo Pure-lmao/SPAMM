@@ -2,14 +2,14 @@ use pinocchio::{error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
-use crate::errors::SpammError;
+use crate::{assert_wire_fields, errors::SpammError};
 
 use super::{
+   ids::{MarketId, MARKET_ID_LEN},
    ix_common::{
       split_freebet_id_prefix, validate_amount_over_min, validate_event_state_sequence,
       validate_odds_above_scale, validate_side_for_mkt, IX_ED25519_SIGNATURE_LEN,
    },
-   ids::MarketId,
    other::EventGameState,
 };
 
@@ -29,9 +29,9 @@ pub struct FillRfqBetIxData {
    pub maker_salt: u64,
 }
 
-crate::assert_wire_fields!(FillRfqBetIxData;
+assert_wire_fields!(FillRfqBetIxData;
    bet_id: 8,
-   market_id: crate::state::MARKET_ID_LEN,
+   market_id: MARKET_ID_LEN,
    side: 1,
    amount: 8,
    odds_scaled: 4,

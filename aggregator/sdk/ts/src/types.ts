@@ -48,8 +48,8 @@ export const fillParlayIxDataLen = (numLegs: number): number =>
 export const NETTING_SCOPE_IX_LEN = EVENT_ID_WIRE_SIZE + ADDRESS_LEN + ADDRESS_LEN;
 export const ADD_LINE_TO_LIABILITY_NETTING_IX_LEN = NETTING_SCOPE_IX_LEN + 1 + 2;
 export const REMOVE_LINE_FROM_LIABILITY_NETTING_IX_LEN = ADD_LINE_TO_LIABILITY_NETTING_IX_LEN;
-/** Aggregator config PDA packed size (`disc` + `status` + `authority`). */
-export const CONFIG_PDA_LEN = 1 + 1 + ADDRESS_LEN;
+/** Aggregator config PDA packed size (`disc` + `status` + `authority` + `live_cashout_delay`). */
+export const CONFIG_PDA_LEN = 1 + 1 + ADDRESS_LEN + U32_LEN;
 /** `EventStateData` header on-chain (`other.rs`); `eventId` wire is 11 bytes. Account may be longer. */
 export const EVENT_STATE_HEADER_LEN = 1 + 1 + EVENT_ID_WIRE_SIZE + 2 + EVENT_GAME_STATE_LEN;
 export const MM_QUOTE_BUFFER_LEN =
@@ -343,6 +343,7 @@ export type ConfigAccountData = {
    discriminator: number;
    status: number;
    authority: Address;
+   liveCashoutDelay: number;
 };
 
 /** MM list PDA header (`MM_LIST_PDA_DISCRIMINATOR`). */
@@ -1139,6 +1140,7 @@ export type MmGetCashoutQuoteParlay = {
 export type DecodedAggregatorInstruction =
    | { kind: 'initProgram' }
    | { kind: 'changeConfigStatus'; status: 0 | 1 }
+   | { kind: 'setLiveCashoutDelay'; liveCashoutDelay: number }
    | { kind: 'registerMm' }
    | { kind: 'deregisterMm' }
    | { kind: 'initFreebetIssuer' }
@@ -1183,7 +1185,6 @@ export type DecodedAggregatorInstruction =
    | { kind: 'addLineToNettingAccount'; data: AddLineToNettingIxData }
    | { kind: 'removeLineFromNettingAccount'; data: RemoveLineFromNettingIxData }
    | { kind: 'closeNettingAccount'; eventId: EventId; operator: Address; mint: Address }
-   | { kind: 'createMmAuth'; blacklisted: boolean }
    | { kind: 'setMmBlacklist'; blacklisted: boolean }
    | { kind: 'withdrawFromLiabilityAccount'; amount: bigint }
    | { kind: 'message'; message: Uint8Array }

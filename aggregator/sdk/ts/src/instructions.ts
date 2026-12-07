@@ -83,7 +83,6 @@ import {
    getMmParlayQuoteBufferPda,
    getMmQuoteBufferPda,
    getNettingPda,
-   getLegacyRfqRegisterPda,
    getMmInfoPda,
    getParlayBetPda,
    maxProxyMmsForMarketQuotes,
@@ -138,6 +137,7 @@ import {
 import {
    validateChangeConfigStatus,
    validateEventId,
+   validateLiveCashoutDelay,
    validateFillBetIxData,
    validateFillCashoutIxData,
    validateFillParlayCashoutIxData,
@@ -190,7 +190,7 @@ async function settleFillerAccountRow(
 }
 
 /** Router discriminators (first byte of aggregator instruction data). */
-// setup — 0–6
+// setup — 0–7
 export const INIT_PROGRAM_IX_DISCRIMINATOR = 0;
 export const CHANGE_CONFIG_STATUS_IX_DISCRIMINATOR = 1;
 export const REGISTER_MM_IX_DISCRIMINATOR = 2;
@@ -198,6 +198,7 @@ export const DEREGISTER_MM_IX_DISCRIMINATOR = 3;
 export const INIT_MM_MINT_VAULT_IX_DISCRIMINATOR = 4;
 export const CLOSE_MM_MINT_VAULT_IX_DISCRIMINATOR = 5;
 export const SET_MM_BLACKLIST_IX_DISCRIMINATOR = 6;
+export const SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR = 7;
 // bets — 10–13
 export const FILL_BET_IX_DISCRIMINATOR = 10;
 export const FILL_PARLAY_IX_DISCRIMINATOR = 11;
@@ -257,8 +258,6 @@ export const GET_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR = 203;
 export const GET_PARLAY_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR = 204;
 // message — 220
 export const MESSAGE_IX_DISCRIMINATOR = 220;
-// temporary migration — 253
-export const CREATE_MM_AUTH_IX_DISCRIMINATOR = 253;
 // devnet
 export const WRITE_ARBITRARY_DATA_IX_DISCRIMINATOR = 254;
 export const FORCE_CLOSE_PDA_IX_DISCRIMINATOR = 255;
@@ -315,6 +314,13 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
             throw new RangeError('changeConfigStatus.status must be 0 or 1');
          }
          return new Uint8Array([CHANGE_CONFIG_STATUS_IX_DISCRIMINATOR, ix.status]);
+      }
+      case 'setLiveCashoutDelay': {
+         validateLiveCashoutDelay(ix.liveCashoutDelay);
+         return concatDiscriminator(
+            SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+            getU32Encoder().encode(ix.liveCashoutDelay),
+         );
       }
       case 'registerMm':
          return new Uint8Array([REGISTER_MM_IX_DISCRIMINATOR]);
@@ -502,8 +508,6 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
             CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR,
             encodeNettingScope(ix.eventId, ix.operator, ix.mint),
          );
-      case 'createMmAuth':
-         return new Uint8Array([CREATE_MM_AUTH_IX_DISCRIMINATOR, ix.blacklisted ? 1 : 0]);
       case 'setMmBlacklist':
          return new Uint8Array([SET_MM_BLACKLIST_IX_DISCRIMINATOR, ix.blacklisted ? 1 : 0]);
       case 'withdrawFromLiabilityAccount': {
@@ -553,6 +557,14 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
             throw new RangeError('changeConfigStatus: status must be 0 or 1');
          }
          return { kind: 'changeConfigStatus', status: rest[0] as 0 | 1 };
+      case SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR: {
+         if (rest.length !== 4) {
+            throw new RangeError('setLiveCashoutDelay: expected 4 bytes');
+         }
+         const liveCashoutDelay = getU32Decoder().decode(restBytes);
+         validateLiveCashoutDelay(liveCashoutDelay);
+         return { kind: 'setLiveCashoutDelay', liveCashoutDelay };
+      }
       case REGISTER_MM_IX_DISCRIMINATOR:
          if (rest.length !== 0) {
             throw new RangeError('registerMm: expected no payload');
@@ -790,11 +802,6 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
          };
       case CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR:
          return { kind: 'closeNettingAccount', ...decodeNettingScope(restBytes) };
-      case CREATE_MM_AUTH_IX_DISCRIMINATOR:
-         if (rest.length !== 1 || rest[0]! > 1) {
-            throw new RangeError('createMmAuth: expected 1 byte (0 or 1)');
-         }
-         return { kind: 'createMmAuth', blacklisted: rest[0] === 1 };
       case SET_MM_BLACKLIST_IX_DISCRIMINATOR:
          if (rest.length !== 1 || rest[0]! > 1) {
             throw new RangeError('setMmBlacklist: expected 1 byte (0 or 1)');
@@ -871,8 +878,27 @@ export async function getChangeConfigStatusIx(admin: Address, status: 0 | 1): Pr
    const [configPda] = await getConfigPda();
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [rs(admin), rw(configPda)],
+      accounts: [rs(admin), rw(configPda), ro(SYSTEM_PROGRAM_ID)],
       data: encodeAggregatorInstructionData({ kind: 'changeConfigStatus', status }),
+   };
+}
+
+/**
+ * **`set_live_cashout_delay`** — update `live_cashout_delay` (seconds) on the aggregator config PDA.
+ *
+ * @param admin - config authority signer
+ * @param liveCashoutDelay - delay in unix seconds (`0 <= delay <= MAX_LIVE_CASHOUT_DELAY`)
+ */
+export async function getSetLiveCashoutDelayIx(
+   admin: Address,
+   liveCashoutDelay: number,
+): Promise<Instruction> {
+   validateLiveCashoutDelay(liveCashoutDelay);
+   const [configPda] = await getConfigPda();
+   return {
+      programAddress: AGGREGATOR_PROGRAM_ID,
+      accounts: [rs(admin), rw(configPda), ro(SYSTEM_PROGRAM_ID)],
+      data: encodeAggregatorInstructionData({ kind: 'setLiveCashoutDelay', liveCashoutDelay }),
    };
 }
 
@@ -1044,7 +1070,7 @@ export async function getRemoveFreebetIssuerIx(auth: Address): Promise<Instructi
    const [issuerPda] = await getFreebetIssuerPda(auth);
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ws(auth), rw(issuerPda)],
+      accounts: [ws(auth), rw(issuerPda), ro(SYSTEM_PROGRAM_ID)],
       data: encodeAggregatorInstructionData({ kind: 'removeFreebetIssuer' }),
    };
 }
@@ -3678,46 +3704,6 @@ export async function getCloseNettingAccountIx(
 }
 
 /**
- * **`create_mm_auth`** — migration instruction for existing online market makers.
- * Creates `mm_info_pda`, counts `open_vaults` from each verified `(mint, encumbrance)` pair,
- * copies & closes the legacy `["rfq_register", mm_program]` PDA if present.
- */
-export async function getCreateMmAuthIx(
-   authority: Address,
-   mmProgram: Address,
-   blacklisted: boolean,
-   mints: readonly Address[] = [],
-   hasLegacyRfqRegister: boolean = false,
-): Promise<Instruction> {
-   const [configPda] = await getConfigPda();
-   const [mmListPda] = await getMmListPda();
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
-   const legacyMeta = hasLegacyRfqRegister
-      ? rw((await getLegacyRfqRegisterPda(mmProgram))[0])
-      : ro(SYSTEM_PROGRAM_ID);
-   const vaultAccounts: { address: Address; role: AccountRole }[] = [];
-   for (const mint of mints) {
-      const [encPda] = await getMmEncumbrancePda(mmProgram, mint);
-      vaultAccounts.push(ro(mint), ro(encPda));
-   }
-   return {
-      programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [
-         ws(authority),
-         ro(mmProgram),
-         ro(configPda),
-         ro(mmListPda),
-         rw(mmInfoPda),
-         legacyMeta,
-         ro(SYSVAR_RENT_ID),
-         ro(SYSTEM_PROGRAM_ID),
-         ...vaultAccounts,
-      ],
-      data: encodeAggregatorInstructionData({ kind: 'createMmAuth', blacklisted }),
-   };
-}
-
-/**
  * **`set_mm_blacklist`** — aggregator admin sets `blacklisted` (`0` = active, `1` = blacklisted) on `mm_info_pda`.
  */
 export async function getSetMmBlacklistIx(
@@ -3834,6 +3820,7 @@ export async function getWriteArbitraryDataIx(admin: Address, account: Address, 
 export type AggregatorInstructionInput =
    | { kind: 'initProgram'; admin: Address }
    | { kind: 'changeConfigStatus'; status: 0 | 1; admin: Address }
+   | { kind: 'setLiveCashoutDelay'; liveCashoutDelay: number; admin: Address }
    | { kind: 'registerMm'; mmAdmin: Address; mmProgram: Address }
    | {
         kind: 'deregisterMm';
@@ -4136,14 +4123,6 @@ export type AggregatorInstructionInput =
      }
    | { kind: 'closeNettingAccount'; eventId: EventId; operator: Address; mint: Address; admin: Address; mmProgram: Address }
    | {
-        kind: 'createMmAuth';
-        authority: Address;
-        mmProgram: Address;
-        blacklisted: boolean;
-        mints?: readonly Address[];
-        hasLegacyRfqRegister?: boolean;
-     }
-   | {
         kind: 'setMmBlacklist';
         authority: Address;
         mmProgram: Address;
@@ -4170,6 +4149,8 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
          return getInitProgramIx(input.admin);
       case 'changeConfigStatus':
          return getChangeConfigStatusIx(input.admin, input.status);
+      case 'setLiveCashoutDelay':
+         return getSetLiveCashoutDelayIx(input.admin, input.liveCashoutDelay);
       case 'registerMm':
          return getRegisterMmIx(input.mmAdmin, input.mmProgram);
       case 'deregisterMm':
@@ -4412,14 +4393,6 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
          );
       case 'closeNettingAccount':
          return getCloseNettingAccountIx(input.eventId, input.operator, input.mint, input.admin, input.mmProgram);
-      case 'createMmAuth':
-         return getCreateMmAuthIx(
-            input.authority,
-            input.mmProgram,
-            input.blacklisted,
-            input.mints,
-            input.hasLegacyRfqRegister,
-         );
       case 'setMmBlacklist':
          return getSetMmBlacklistIx(input.authority, input.mmProgram, input.blacklisted);
       case 'withdrawFromLiabilityAccount':
