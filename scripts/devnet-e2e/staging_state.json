@@ -1,0 +1,64 @@
+{
+  "eventA": {
+    "sport": 1,
+    "league": 999,
+    "event": "17974324541"
+  },
+  "eventB": {
+    "sport": 4,
+    "league": 999,
+    "event": "17974324542"
+  },
+  "mode0Bets": {
+    "bet1Id": "179743307801",
+    "bet1Pda": "DZwsY61i6NobF5fZi8yYtcvMRfrKQ1wXvUsxjF2sws9A",
+    "bet2Id": "179743307802",
+    "bet2Pda": "4WuFwwMFAx7Fgg5ciStY1NyrqE9LjC44F4vYRdNyDpzv",
+    "bet3Id": "179743307803",
+    "bet3Pda": "4wWqRfyu6h5wSwKdM8TMqmk4ZRnnLAELzWs5HmPtRt4Z",
+    "parlayId": "179743307804",
+    "parlayPda": "ECNqUSwqkkUsvr9pm5Fti3VWirTz3dPibeyxfXuYjtwd"
+  },
+  "mode1Events": {
+    "eventC": {
+      "sport": 4,
+      "league": 999,
+      "event": "17974335253"
+    },
+    "eventD": {
+      "sport": 1,
+      "league": 999,
+      "event": "17974335254"
+    }
+  },
+  "mode1Simple": {
+    "bet1Id": "179743550501",
+    "bet1Pda": "J3c3JaecfwfF5Jcx4z6n7kYugmvHhSfywXowiB4RKwSe",
+    "bet2Id": "179743550502",
+    "bet2Pda": "D6vvwmn2prc1ptUc3Gur53jKGhmUa9qiVcGEszgGKb1k"
+  },
+  "mode1Complex": {
+    "eventE": {
+      "sport": 4,
+      "league": 999,
+      "event": "17974460645"
+    },
+    "eventF": {
+      "sport": 1,
+      "league": 999,
+      "event": "17974460646"
+    },
+    "s1Id": "179744606401",
+    "s1Pda": "ENbhwnmAaeALrwvZibHXEbqYXAFp5779gBEDTnsDoo5J",
+    "s2Id": "179744606402",
+    "s2Pda": "BAzwEUVmNJDNx8yc7MzjJxjbzVYrVHnpmGjqSCwBdzzh",
+    "s3Id": "179744606403",
+    "s3Pda": "Hpn9ociVABfoZS77DXMxnCZkiHGVY5TqEh6CZqjF1FK7",
+    "p1Id": "179744606404",
+    "p1Pda": "EY1Kq9gSt1QkQDCKK5NZnqfNBy5YTvHsiXDph3NXdKkt",
+    "p2Id": "179744606405",
+    "p2Pda": "3T3LED5cUp56LhWPhVyTSMEPBvpUTE2A8AhRUjhCoZWe",
+    "p3Id": "179744606406",
+    "p3Pda": "9BQnVmQVev6h8wNEZTkHWvKV6uWidPmhGYYNwG8oa4fz"
+  }
+}

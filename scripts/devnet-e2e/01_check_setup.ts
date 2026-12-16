@@ -1,8 +1,6 @@
 import {
-   AGGREGATOR_PROGRAM_ID,
-   CONFIG_PDA,
-   MM_LIST_PDA,
    getAggregatorConfigData,
+   getAggregatorProgramId,
    getAta,
    getMmAccountConfigData,
    getMmEncumbranceData,
@@ -11,14 +9,12 @@ import {
    getMmLiabilityAtaBalance,
    getMmListData,
    getMmTokenAtaBalance,
+   getNetworkConfig,
    getTokenAccountBalance,
    readAccountDataRaw,
+   setActiveNetwork,
 } from '../../aggregator/sdk/ts/src/index.ts';
-import {
-   getMmConfigData,
-   getMmParlayQuoteBufferData,
-   getMmQuoteBufferData,
-} from '../../market_maker/sdk/ts/src/index.ts';
+import { getMmConfigData } from '../../market_maker/sdk/ts/src/index.ts';
 import {
    DEVNET_USDC_MINT,
    MM_PROGRAM_ID,
@@ -38,12 +34,14 @@ async function safe<T>(label: string, fn: () => Promise<T>): Promise<T | null> {
 }
 
 async function main() {
+   setActiveNetwork('staging');
+   const net = getNetworkConfig();
    const clients = await createDevnetClients();
    const signers = await loadSigners();
 
-   console.log('=== Devnet RPC ===');
+   console.log('=== Devnet RPC (Staging) ===');
    console.log('HTTP:', clients.httpUrl.replace(/api-key=[^&]+/, 'api-key=***'));
-   console.log('Aggregator program:', AGGREGATOR_PROGRAM_ID);
+   console.log('Aggregator program:', getAggregatorProgramId());
    console.log('MM program:', MM_PROGRAM_ID);
    console.log('USDC mint:', DEVNET_USDC_MINT);
 
@@ -62,11 +60,11 @@ async function main() {
    }
 
    console.log('\n=== Aggregator State ===');
-   const aggConfig = await safe(`config (${CONFIG_PDA})`, () => getAggregatorConfigData(clients.rpc));
+   const aggConfig = await safe(`config (${net.configPda})`, () => getAggregatorConfigData(clients.rpc));
    if (aggConfig) {
       console.log('  config:', aggConfig);
    }
-   const mmList = await safe(`mm_list (${MM_LIST_PDA})`, () => getMmListData(clients.rpc));
+   const mmList = await safe(`mm_list (${net.mmListPda})`, () => getMmListData(clients.rpc));
    if (mmList) {
       const isReg = mmList.mmProgramAddresses.includes(MM_PROGRAM_ID);
       console.log('  mm_list count:', mmList.mmProgramAddresses.length, '| DUMB MM registered:', isReg);
@@ -82,10 +80,6 @@ async function main() {
    if (mmCfgMm) {
       console.log('  MM config (MM SDK):', mmCfgMm);
    }
-   const qBuf = await safe('MM quote buffer', () => getMmQuoteBufferData(clients.rpc, MM_PROGRAM_ID));
-   console.log('  MM quote buffer exists:', qBuf !== null);
-   const pqBuf = await safe('MM parlay quote buffer', () => getMmParlayQuoteBufferData(clients.rpc, MM_PROGRAM_ID));
-   console.log('  MM parlay quote buffer exists:', pqBuf !== null);
 
    const encumbrance = await safe('MM encumbrance', () => getMmEncumbranceData(clients.rpc, MM_PROGRAM_ID, DEVNET_USDC_MINT));
    if (encumbrance) {

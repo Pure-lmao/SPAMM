@@ -3,54 +3,63 @@ import type { Rpc } from '@solana/rpc-spec';
 import type { SolanaRpcApi } from '@solana/rpc-api';
 import type { Base64EncodedBytes, GetProgramAccountsMemcmpFilter } from '@solana/rpc-types';
 
-import { ADDRESS_LEN, AGGREGATOR_PROGRAM_ID, U32_LEN, U64_LEN } from './constants.js';
+import { ADDRESS_LEN, U32_LEN, U64_LEN } from './constants.js';
+import { getAggregatorProgramId } from './network.js';
 import {
    decodeAccountData,
+   decodeActiveBookLegsAccountData,
+   decodeActiveBookRowsAccountData,
    decodeBetAccountDataStrict,
    decodeCashoutAccountDataStrict,
    decodeCashoutEscrowAccountData,
    decodeCashoutParlayAccountDataStrict,
    decodeConfigAccountData,
+   decodeEventResultAccountData,
    decodeEventStateData,
    decodeBoostAccountData,
    decodeFreebetAccountData,
    decodeFreebetIssuerAccountData,
+   decodeMarketResultAccountData,
    decodeMmAccountConfig,
    decodeMmEncumbranceAccountData,
    decodeMmListAccountData,
-   decodeMmParlayQuoteBuffer,
-   decodeMmQuoteBuffer,
    decodeNettingAccountData,
    decodeParlayBetAccountDataStrict,
    decodeMmInfoAccountData,
+   decodeProofSessionAccountData,
    getMarketIdEncoder,
-} from './codex.js';
+} from './codex/index.js';
 import {
    encodeEventIdWire,
+   getActiveBookLegsPda,
+   getActiveBookRowsPda,
    getBetPda,
    getCashoutEscrowPda,
    getCashoutPda,
    getCashoutParlayPda,
    getConfigPda,
+   getEventResultPda,
    getEventStatePda,
    getBoostPda,
    getFreebetIssuerPda,
    getFreebetPda,
    getAta,
+   getMarketResultPda,
    getMmConfigPda,
    getMmEncumbrancePda,
    getMmListPda,
-   getMmParlayQuoteBufferPda,
-   getMmQuoteBufferPda,
    getNettingPda,
    getParlayBetPda,
    getMmInfoPda,
-} from './helpers.js';
+   getProofSessionPda,
+} from './helpers/index.js';
 import {
    BET_ACCOUNT_DISCRIMINATOR,
    CASHOUT_ACCOUNT_DISCRIMINATOR,
    CASHOUT_ESCROW_DISCRIMINATOR,
    CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR,
+   type ActiveBookLegsAccountData,
+   type ActiveBookRowsAccountData,
    type DecodedAccountData,
    EVENT_GAME_STATE_LEN,
    MARKET_ID_WIRE_SIZE,
@@ -63,19 +72,20 @@ import {
    type CashoutParlayAccountData,
    type ConfigAccountData,
    type EventId,
+   type EventResultAccountData,
    type EventStateData,
    type BoostAccountData,
    type FreebetAccountData,
    type FreebetIssuerAccountData,
    type MarketId,
+   type MarketResultAccountData,
    type MMConfigAccountData,
    type MmEncumbranceAccountData,
    type MmListAccountData,
-   type MmParlayQuoteBuffer,
-   type MmQuoteBuffer,
    type NettingAccountData,
    type ParlayBetAccountData,
    type MmInfoAccountData,
+   type ProofSessionAccountData,
 } from './types.js';
 
 const addressEncoder = getAddressEncoder();
@@ -100,7 +110,7 @@ export const BET_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    discriminator: add(1),
    bump: add(1),
    owner: add(ADDRESS_LEN),
-   signalSigner: add(ADDRESS_LEN),
+   frontend: add(ADDRESS_LEN),
    feepayer: add(ADDRESS_LEN),
    betId: add(U64_LEN),
    marketId: add(MARKET_ID_WIRE_SIZE),
@@ -108,6 +118,7 @@ export const BET_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    amount: add(U64_LEN),
    payout: add(U64_LEN),
    timestamp: add(U32_LEN),
+   rollbackDeadline: add(U32_LEN),
    promoType: add(1),
    promoAccount: add(ADDRESS_LEN),
    eventStateSequence: add(2),
@@ -125,17 +136,21 @@ export const PARLAY_BET_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    discriminator: add(1),
    bump: add(1),
    owner: add(ADDRESS_LEN),
-   signalSigner: add(ADDRESS_LEN),
+   frontend: add(ADDRESS_LEN),
    feepayer: add(ADDRESS_LEN),
    betId: add(U64_LEN),
    amount: add(U64_LEN),
    payout: add(U64_LEN),
    timestamp: add(U32_LEN),
+   rollbackDeadline: add(U32_LEN),
+   lateRolledBackMask: add(U64_LEN),
    promoType: add(1),
    promoAccount: add(ADDRESS_LEN),
    fillerAddress: add(ADDRESS_LEN),
    result: add(1),
    numLegs: add(1),
+   nettingModeFlags: add(1),
+   nettedGridProfit: add(U64_LEN),
    legs: add(0),
 } as const));
 
@@ -231,6 +246,7 @@ export const CASHOUT_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    amount: add(U64_LEN),
    payout: add(U64_LEN),
    timestamp: add(U32_LEN),
+   rollbackDeadline: add(U32_LEN),
    origEventStateSequence: add(2),
    origEventGameState: add(EVENT_GAME_STATE_LEN),
    cashoutEventStateSequence: add(2),
@@ -255,9 +271,13 @@ export const CASHOUT_PARLAY_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    amount: add(U64_LEN),
    payout: add(U64_LEN),
    timestamp: add(U32_LEN),
+   rollbackDeadline: add(U32_LEN),
+   lateRolledBackMask: add(U64_LEN),
    result: add(1),
    originalFillerAddress: add(ADDRESS_LEN),
    numLegs: add(1),
+   nettingModeFlags: add(1),
+   nettedGridProfit: add(U64_LEN),
    legs: add(0),
 } as const));
 
@@ -391,7 +411,11 @@ export async function getWalletUsdcTokenBalance(rpc: Rpc<SolanaRpcApi>, owner: A
  * Liability vault ATA balance for an MM program (ATA owner = MM encumbrance PDA on the aggregator).
  * Same ATA derivation as `getWithdrawFromLiabilityAccountIx` / `settleFillerAccountRow` in `instructions.ts`.
  */
-export async function getMmLiabilityAtaBalance(rpc: Rpc<SolanaRpcApi>, mmProgramId: Address, mint: Address): Promise<bigint> {
+export async function getMmLiabilityAtaBalance(
+   rpc: Rpc<SolanaRpcApi>,
+   mmProgramId: Address,
+   mint: Address,
+): Promise<bigint> {
    const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgramId, mint);
    const liabilityAta = await getAta(mmEncumbrancePda, mint);
    return getTokenAccountBalance(rpc, liabilityAta);
@@ -406,7 +430,9 @@ export async function getMmTokenAtaBalance(rpc: Rpc<SolanaRpcApi>, mmProgramId: 
    return getTokenAccountBalance(rpc, mmTokenAta);
 }
 
-export async function getMmListData(rpc: Rpc<SolanaRpcApi>): Promise<MmListAccountData> {
+export async function getMmListData(
+   rpc: Rpc<SolanaRpcApi>,
+): Promise<MmListAccountData> {
    const [addr] = await getMmListPda();
    const raw = await readAccountDataRaw(rpc, addr);
    if (raw === null) {
@@ -415,7 +441,9 @@ export async function getMmListData(rpc: Rpc<SolanaRpcApi>): Promise<MmListAccou
    return decodeMmListAccountData(raw);
 }
 
-export async function getAggregatorConfigData(rpc: Rpc<SolanaRpcApi>): Promise<ConfigAccountData> {
+export async function getAggregatorConfigData(
+   rpc: Rpc<SolanaRpcApi>,
+): Promise<ConfigAccountData> {
    const [addr] = await getConfigPda();
    const raw = await readAccountDataRaw(rpc, addr);
    if (raw === null) {
@@ -504,7 +532,7 @@ export async function getBetsData(
       filters.push(memcmp(BigInt(m.offset), m.bytes));
    }
 
-   const rows = await readProgramAccountsRaw(rpc, AGGREGATOR_PROGRAM_ID, filters);
+   const rows = await readProgramAccountsRaw(rpc, getAggregatorProgramId(), filters);
    return rows.map((row) => ({
       address: row.address,
       data: decodeBetAccountDataStrict(row.data),
@@ -563,7 +591,7 @@ export async function getParlaysData(
       filters.push(memcmp(BigInt(m.offset), m.bytes));
    }
 
-   const rows = await readProgramAccountsRaw(rpc, AGGREGATOR_PROGRAM_ID, filters);
+   const rows = await readProgramAccountsRaw(rpc, getAggregatorProgramId(), filters);
    return rows.map((row) => ({
       address: row.address,
       data: decodeParlayBetAccountDataStrict(row.data),
@@ -579,7 +607,10 @@ function isBetPdaKey(key: GetBetDataKey): key is Readonly<{ user: Address; betId
 /**
  * Loads one bet account by PDA address, or by `(user, betId)` via {@link getBetPda}.
  */
-export async function getBetData(rpc: Rpc<SolanaRpcApi>, key: GetBetDataKey): Promise<BetAccountData> {
+export async function getBetData(
+   rpc: Rpc<SolanaRpcApi>,
+   key: GetBetDataKey,
+): Promise<BetAccountData> {
    const address = isBetPdaKey(key) ? (await getBetPda(key.user, key.betId))[0] : key;
    const raw = await readAccountDataRaw(rpc, address);
    if (raw === null) {
@@ -591,7 +622,10 @@ export async function getBetData(rpc: Rpc<SolanaRpcApi>, key: GetBetDataKey): Pr
 /**
  * Loads one parlay bet PDA by address, or by `(user, betId)` via {@link getParlayBetPda}.
  */
-export async function getParlayData(rpc: Rpc<SolanaRpcApi>, key: GetBetDataKey): Promise<ParlayBetAccountData> {
+export async function getParlayData(
+   rpc: Rpc<SolanaRpcApi>,
+   key: GetBetDataKey,
+): Promise<ParlayBetAccountData> {
    const address = isBetPdaKey(key) ? (await getParlayBetPda(key.user, key.betId))[0] : key;
    const raw = await readAccountDataRaw(rpc, address);
    if (raw === null) {
@@ -604,15 +638,71 @@ export async function getNettingAccountData(
    rpc: Rpc<SolanaRpcApi>,
    mmProgramId: Address,
    eventId: EventId,
+   period: number,
    operator: Address,
    mint: Address,
 ): Promise<NettingAccountData> {
-   const [addr] = await getNettingPda(mmProgramId, eventId, operator, mint);
+   const [addr] = await getNettingPda(mmProgramId, eventId, period, operator, mint);
    const raw = await readAccountDataRaw(rpc, addr);
    if (raw === null) {
       throw new Error('Netting account not found');
    }
    return decodeNettingAccountData(raw);
+}
+
+export async function getEventResultData(
+   rpc: Rpc<SolanaRpcApi>,
+   operator: Address,
+   eventId: EventId,
+   period: number,
+): Promise<EventResultAccountData | null> {
+   const [addr] = await getEventResultPda(operator, eventId, period);
+   const raw = await readAccountDataRaw(rpc, addr);
+   return raw === null ? null : decodeEventResultAccountData(raw);
+}
+
+export async function getMarketResultData(
+   rpc: Rpc<SolanaRpcApi>,
+   operator: Address,
+   eventId: EventId,
+   player: bigint,
+   mkt: number,
+   period: number,
+): Promise<MarketResultAccountData | null> {
+   const [addr] = await getMarketResultPda(operator, eventId, player, mkt, period);
+   const raw = await readAccountDataRaw(rpc, addr);
+   return raw === null ? null : decodeMarketResultAccountData(raw);
+}
+
+export async function getActiveBookRowsData(
+   rpc: Rpc<SolanaRpcApi>,
+   mmProgramId: Address,
+   mint: Address,
+): Promise<ActiveBookRowsAccountData | null> {
+   const [addr] = await getActiveBookRowsPda(mmProgramId, mint);
+   const raw = await readAccountDataRaw(rpc, addr);
+   return raw === null ? null : decodeActiveBookRowsAccountData(raw);
+}
+
+export async function getActiveBookLegsData(
+   rpc: Rpc<SolanaRpcApi>,
+   mmProgramId: Address,
+   mint: Address,
+   legPoolLen?: number,
+): Promise<ActiveBookLegsAccountData | null> {
+   const [addr] = await getActiveBookLegsPda(mmProgramId, mint);
+   const raw = await readAccountDataRaw(rpc, addr);
+   return raw === null ? null : decodeActiveBookLegsAccountData(raw, legPoolLen);
+}
+
+export async function getProofSessionData(
+   rpc: Rpc<SolanaRpcApi>,
+   mmProgramId: Address,
+   mint: Address,
+): Promise<ProofSessionAccountData | null> {
+   const [addr] = await getProofSessionPda(mmProgramId, mint);
+   const raw = await readAccountDataRaw(rpc, addr);
+   return raw === null ? null : decodeProofSessionAccountData(raw);
 }
 
 export async function getEventStateData(
@@ -639,27 +729,6 @@ export async function getMmEncumbranceData(
       throw new Error('MM encumbrance account not found');
    }
    return decodeMmEncumbranceAccountData(raw);
-}
-
-export async function getMmQuoteBufferData(rpc: Rpc<SolanaRpcApi>, mmProgramId: Address): Promise<MmQuoteBuffer> {
-   const [addr] = await getMmQuoteBufferPda(mmProgramId);
-   const raw = await readAccountDataRaw(rpc, addr);
-   if (raw === null) {
-      throw new Error('MM quote buffer account not found');
-   }
-   return decodeMmQuoteBuffer(raw);
-}
-
-export async function getMmParlayQuoteBufferData(
-   rpc: Rpc<SolanaRpcApi>,
-   mmProgramId: Address,
-): Promise<MmParlayQuoteBuffer> {
-   const [addr] = await getMmParlayQuoteBufferPda(mmProgramId);
-   const raw = await readAccountDataRaw(rpc, addr);
-   if (raw === null) {
-      throw new Error('MM parlay quote buffer account not found');
-   }
-   return decodeMmParlayQuoteBuffer(raw);
 }
 
 export type GetCashoutEscrowsDataFilters = Readonly<{
@@ -726,7 +795,7 @@ export async function getCashoutEscrowsData(
       }
       filters.push(memcmp(BigInt(m.offset), m.bytes));
    }
-   const rows = await readProgramAccountsRaw(rpc, AGGREGATOR_PROGRAM_ID, filters);
+   const rows = await readProgramAccountsRaw(rpc, getAggregatorProgramId(), filters);
    return rows.map((row) => ({
       address: row.address,
       data: decodeCashoutEscrowAccountData(row.data),
@@ -793,7 +862,7 @@ export async function getCashoutsData(
       }
       filters.push(memcmp(BigInt(m.offset), m.bytes));
    }
-   const rows = await readProgramAccountsRaw(rpc, AGGREGATOR_PROGRAM_ID, filters);
+   const rows = await readProgramAccountsRaw(rpc, getAggregatorProgramId(), filters);
    return rows.map((row) => ({
       address: row.address,
       data: decodeCashoutAccountDataStrict(row.data),
@@ -859,7 +928,7 @@ export async function getCashoutParlaysData(
       }
       filters.push(memcmp(BigInt(m.offset), m.bytes));
    }
-   const rows = await readProgramAccountsRaw(rpc, AGGREGATOR_PROGRAM_ID, filters);
+   const rows = await readProgramAccountsRaw(rpc, getAggregatorProgramId(), filters);
    return rows.map((row) => ({
       address: row.address,
       data: decodeCashoutParlayAccountDataStrict(row.data),
@@ -1008,7 +1077,7 @@ export async function getFreebetsData(
       filters.push(memcmp(BigInt(m.offset), m.bytes));
    }
 
-   const rows = await readProgramAccountsRaw(rpc, AGGREGATOR_PROGRAM_ID, filters);
+   const rows = await readProgramAccountsRaw(rpc, getAggregatorProgramId(), filters);
    return rows.map((row) => ({
       address: row.address,
       data: decodeFreebetAccountData(row.data),
@@ -1021,7 +1090,10 @@ function isBoostPdaKey(key: GetBoostDataKey): key is Readonly<{ auth: Address; m
    return typeof key === 'object' && key !== null && 'auth' in key && 'mint' in key && 'boostId' in key;
 }
 
-export async function getBoostData(rpc: Rpc<SolanaRpcApi>, key: GetBoostDataKey): Promise<BoostAccountData> {
+export async function getBoostData(
+   rpc: Rpc<SolanaRpcApi>,
+   key: GetBoostDataKey,
+): Promise<BoostAccountData> {
    const address = isBoostPdaKey(key) ? (await getBoostPda(key.auth, key.mint, key.boostId))[0] : key;
    const raw = await readAccountDataRaw(rpc, address);
    if (raw === null) {
@@ -1066,7 +1138,7 @@ export async function getBoostsData(
       }
       filters.push(memcmp(BigInt(m.offset), m.bytes));
    }
-   const rows = await readProgramAccountsRaw(rpc, AGGREGATOR_PROGRAM_ID, filters);
+   const rows = await readProgramAccountsRaw(rpc, getAggregatorProgramId(), filters);
    return rows.map((row) => ({
       address: row.address,
       data: decodeBoostAccountData(row.data),

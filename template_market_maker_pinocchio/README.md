@@ -1,6 +1,6 @@
 This program is provided as a clean base for building a market maker program from. It will be audited in future to give you peace of mind that it is secure. It currently returns quotes of 0 for all requests. To build upon it, all you need to do is implement the placeholder functions in `src/price/` (`single`, `parlay`, `cashout_single`, `cashout_parlay`), change the `constants.rs` to be based on your program id, and change the market data pda struct/init/update functions to suit the quoting method you wish to use. It currently uses a basic function for market data pda updates, but you probably want to use something like a Doppler update, like in the program in the `market_maker` example. This means updates take fewer CUs.
 
-**Aggregator wiring (SDK helpers in `sdk/ts/src/aggregator.ts`):** after `init_program` / `create_token_account`, call aggregator `register_mm`, then `init_mm_mint_vault` per mint. For RFQ, also `create_rfq_register` and set `rfq_signer`. On quote / RFQ fill CPIs, account index 1 is `signal_signer` (system program = no signal). The aggregator authenticates it on the outer tx and always CPIs it **without** the signer bit — this template must not require `is_signer` on that account.
+**Aggregator wiring (SDK helpers in `sdk/ts/src/aggregator.ts`):** after `init_program` / `create_token_account`, call aggregator `register_mm`, then `init_mm_mint_vault` per mint. For RFQ, set `rfq_signer` on `MmAccountConfig`. On quote / RFQ fill CPIs, account index 1 is `frontend` (system program = none / tracking-only). When `frontend` signs the outer tx, the aggregator CPIs it **without** the signer bit — this template must not require `is_signer` on that account.
 
 
 The most basic system for odds might be something like setting each outcome odds in the market data pda, and quoting up to a market exposure limit:
@@ -41,21 +41,19 @@ fn get_quote(req_side: u8, req_min_odds: u32, req_max_stake: u64) -> QuoteResult
    };
 }
 
-fn fill_quote(amount_to_send: u64) {
-   // read from the quote buffer, verify it, and send the tokens as required by the framework
-   let quote = read_quote_buffer();
-   verify_quote(quote);
+fn fill_quote(amount_to_fill: u64, side: u8, odds_scaled: u32, amount_to_send: u64) {
+   // verify the caller is the aggregator via CPI, and send the tokens as required by the framework
    send_tokens(amount_to_send);
    
    // update the market data pda with the new exposure
    let mut market_data = MarketData::get(market_data_pda);
-   let current_exposure = if req_side == 0 {
+   let current_exposure = if side == 0 {
       market_data.side0_exposure
    } else {
       market_data.side1_exposure
    };
-   let addl_exposure = quote.amount * (quote.odds - ODDS_SCALE) / ODDS_SCALE;
-   MarketData::update_exposure(market_data_pda, quote.side, addl_exposure + current_exposure);
+   let addl_exposure = amount_to_fill * (odds_scaled - ODDS_SCALE) / ODDS_SCALE;
+   MarketData::update_exposure(market_data_pda, side, addl_exposure + current_exposure);
 }
 ```
 
@@ -154,17 +152,18 @@ fn get_quote(req_side: u8, req_min_odds: u32, req_max_stake: u64) -> QuoteResult
    };
 }
 
-fn fill_quote(amount_to_send: u64) {
-   // read and verify buffer etc
+fn fill_quote(amount_to_fill: u64, side: u8, amount_to_send: u64) {
+   // verify the caller is the aggregator via CPI, and send the tokens as required by the framework
+   send_tokens(amount_to_send);
 
    // update market data pda to account for the filled amount
    let mut market_data = MarketData::get(market_data_pda);
-   let mut quote_amounts = if req_side == 0 {
+   let mut quote_amounts = if side == 0 {
       market_data.quote_amounts0
    } else {
       market_data.quote_amounts1
    };
-   let mut amount_filled = quote.amount;
+   let mut amount_filled = amount_to_fill;
    for i in 0..5 {
       if amount_filled == 0 {
          break;
@@ -173,7 +172,7 @@ fn fill_quote(amount_to_send: u64) {
       quote_amounts[i] -= take;
       amount_filled -= take;
    }
-   if req_side == 0 {
+   if side == 0 {
       market_data.quote_amounts0 = quote_amounts;
    } else {
       market_data.quote_amounts1 = quote_amounts;

@@ -10,16 +10,6 @@ export const ANCHOR_TEMPLATE_MM_CONFIG_PDA: Address = address(
    '7UZsZkzUc3LJQNUDPG5G2AkKYF4SNXd98Firro7V5JED',
 );
 
-/** `["mm_quote_buffer"]`. */
-export const ANCHOR_TEMPLATE_MM_QUOTE_BUFFER_PDA: Address = address(
-   'AEnQCuq4Lbe8ZNmHu4J1u5C1y6k34etjUpX2mwLLfAJ7',
-);
-
-/** `["mm_parlay_quote_buffer"]`. */
-export const ANCHOR_TEMPLATE_MM_PARLAY_QUOTE_BUFFER_PDA: Address = address(
-   'DTQ8YMUiCXain6cqoNuxzazzpMHY49668i1w27EC9WMw',
-);
-
 export const INIT_PROGRAM_IX_DISCRIMINATOR = 100;
 export const SET_RFQ_SIGNER_IX_DISCRIMINATOR = 101;
 export const INIT_EVENT_IX_DISCRIMINATOR = 110;

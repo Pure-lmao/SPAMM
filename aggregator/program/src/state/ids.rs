@@ -8,8 +8,63 @@ use crate::{
    constants::ADDRESS_LEN,
 };
 
-pub const SOCCER: u8 = 1;
 pub const INVALID_SPORT: u8 = 0;
+pub const SOCCER: u8 = 1;
+pub const AMERICAN_FOOTBALL: u8 = 2;
+pub const BASEBALL: u8 = 3;
+pub const BASKETBALL: u8 = 4;
+pub const ICE_HOCKEY: u8 = 5;
+pub const TENNIS: u8 = 6;
+pub const GOLF: u8 = 7;
+pub const MOTORSPORTS: u8 = 8;
+pub const CRICKET: u8 = 9;
+pub const MMA: u8 = 10;
+pub const BOXING: u8 = 11;
+pub const ESPORTS_CS2: u8 = 101;
+pub const ESPORTS_DOTA2: u8 = 102;
+pub const ESPORTS_LOL: u8 = 103;
+pub const ESPORTS_VALORANT: u8 = 104;
+
+pub const TENNIS_GAMES_PERIOD_MIN: u8 = 30;
+pub const TENNIS_GAMES_PERIOD_MAX: u8 = 39;
+
+/// Sport-level netting and grading family enforced by the aggregator.
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum SportFamily {
+   /// Low-scoring team/set/map sports (Soccer, Baseball, Ice Hockey, Tennis sets, Esports).
+   ScorelineLow = 1,
+   /// High-scoring margin/total sports (American Football, Basketball, Tennis games).
+   ScorelineHigh = 2,
+   /// Combat sports (MMA, Boxing) at full-fight period 0.
+   Combat = 3,
+   /// All other sports: `MarketResultPda` + per-market netting only.
+   Generic = 4,
+}
+
+#[inline(always)]
+pub fn sport_family(sport: u8, period: u8) -> SportFamily {
+   match sport {
+      SOCCER | BASEBALL | ICE_HOCKEY | ESPORTS_CS2 | ESPORTS_DOTA2 | ESPORTS_LOL
+      | ESPORTS_VALORANT => SportFamily::ScorelineLow,
+      AMERICAN_FOOTBALL | BASKETBALL => SportFamily::ScorelineHigh,
+      TENNIS => {
+         if (TENNIS_GAMES_PERIOD_MIN..=TENNIS_GAMES_PERIOD_MAX).contains(&period) {
+            SportFamily::ScorelineHigh
+         } else {
+            SportFamily::ScorelineLow
+         }
+      }
+      MMA | BOXING => {
+         if period == 0 {
+            SportFamily::Combat
+         } else {
+            SportFamily::Generic
+         }
+      }
+      _ => SportFamily::Generic,
+   }
+}
 
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
@@ -119,6 +174,11 @@ pub fn num_sides_for_mkt(mkt: u16) -> Option<u8> {
       51..=99 => Some(2),
       100..=299 => Some(2),
       300..=499 => Some(2),
+      600 => Some(2),
+      601 => Some(4),
+      602 => Some(9),
+      603 => Some(13),
+      604 => Some(27),
       1000..=1999 => Some(2),
       2000..=2999 => Some(2),
       3000..=3999 => Some(2),

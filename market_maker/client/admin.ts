@@ -1,5 +1,5 @@
 import { getCloseEventIx, getCreateTokenAccountIx, getForceClosePdaIx, getInitEventIx, getInitMarketIx, getInitProgramIx, getMmConfigData, getMmMarketData, getMmReturnDataDecoder, getSetRfqSignerIx, getUpdateEventStateIx, getUpdateOracleIx, MARKET_MAKER_PROGRAM_ID, type EventId, type MarketId, type Sport, getWithdrawFromTokenAccountIx, ODDS_SCALE, getMmGetQuoteParlayIx } from 'spamm-market-maker-sdk';
-import { getCloseNettingAccountIx, getCreateNettingAccountIx, getEventStateData, getInitMmMintVaultIx, getMmEncumbranceData, getMmInfoData, getMmInfoPda, getRegisterMmIx, getNettingAccountData, getMmGetQuoteIx, getAddLineToNettingAccountIx, getRemoveLineFromNettingAccountIx, getMmLiabilityAtaBalance, getWithdrawFromLiabilityAccountIx, getMmTokenAtaBalance, getEventStatePda, getEventGameState, decodeGetParlayQuoteReturnWire, getGetParlayQuoteReturnWireDecoder, type RfqBetMessageInput, signRfqBetQuote, signRfqParlayQuote, type RfqParlayMessageInput, getMmConfigPda, getMmQuoteBufferPda, getMmParlayQuoteBufferPda } from 'spamm-aggregator-sdk';
+import { getCloseNettingAccountIx, getCreateNettingAccountIx, getEventStateData, getInitMmMintVaultIx, getMmEncumbranceData, getMmInfoData, getMmInfoPda, getRegisterMmIx, getNettingAccountData, getMmGetQuoteIx, getAddLineToNettingAccountIx, getRemoveLineFromNettingAccountIx, getMmLiabilityAtaBalance, getWithdrawFromLiabilityAccountIx, getMmTokenAtaBalance, getEventStatePda, getEventGameState, decodeGetParlayQuoteReturnWire, getGetParlayQuoteReturnWireDecoder, type RfqBetMessageInput, signRfqBetQuote, signRfqParlayQuote, type RfqParlayMessageInput, getMmConfigPda } from 'spamm-aggregator-sdk';
 import { loadKeypairSignerFromJsonFile } from './utils';
 import { createRpcClients, sendAndConfirmInstructions, simulateTransaction } from './txSend.ts';
 import { getU32Encoder, getU64Encoder, type Address } from '@solana/kit';
@@ -23,14 +23,10 @@ async function initProgram() {
 }
 // initProgram().catch(console.error);
 
-// init_program requires config + both quote buffers to be empty; config must close last (force_close auths against it).
+// init_program requires the config PDA to be empty.
 async function resetProgramAccounts() {
    const [configPda] = await getMmConfigPda(MARKET_MAKER_PROGRAM_ID);
-   const [quoteBuf] = await getMmQuoteBufferPda(MARKET_MAKER_PROGRAM_ID);
-   const [parlayQuoteBuf] = await getMmParlayQuoteBufferPda(MARKET_MAKER_PROGRAM_ID);
    const closeTx = await sendAndConfirmInstructions([
-      await getForceClosePdaIx(ADMIN_SIGNER.address, MARKET_MAKER_PROGRAM_ID, quoteBuf),
-      await getForceClosePdaIx(ADMIN_SIGNER.address, MARKET_MAKER_PROGRAM_ID, parlayQuoteBuf),
       await getForceClosePdaIx(ADMIN_SIGNER.address, MARKET_MAKER_PROGRAM_ID, configPda),
    ], [ADMIN_SIGNER]);
    console.log(closeTx);
@@ -268,13 +264,17 @@ async function getParlayQuote() {
    return parsedReturnData;
 }
 // getParlayQuote().then(console.log).catch(console.error);
-// getMmQuoteBufferData(clients.rpc, MARKET_MAKER_PROGRAM_ID).then(console.log).catch(console.error);
 
 async function withdrawFreeBalance() {
    const balance = await getMmLiabilityAtaBalance(clients.rpc, MARKET_MAKER_PROGRAM_ID, mint);
    const encumbrance = await getMmEncumbranceData(clients.rpc, MARKET_MAKER_PROGRAM_ID, mint);
    const withdrawAmount = balance - encumbrance.encumbrance;
-   const withdrawIx = await getWithdrawFromLiabilityAccountIx(withdrawAmount, ADMIN_SIGNER.address, MARKET_MAKER_PROGRAM_ID, mint);
+   const withdrawIx = await getWithdrawFromLiabilityAccountIx(
+      ADMIN_SIGNER.address,
+      MARKET_MAKER_PROGRAM_ID,
+      mint,
+      withdrawAmount,
+   );
    const txResult = await sendAndConfirmInstructions([withdrawIx], [ADMIN_SIGNER]);
    console.log(txResult);
 }

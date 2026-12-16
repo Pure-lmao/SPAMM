@@ -1,4 +1,4 @@
-//! Settle instruction metas.
+//! Settle instruction metas and builders (Result PDA + Mode 0 netting slots included).
 
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
@@ -7,6 +7,7 @@ use mollusk_svm_programs_token::token;
 use spamm_aggregator::instructions::{SETTLE_BET_IX_DISCRIMINATOR, SETTLE_PARLAY_IX_DISCRIMINATOR};
 
 use super::fixtures::*;
+use super::mm_keys::MmKeys;
 
 fn system_program_id() -> Pubkey {
    solana_sdk_ids::system_program::ID
@@ -23,16 +24,33 @@ fn settle_escrow_and_dest(
    )
 }
 
-/// Single live filler group (no unused system-program placeholder slots).
-/// Last filler account is the netting PDA (writable) or the system program (unnetted).
-pub fn settle_bet_metas(bet_pda: Pubkey, bet_ata: Pubkey, ticket_id: u64) -> Vec<AccountMeta> {
-   settle_bet_metas_with_netting(bet_pda, bet_ata, ticket_id, system_program_id())
+/// Single live filler group; `result_pda` defaults to system program (for `RolledBack` tickets).
+pub fn settle_bet_metas(bet_pda: Pubkey, ticket_id: u64) -> Vec<AccountMeta> {
+   settle_bet_metas_with_result_and_netting(
+      bet_pda,
+      ticket_id,
+      system_program_id(),
+      system_program_id(),
+   )
 }
 
 pub fn settle_bet_metas_with_netting(
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    ticket_id: u64,
+   netting_pda: Pubkey,
+) -> Vec<AccountMeta> {
+   settle_bet_metas_with_result_and_netting(
+      bet_pda,
+      ticket_id,
+      system_program_id(),
+      netting_pda,
+   )
+}
+
+pub fn settle_bet_metas_with_result_and_netting(
+   bet_pda: Pubkey,
+   ticket_id: u64,
+   result_pda: Pubkey,
    netting_pda: Pubkey,
 ) -> Vec<AccountMeta> {
    let sys = system_program_id();
@@ -47,7 +65,6 @@ pub fn settle_bet_metas_with_netting(
    vec![
       AccountMeta::new(user(), true),
       AccountMeta::new(bet_pda, false),
-      AccountMeta::new(bet_ata, false),
       AccountMeta::new(bet_feepayer(), false),
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new(user_collateral_ata(), false),
@@ -56,6 +73,7 @@ pub fn settle_bet_metas_with_netting(
       AccountMeta::new_readonly(tok, false),
       escrow,
       dest_enc,
+      AccountMeta::new_readonly(result_pda, false),
       AccountMeta::new_readonly(mm, false),
       AccountMeta::new_readonly(mm_config_pda(), false),
       AccountMeta::new(encumbrance_pda(), false),
@@ -64,11 +82,42 @@ pub fn settle_bet_metas_with_netting(
    ]
 }
 
-pub fn settle_bet_instruction(bet_pda: Pubkey, bet_ata: Pubkey, ticket_id: u64) -> Instruction {
+pub fn settle_bet_instruction(bet_pda: Pubkey, ticket_id: u64) -> Instruction {
    Instruction::new_with_bytes(
       agg_program_id(),
       &[SETTLE_BET_IX_DISCRIMINATOR],
-      settle_bet_metas(bet_pda, bet_ata, ticket_id),
+      settle_bet_metas(bet_pda, ticket_id),
+   )
+}
+
+pub fn settle_bet_instruction_with_result(
+   bet_pda: Pubkey,
+   ticket_id: u64,
+   result_pda: Pubkey,
+) -> Instruction {
+   settle_bet_instruction_with_result_and_netting(
+      bet_pda,
+      ticket_id,
+      result_pda,
+      system_program_id(),
+   )
+}
+
+pub fn settle_bet_instruction_with_result_and_netting(
+   bet_pda: Pubkey,
+   ticket_id: u64,
+   result_pda: Pubkey,
+   netting_pda: Pubkey,
+) -> Instruction {
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &[SETTLE_BET_IX_DISCRIMINATOR],
+      settle_bet_metas_with_result_and_netting(
+         bet_pda,
+         ticket_id,
+         result_pda,
+         netting_pda,
+      ),
    )
 }
 
@@ -76,9 +125,26 @@ pub fn settle_bet_instruction_mms(
    user_pk: Pubkey,
    user_ata: Pubkey,
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    ticket_id: u64,
-   groups: &[(&super::mm_keys::MmKeys, Pubkey)],
+   groups: &[(&MmKeys, Pubkey)],
+) -> Instruction {
+   settle_bet_instruction_mms_with_result(
+      user_pk,
+      user_ata,
+      bet_pda,
+      ticket_id,
+      system_program_id(),
+      groups,
+   )
+}
+
+pub fn settle_bet_instruction_mms_with_result(
+   user_pk: Pubkey,
+   user_ata: Pubkey,
+   bet_pda: Pubkey,
+   ticket_id: u64,
+   result_pda: Pubkey,
+   groups: &[(&MmKeys, Pubkey)],
 ) -> Instruction {
    let sys = system_program_id();
    let tok = token::ID;
@@ -86,7 +152,6 @@ pub fn settle_bet_instruction_mms(
    let mut metas = vec![
       AccountMeta::new(user_pk, true),
       AccountMeta::new(bet_pda, false),
-      AccountMeta::new(bet_ata, false),
       AccountMeta::new(bet_feepayer(), false),
       AccountMeta::new_readonly(user_pk, false),
       AccountMeta::new(user_ata, false),
@@ -95,6 +160,7 @@ pub fn settle_bet_instruction_mms(
       AccountMeta::new_readonly(tok, false),
       escrow,
       dest_enc,
+      AccountMeta::new_readonly(result_pda, false),
    ];
    for (keys, netting) in groups {
       let netting_meta = if *netting == sys {
@@ -115,86 +181,217 @@ pub fn settle_bet_instruction_mms(
 
 pub fn settle_bet_instruction_with_netting(
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    ticket_id: u64,
    netting_pda: Pubkey,
 ) -> Instruction {
-   Instruction::new_with_bytes(
-      agg_program_id(),
-      &[SETTLE_BET_IX_DISCRIMINATOR],
-      settle_bet_metas_with_netting(bet_pda, bet_ata, ticket_id, netting_pda),
+   settle_bet_instruction_with_result_and_netting(
+      bet_pda,
+      ticket_id,
+      system_program_id(),
+      netting_pda,
    )
 }
 
-pub fn settle_parlay_metas(bet_pda: Pubkey, bet_ata: Pubkey, ticket_id: u64) -> Vec<AccountMeta> {
+pub fn settle_parlay_metas(bet_pda: Pubkey, ticket_id: u64) -> Vec<AccountMeta> {
+   settle_parlay_metas_for(
+      &MmKeys::default_mm(),
+      bet_pda,
+      ticket_id,
+      system_program_id(),
+      system_program_id(),
+   )
+}
+
+pub fn settle_parlay_metas_for(
+   keys: &MmKeys,
+   bet_pda: Pubkey,
+   ticket_id: u64,
+   mm_netting_pda: Pubkey,
+   result_pda: Pubkey,
+) -> Vec<AccountMeta> {
+   let sys = system_program_id();
    let tok = token::ID;
-   let mm = mm_program_id();
    let (escrow, dest_enc) = settle_escrow_and_dest(&user(), ticket_id, true);
+   let netting_meta = if mm_netting_pda == sys {
+      AccountMeta::new_readonly(sys, false)
+   } else {
+      AccountMeta::new(mm_netting_pda, false)
+   };
    vec![
       AccountMeta::new(user(), true),
       AccountMeta::new(bet_pda, false),
-      AccountMeta::new(bet_ata, false),
       AccountMeta::new(bet_feepayer(), false),
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new_readonly(config_pda(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(tok, false),
-      AccountMeta::new_readonly(mm, false),
-      AccountMeta::new_readonly(mm_config_pda(), false),
-      AccountMeta::new(encumbrance_pda(), false),
-      AccountMeta::new(liability_token_ata(), false),
+      AccountMeta::new_readonly(keys.program_id, false),
+      AccountMeta::new_readonly(keys.config, false),
+      AccountMeta::new(keys.encumbrance(), false),
+      AccountMeta::new(keys.liability_ata(), false),
       escrow,
       dest_enc,
+      netting_meta,
+      AccountMeta::new_readonly(result_pda, false),
    ]
 }
 
-pub fn settle_parlay_instruction(bet_pda: Pubkey, bet_ata: Pubkey, ticket_id: u64) -> Instruction {
+pub fn settle_parlay_instruction(bet_pda: Pubkey, ticket_id: u64) -> Instruction {
    Instruction::new_with_bytes(
       agg_program_id(),
       &[SETTLE_PARLAY_IX_DISCRIMINATOR],
-      settle_parlay_metas(bet_pda, bet_ata, ticket_id),
+      settle_parlay_metas(bet_pda, ticket_id),
+   )
+}
+
+pub fn settle_parlay_instruction_for(
+   keys: &MmKeys,
+   bet_pda: Pubkey,
+   ticket_id: u64,
+   mm_netting_pda: Pubkey,
+   result_pda: Pubkey,
+   early_loss_leg_idx: Option<u8>,
+) -> Instruction {
+   let mut data = vec![SETTLE_PARLAY_IX_DISCRIMINATOR];
+   if let Some(leg_idx) = early_loss_leg_idx {
+      data.push(leg_idx);
+   }
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &data,
+      settle_parlay_metas_for(
+         keys,
+         bet_pda,
+         ticket_id,
+         mm_netting_pda,
+         result_pda,
+      ),
    )
 }
 
 /// Settle a single-bet **cashout** ticket: owner is the filling MM program id.
-/// `user_ata` is the MM **liability** ATA (F7), not an ATA owned by the MM program id.
+/// `user_ata` is the MM **liability** ATA, not an ATA owned by the MM program id.
 pub fn settle_cashout_metas(
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    orig_bet_id: u64,
+) -> Vec<AccountMeta> {
+   settle_cashout_metas_with_result(cashout_pda, orig_bet_id, system_program_id())
+}
+
+pub fn settle_cashout_metas_with_result(
+   cashout_pda: Pubkey,
+   orig_bet_id: u64,
+   result_pda: Pubkey,
+) -> Vec<AccountMeta> {
+   settle_cashout_metas_for(
+      &MmKeys::default_mm(),
+      &MmKeys::default_mm(),
+      cashout_pda,
+      orig_bet_id,
+      result_pda,
+      system_program_id(),
+   )
+}
+
+pub fn settle_cashout_metas_for(
+   owner_mm: &MmKeys,
+   filler_mm: &MmKeys,
+   cashout_pda: Pubkey,
+   orig_bet_id: u64,
+   result_pda: Pubkey,
+   netting_pda: Pubkey,
 ) -> Vec<AccountMeta> {
    let sys = system_program_id();
    let tok = token::ID;
-   let mm = mm_program_id();
+   let netting_meta = if netting_pda == sys {
+      AccountMeta::new_readonly(sys, false)
+   } else {
+      AccountMeta::new(netting_pda, false)
+   };
    vec![
       AccountMeta::new(user(), true),
       AccountMeta::new(cashout_pda, false),
-      AccountMeta::new(cashout_ata, false),
       AccountMeta::new(bet_feepayer(), false),
-      AccountMeta::new_readonly(mm, false),
-      AccountMeta::new(liability_token_ata(), false),
+      AccountMeta::new_readonly(owner_mm.program_id, false),
+      AccountMeta::new(owner_mm.liability_ata(), false),
       AccountMeta::new_readonly(config_pda(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(tok, false),
       AccountMeta::new_readonly(cashout_escrow_pda_for(&user(), orig_bet_id, false), false),
-      AccountMeta::new(encumbrance_pda(), false),
-      AccountMeta::new_readonly(mm, false),
-      AccountMeta::new_readonly(mm_config_pda(), false),
-      AccountMeta::new(encumbrance_pda(), false),
-      AccountMeta::new(liability_token_ata(), false),
-      AccountMeta::new_readonly(sys, false),
+      AccountMeta::new(owner_mm.encumbrance(), false),
+      AccountMeta::new_readonly(result_pda, false),
+      AccountMeta::new_readonly(filler_mm.program_id, false),
+      AccountMeta::new_readonly(filler_mm.config, false),
+      AccountMeta::new(filler_mm.encumbrance(), false),
+      AccountMeta::new(filler_mm.liability_ata(), false),
+      netting_meta,
    ]
 }
 
 pub fn settle_cashout_instruction(
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    orig_bet_id: u64,
+) -> Instruction {
+   settle_cashout_instruction_with_result(
+      cashout_pda,
+      orig_bet_id,
+      system_program_id(),
+   )
+}
+
+pub fn settle_cashout_instruction_with_result(
+   cashout_pda: Pubkey,
+   orig_bet_id: u64,
+   result_pda: Pubkey,
 ) -> Instruction {
    Instruction::new_with_bytes(
       agg_program_id(),
       &[SETTLE_BET_IX_DISCRIMINATOR],
-      settle_cashout_metas(cashout_pda, cashout_ata, orig_bet_id),
+      settle_cashout_metas_with_result(cashout_pda, orig_bet_id, result_pda),
+   )
+}
+
+pub fn settle_cashout_parlay_instruction_for(
+   owner_mm: &MmKeys,
+   filler_mm: &MmKeys,
+   cashout_pda: Pubkey,
+   orig_bet_id: u64,
+   mm_netting_pda: Pubkey,
+   result_pda: Pubkey,
+   early_loss_leg_idx: Option<u8>,
+) -> Instruction {
+   let sys = system_program_id();
+   let tok = token::ID;
+   let netting_meta = if mm_netting_pda == sys {
+      AccountMeta::new_readonly(sys, false)
+   } else {
+      AccountMeta::new(mm_netting_pda, false)
+   };
+   let mut data = vec![SETTLE_PARLAY_IX_DISCRIMINATOR];
+   if let Some(leg_idx) = early_loss_leg_idx {
+      data.push(leg_idx);
+   }
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &data,
+      vec![
+         AccountMeta::new(user(), true),
+         AccountMeta::new(cashout_pda, false),
+         AccountMeta::new(bet_feepayer(), false),
+         AccountMeta::new_readonly(owner_mm.program_id, false),
+         AccountMeta::new(owner_mm.liability_ata(), false),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new_readonly(tok, false),
+         AccountMeta::new_readonly(filler_mm.program_id, false),
+         AccountMeta::new_readonly(filler_mm.config, false),
+         AccountMeta::new(filler_mm.encumbrance(), false),
+         AccountMeta::new(filler_mm.liability_ata(), false),
+         AccountMeta::new_readonly(cashout_escrow_pda_for(&user(), orig_bet_id, true), false),
+         AccountMeta::new(owner_mm.encumbrance(), false),
+         netting_meta,
+         AccountMeta::new_readonly(result_pda, false),
+      ],
    )
 }

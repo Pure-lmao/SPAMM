@@ -7,9 +7,10 @@ use solana_program_error::ProgramError;
 use solana_pubkey::Pubkey;
 
 use crate::common::{
-   assert_encumbrance_discriminator, assert_program_err, encumbrance_pda, event_id_soccer, liability_token_ata,
-   market_spread_pregame, mm_admin, mm_list_pda, mm_program_id, oracle_body_two_outcome, read_encumbrance,
-   read_mm_list_tail, record_cu_success, user, wrong_signer, Env,
+   assert_encumbrance_discriminator, assert_ok_record_cu, assert_program_err, encumbrance_pda,
+   event_id_soccer, liability_token_ata, market_spread_pregame, mm_admin, mm_list_pda,
+   mm_program_id, oracle_body_two_outcome, read_encumbrance, read_mm_list_tail,
+   record_cu_success, user, wrong_signer, Env,
 };
 
 fn register_metas(signer: solana_pubkey::Pubkey, mm_prog: solana_pubkey::Pubkey) -> Vec<AccountMeta> {
@@ -234,12 +235,31 @@ fn register_mm_starts_blacklisted_and_set_mm_blacklist_toggles() {
    assert_eq!(MmInfoHeader::read_blacklisted(&info.data).unwrap(), 1);
 
    let unbl = env.set_mm_blacklist_execute(mm_program_id(), false);
-   assert!(unbl.program_result.is_ok(), "set_mm_blacklist(0) {:?}", unbl);
+   assert_ok_record_cu("set_mm_blacklist/unblacklist", &unbl);
    let info = env.get_account(&crate::common::mm_info_pda()).expect("mm_info");
    assert_eq!(MmInfoHeader::read_blacklisted(&info.data).unwrap(), 0);
 
    let bl = env.set_mm_blacklist_execute(mm_program_id(), true);
-   assert!(bl.program_result.is_ok(), "set_mm_blacklist(1) {:?}", bl);
+   assert_ok_record_cu("set_mm_blacklist/blacklist", &bl);
    let info = env.get_account(&crate::common::mm_info_pda()).expect("mm_info");
    assert_eq!(MmInfoHeader::read_blacklisted(&info.data).unwrap(), 1);
+}
+
+#[test]
+fn init_mm_mint_vault_success() {
+   let mut env = Env::new();
+   env.bootstrap_agg_only();
+   let eid = event_id_soccer();
+   let mid = market_spread_pregame(eid);
+   let body = oracle_body_two_outcome(20_000, 20_000);
+   env.prepare_mm_for_register(&[(mid, body.as_slice())]);
+   env.upsert(crate::common::mm_info_pda(), crate::common::system_owned_empty());
+   let reg = env.run_ix(env.agg_ix(2, vec![], register_metas(mm_admin(), mm_program_id())));
+   assert!(reg.program_result.is_ok(), "register_mm {:?}", reg);
+   let unbl = env.set_mm_blacklist_execute(mm_program_id(), false);
+   assert_ok_record_cu("set_mm_blacklist/unblacklist", &unbl);
+   let r = env.init_mm_mint_vault();
+   assert_ok_record_cu("init_mm_mint_vault", &r);
+   assert_encumbrance_discriminator(&env, &encumbrance_pda());
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }

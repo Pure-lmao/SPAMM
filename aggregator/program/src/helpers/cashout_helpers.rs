@@ -26,23 +26,21 @@ use crate::{
       bump_open_cashout_tickets, calc_potential_payout, calc_potential_profit,
       close_pda_return_rent, create_pda_account, ensure_pda_unused, get_encumbrance, get_rent,
       get_token_account_balance, invoke_parlay_quote_cpi, require_positive_reserved_profit,
-      safe_close_ata, verify_associated_token_program, verify_clock_sysvar, verify_config_pda,
-      verify_event_state, verify_mint, verify_mm_encumbrance_pda, verify_mm_market_data_pda,
-      verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program,
-      verify_token_account, verify_token_program,
+      verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_event_state,
+      verify_mint, verify_mm_encumbrance_pda, verify_mm_market_data_pda, verify_rent_sysvar,
+      verify_signer, verify_system_program, verify_token_account, verify_token_program,
    },
    state::{
       account_bet::{
          bet_account_len, BetAccountHeader, BetFiller, BetResult, BET_ACCOUNT_HEADER_LEN,
-         BET_ACCOUNT_SEED, BET_FILLER_LEN,
+         BET_FILLER_LEN,
       },
       account_parlay_bet::{
-         ParlayBetAccountData, ParlayBetAccountHeader, PARLAY_BET_ACCOUNT_SEED,
-         PARLAY_BET_HEADER_LEN,
+         ParlayBetAccountData, ParlayBetAccountHeader, PARLAY_BET_HEADER_LEN,
       },
       cashout_account_len, cashout_parlay_account_len,
       ix_fill_parlay_cashout::CashoutSnapshot,
-      other::{EventGameState, MM_ENCUMBRANCE_PDA_SEED},
+      EventGameState, MM_ENCUMBRANCE_PDA_SEED,
       CashoutAccountData, CashoutAccountHeader, CashoutEscrow, CashoutParlayAccountData,
       CashoutParlayHeader, CashoutParlayLeg, CashoutQuoteReturn, CASHOUT_ACCOUNT_DISCRIMINATOR,
       CASHOUT_ACCOUNT_SEED, CASHOUT_ESCROW_DISCRIMINATOR, CASHOUT_ESCROW_LEN, CASHOUT_ESCROW_SEED,
@@ -246,7 +244,6 @@ pub fn split_fillers(
 /// pointer instead of spilling every argument onto the caller's SBF stack frame.
 pub struct CashoutFillPreamble<'a> {
    pub feepayer: &'a AccountView,
-   pub signal_signer: &'a AccountView,
    pub user: &'a AccountView,
    pub user_ata: &'a AccountView,
    pub cashout_pda: &'a AccountView,
@@ -263,7 +260,6 @@ pub struct CashoutFillPreamble<'a> {
 /// Shared account checks for the four cashout-fill instructions.
 pub fn verify_cashout_fill_preamble(args: &CashoutFillPreamble<'_>) -> ProgramResult {
    verify_signer(args.feepayer)?;
-   verify_signal_signer(args.signal_signer)?;
    verify_signer(args.user)?;
    verify_token_program(args.token_program)?;
    verify_associated_token_program(args.associated_token_program)?;
@@ -431,9 +427,7 @@ impl ParlayCashoutOrigTicket {
 pub fn validate_parlay_cashout_orig_ticket(
    user: &AccountView,
    bet_pda: &AccountView,
-   bet_ata: &AccountView,
    mint: &AccountView,
-   token_program: &AccountView,
    orig_bet_id: u64,
    cashout_amount: u64,
    num_legs: u8,
@@ -458,7 +452,6 @@ pub fn validate_parlay_cashout_orig_ticket(
       return Err(SpammError::InvalidCashout.into());
    }
    validate_cashout_size(header.amount, cashout_amount)?;
-   verify_token_account(true, bet_ata, bet_pda, mint, token_program, true)?;
 
    out.payout_removed = 0;
    out.delay = false;
@@ -527,11 +520,7 @@ pub fn create_cashout_account(
    feepayer: &AccountView,
    filling_mm: &Address,
    cashout_pda: &mut AccountView,
-   cashout_ata: &AccountView,
-   mint: &AccountView,
-   token_program: &AccountView,
    rent_sysvar: &AccountView,
-   system_program: &AccountView,
    header: &CashoutAccountHeader,
    fillers: &[BetFiller],
 ) -> ProgramResult {
@@ -565,15 +554,6 @@ pub fn create_cashout_account(
       header.bump = bump;
       CashoutAccountData::write_header_and_fillers(&mut data, &header, fillers)?;
    }
-   CreateIdempotent {
-      funding_account: feepayer,
-      account: cashout_ata,
-      wallet: cashout_pda,
-      mint,
-      system_program,
-      token_program,
-   }
-   .invoke()?;
    Ok(())
 }
 
@@ -581,11 +561,7 @@ pub fn create_cashout_parlay_account<F>(
    feepayer: &AccountView,
    filling_mm: &Address,
    cashout_pda: &mut AccountView,
-   cashout_ata: &AccountView,
-   mint: &AccountView,
-   token_program: &AccountView,
    rent_sysvar: &AccountView,
-   system_program: &AccountView,
    header: &CashoutParlayHeader,
    leg_at: F,
 ) -> ProgramResult
@@ -622,15 +598,6 @@ where
       header.bump = bump;
       CashoutParlayAccountData::write_header_and_legs_with(&mut data, &header, leg_at)?;
    }
-   CreateIdempotent {
-      funding_account: feepayer,
-      account: cashout_ata,
-      wallet: cashout_pda,
-      mint,
-      system_program,
-      token_program,
-   }
-   .invoke()?;
    Ok(())
 }
 
@@ -689,31 +656,6 @@ pub fn create_cashout_escrow(
    Ok(())
 }
 
-pub fn transfer_stake_to_cashout(
-   bet_ata: &AccountView,
-   cashout_ata: &AccountView,
-   bet_pda: &AccountView,
-   amount: u64,
-   seed: &[u8],
-   owner: &Address,
-   id_le: &[u8],
-   bump: u8,
-) -> ProgramResult {
-   if amount == 0 {
-      return Ok(());
-   }
-   let bump_bytes = [bump];
-   let signer_seed = [
-      Seed::from(seed),
-      Seed::from(owner.as_ref()),
-      Seed::from(id_le),
-      Seed::from(&bump_bytes),
-   ];
-   let signers = [Signer::from(&signer_seed)];
-   Transfer::new(bet_ata, cashout_ata, bet_pda, amount).invoke_signed(&signers)?;
-   Ok(())
-}
-
 /// Patch amount / payout / result / fillers in place (no re-decode).
 pub fn patch_bet_amounts(
    bet_pda: &mut AccountView,
@@ -747,10 +689,17 @@ pub fn patch_parlay_amounts(
    bet_pda: &mut AccountView,
    amount: u64,
    payout: u64,
+   netted_grid_profit: u64,
    result: BetResult,
 ) -> ProgramResult {
    let mut data = bet_pda.try_borrow_mut()?;
-   ParlayBetAccountData::patch_amount_payout_result(data.as_mut(), amount, payout, result)
+   ParlayBetAccountData::patch_amount_payout_result(
+      data.as_mut(),
+      amount,
+      payout,
+      netted_grid_profit,
+      result,
+   )
 }
 
 /// Add A'/P' onto a parlay header without decoding legs.
@@ -813,6 +762,7 @@ pub fn cashout_header_from_bet(
       cashout_event_game_state,
       result: BetResult::Pending,
       num_fillers,
+      rollback_deadline: orig.rollback_deadline,
    }
 }
 
@@ -913,16 +863,10 @@ pub fn pay_cashout_from_free_liability(
 pub struct FinishCashoutSingle<'a> {
    pub feepayer: &'a AccountView,
    pub ticket_feepayer: &'a mut AccountView,
-   pub user: &'a AccountView,
    pub user_ata: &'a mut AccountView,
    pub bet_pda: &'a mut AccountView,
-   pub bet_ata: &'a mut AccountView,
    pub cashout_pda: &'a mut AccountView,
-   pub cashout_ata: &'a AccountView,
-   pub mint: &'a AccountView,
-   pub token_program: &'a AccountView,
    pub rent_sysvar: &'a AccountView,
-   pub system_program: &'a AccountView,
    pub filling_mm_encumbrance: &'a AccountView,
    pub filling_mm: &'a Address,
    pub orig: &'a BetAccountHeader,
@@ -968,26 +912,11 @@ pub fn finish_cashout_single(args: &mut FinishCashoutSingle<'_>) -> ProgramResul
       args.feepayer,
       args.filling_mm,
       args.cashout_pda,
-      args.cashout_ata,
-      args.mint,
-      args.token_program,
       args.rent_sysvar,
-      args.system_program,
       &header,
       &args.cashed[..orig.num_fillers as usize],
    )?;
    bump_open_cashout_tickets(args.filling_mm_encumbrance, 1)?;
-   let bet_id_bytes = orig.bet_id.to_le_bytes();
-   transfer_stake_to_cashout(
-      args.bet_ata,
-      args.cashout_ata,
-      args.bet_pda,
-      args.amount,
-      BET_ACCOUNT_SEED,
-      args.user.address(),
-      &bet_id_bytes,
-      orig.bump,
-   )?;
    let remain_amount = orig
       .amount
       .checked_sub(args.amount)
@@ -1011,21 +940,6 @@ pub fn finish_cashout_single(args: &mut FinishCashoutSingle<'_>) -> ProgramResul
          },
       )?;
    } else if is_full {
-      let bump_bytes = [orig.bump];
-      let signer_seed = [
-         Seed::from(BET_ACCOUNT_SEED),
-         Seed::from(args.user.address().as_ref()),
-         Seed::from(&bet_id_bytes),
-         Seed::from(&bump_bytes),
-      ];
-      let signers = [Signer::from(&signer_seed)];
-      safe_close_ata(
-         args.bet_ata,
-         args.ticket_feepayer,
-         args.user_ata,
-         args.bet_pda,
-         &signers,
-      )?;
       close_pda_return_rent(args.bet_pda, args.ticket_feepayer)?;
    } else {
       patch_bet_amounts(
@@ -1048,13 +962,8 @@ pub fn finish_cashout_parlay(
    user: &AccountView,
    user_ata: &mut AccountView,
    bet_pda: &mut AccountView,
-   bet_ata: &mut AccountView,
    cashout_pda: &mut AccountView,
-   cashout_ata: &AccountView,
-   mint: &AccountView,
-   token_program: &AccountView,
    rent_sysvar: &AccountView,
-   system_program: &AccountView,
    filling_mm_encumbrance: &AccountView,
    filling_mm: &Address,
    cashout_id: u64,
@@ -1066,7 +975,6 @@ pub fn finish_cashout_parlay(
    orig_amount: u64,
    orig_payout: u64,
    orig_bet_id: u64,
-   orig_bump: u8,
    _orig_feepayer: Address,
    orig_filler: Address,
    timestamp: u32,
@@ -1083,6 +991,80 @@ pub fn finish_cashout_parlay(
    if unlikely(snapshots.len() < n) {
       return Err(ProgramError::InvalidInstructionData);
    }
+   let remain_amount = orig_amount
+      .checked_sub(amount)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let remain_payout = orig_payout
+      .checked_sub(payout_removed)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let (
+      orig_netting_flags,
+      orig_netted_grid_profit,
+      orig_rollback_deadline,
+      orig_late_rolled_back_mask,
+      all_pregame,
+   ) = {
+      let raw = bet_pda.try_borrow()?;
+      let data = raw.as_ref();
+      let h = ParlayBetAccountData::header_view(data)?;
+      let mut all_pre = true;
+      for i in 0..n {
+         let leg = ParlayBetAccountData::decode_leg(data, i)?;
+         if !leg.market_id.is_pregame {
+            all_pre = false;
+            break;
+         }
+      }
+      (
+         h.netting_mode_flags(),
+         h.netted_grid_profit(),
+         h.rollback_deadline(),
+         h.late_rolled_back_mask(),
+         all_pre,
+      )
+   };
+   let (cashed_grid_profit, remain_grid_profit) =
+      if orig_netting_flags == 1 && orig_netted_grid_profit > 0 {
+         if remain_amount == 0 {
+            (orig_netted_grid_profit, 0)
+         } else {
+            let cashed_cap = if all_pregame {
+               payout_removed
+            } else {
+               payout_removed
+                  .checked_sub(amount)
+                  .ok_or(ProgramError::ArithmeticOverflow)?
+            };
+            let remain_cap = if all_pregame {
+               remain_payout
+            } else {
+               remain_payout
+                  .checked_sub(remain_amount)
+                  .ok_or(ProgramError::ArithmeticOverflow)?
+            };
+            let raw_cashed = ((orig_netted_grid_profit as u128)
+               .checked_mul(amount as u128)
+               .ok_or(ProgramError::ArithmeticOverflow)?
+               / (orig_amount as u128)) as u64;
+            let mut cg = core::cmp::min(
+               raw_cashed,
+               core::cmp::min(orig_netted_grid_profit, cashed_cap),
+            );
+            let mut rg = orig_netted_grid_profit - cg;
+            if rg > remain_cap {
+               let shift = rg - remain_cap;
+               cg = cg.checked_add(shift).ok_or(ProgramError::ArithmeticOverflow)?;
+               rg = remain_cap;
+            }
+            if unlikely(cg > cashed_cap) {
+               return Err(SpammError::InvalidCashout.into());
+            }
+            (cg, rg)
+         }
+      } else {
+         (0, 0)
+      };
+
    let header = CashoutParlayHeader {
       discriminator: CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR,
       bump: 0,
@@ -1097,6 +1079,10 @@ pub fn finish_cashout_parlay(
       result: BetResult::Pending,
       original_filler_address: orig_filler,
       num_legs,
+      netting_mode_flags: orig_netting_flags,
+      netted_grid_profit: cashed_grid_profit,
+      rollback_deadline: orig_rollback_deadline,
+      late_rolled_back_mask: orig_late_rolled_back_mask,
    };
    {
       let raw = bet_pda.try_borrow()?;
@@ -1105,11 +1091,7 @@ pub fn finish_cashout_parlay(
          feepayer,
          filling_mm,
          cashout_pda,
-         cashout_ata,
-         mint,
-         token_program,
          rent_sysvar,
-         system_program,
          &header,
          |i| {
             let leg = ParlayBetAccountData::decode_leg(bet_data, i)?;
@@ -1130,29 +1112,13 @@ pub fn finish_cashout_parlay(
       )?;
    }
    bump_open_cashout_tickets(filling_mm_encumbrance, 1)?;
-   let bet_id_bytes = orig_bet_id.to_le_bytes();
-   transfer_stake_to_cashout(
-      bet_ata,
-      cashout_ata,
-      bet_pda,
-      amount,
-      PARLAY_BET_ACCOUNT_SEED,
-      user.address(),
-      &bet_id_bytes,
-      orig_bump,
-   )?;
-   let remain_amount = orig_amount
-      .checked_sub(amount)
-      .ok_or(ProgramError::ArithmeticOverflow)?;
-   let remain_payout = orig_payout
-      .checked_sub(payout_removed)
-      .ok_or(ProgramError::ArithmeticOverflow)?;
    let is_full = remain_amount == 0;
    if delay {
       patch_parlay_amounts(
          bet_pda,
          remain_amount,
          remain_payout,
+         remain_grid_profit,
          if is_full {
             BetResult::CashedOut
          } else {
@@ -1160,18 +1126,15 @@ pub fn finish_cashout_parlay(
          },
       )?;
    } else if is_full {
-      let bump_bytes = [orig_bump];
-      let signer_seed = [
-         Seed::from(PARLAY_BET_ACCOUNT_SEED),
-         Seed::from(user.address().as_ref()),
-         Seed::from(&bet_id_bytes),
-         Seed::from(&bump_bytes),
-      ];
-      let signers = [Signer::from(&signer_seed)];
-      safe_close_ata(bet_ata, ticket_feepayer, user_ata, bet_pda, &signers)?;
       close_pda_return_rent(bet_pda, ticket_feepayer)?;
    } else {
-      patch_parlay_amounts(bet_pda, remain_amount, remain_payout, BetResult::Pending)?;
+      patch_parlay_amounts(
+         bet_pda,
+         remain_amount,
+         remain_payout,
+         remain_grid_profit,
+         BetResult::Pending,
+      )?;
    }
    Ok(())
 }
@@ -1181,14 +1144,13 @@ pub fn cpi_get_cashout_quote_parlay(
    num_legs: usize,
    data: &[u8],
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_program: &AccountView,
    mm_config: &AccountView,
-   mm_buf: &AccountView,
    leg_accounts: &[AccountView],
 ) -> bool {
-   let nmeta = 5 + 2 * num_legs;
+   let nmeta = 4 + 2 * num_legs;
    if nmeta > MAX_PARLAY_QUOTE_CPI_ACCOUNTS || leg_accounts.len() < 2 * num_legs {
       return false;
    }
@@ -1196,7 +1158,7 @@ pub fn cpi_get_cashout_quote_parlay(
       MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    metas[0].write(InstructionAccount::new(user.address(), false, false));
    metas[1].write(InstructionAccount::new(
-      signal_signer.address(),
+      frontend.address(),
       false,
       false,
    ));
@@ -1206,14 +1168,13 @@ pub fn cpi_get_cashout_quote_parlay(
       false,
    ));
    metas[3].write(InstructionAccount::new(mm_config.address(), false, false));
-   metas[4].write(InstructionAccount::new(mm_buf.address(), true, false));
    for i in 0..num_legs {
-      metas[5 + 2 * i].write(InstructionAccount::new(
+      metas[4 + 2 * i].write(InstructionAccount::new(
          leg_accounts[2 * i].address(),
          false,
          false,
       ));
-      metas[6 + 2 * i].write(InstructionAccount::new(
+      metas[5 + 2 * i].write(InstructionAccount::new(
          leg_accounts[2 * i + 1].address(),
          false,
          false,
@@ -1230,10 +1191,9 @@ pub fn cpi_get_cashout_quote_parlay(
       num_legs,
       &ix,
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_config,
-      mm_buf,
       leg_accounts,
    )
 }

@@ -3,7 +3,7 @@ use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
-   checks::{config_ok, event_ok, market_ok, parlay_buffer_ok},
+   checks::{config_ok, event_ok, market_ok},
    instructions::returns::set_cashout,
    price,
 };
@@ -11,9 +11,9 @@ use spamm_aggregator::{
    constants::MAX_PARLAY_LEGS,
    helpers::verify_clock_sysvar,
    state::{
-      GetCashoutQuoteParlayIxHeader, MMParlayQuoteBuffer, ParlayLegQuoted, ParlayLegSel,
+      GetCashoutQuoteParlayIxHeader, ParlayLegQuoted, ParlayLegSel,
       GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN,
-      MM_PARLAY_QUOTE_BUFFER_LEN, PARLAY_LEG_SEL_LEN,
+      PARLAY_LEG_SEL_LEN,
    },
    QuoteResult,
 };
@@ -24,11 +24,10 @@ pub fn process(
    full_data: &[u8],
 ) -> QuoteResult {
    let [
-      user,              // copied into the parlay quote buffer
-      _signal_signer, // system program = no signal; else identity (CPI: never is_signer)
+      _user,          //
+      _frontend,      // system program = none / tracking-only; else signed frontend (CPI: never is_signer)
       clock,             // `verify_clock_sysvar`
       config,            // `config_ok`
-      parlay_buffer,     // `parlay_buffer_ok`
       leg_accounts @ .., // per leg: `market_ok`, `event_ok`
    ] = accounts else {
       log!("get_cashout_quote_parlay: accounts");
@@ -57,7 +56,6 @@ pub fn process(
    if unlikely(
       verify_clock_sysvar(clock).is_err()
          || !config_ok(config, program_id)
-         || !parlay_buffer_ok(parlay_buffer, program_id),
    ) {
       log!("get_cashout_quote_parlay: account check");
       return set_cashout(0);
@@ -87,21 +85,5 @@ pub fn process(
    }
 
    let max_payment = price::cashout_parlay::payment();
-   let mut buf = match parlay_buffer.try_borrow_mut() {
-      Ok(b) if b.len() == MM_PARLAY_QUOTE_BUFFER_LEN => b,
-      _ => return set_cashout(0),
-   };
-   if MMParlayQuoteBuffer::write_fresh_quote(
-      &mut buf,
-      *user.address(),
-      num_legs,
-      max_payment,
-      0,
-      &legs[..n],
-   )
-   .is_err()
-   {
-      return set_cashout(0);
-   }
    set_cashout(max_payment)
 }

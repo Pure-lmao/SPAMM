@@ -7,7 +7,7 @@ import {
    type ReadonlyUint8Array,
 } from '@solana/kit';
 import { ADDRESS_LEN } from 'spamm-aggregator-sdk';
-import { getMmConfigPda, getMmParlayQuoteBufferPda, getMmQuoteBufferPda, MARKET_MAKER_PROGRAM_ID } from 'spamm-market-maker-sdk';
+import { getMmConfigPda, MARKET_MAKER_PROGRAM_ID } from 'spamm-market-maker-sdk';
 const addressEncoder = getAddressEncoder();
 
 function convertAddressToArray(address: Address): ReadonlyUint8Array {
@@ -20,9 +20,6 @@ function formatAddressAsRustNewFromArrayBody(address: Address): string {
    return `${Array.from(bytes, b => `0x${b.toString(16).padStart(2, '0')}`).join(', ')},`;
 }
 
-// const [mmPQBufferPda] = await getMmParlayQuoteBufferPda(MARKET_MAKER_PROGRAM_ID);
-// console.log(mmPQBufferPda);
-// console.log(formatAddressAsRustNewFromArrayBody(mmPQBufferPda));
 
 
 const pkString = '';

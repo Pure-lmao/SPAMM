@@ -14,14 +14,11 @@ use spamm_aggregator::{
       mm_account_config::MM_ACCOUNT_CONFIG_SEED,
       MmAccountConfig,
       mm_parlay_quote::{
-         GetQuoteParlayIxHeader, MMParlayQuoteBuffer, ParlayLegQuoted, GET_QUOTE_PARLAY_IX_HEADER_LEN,
+         GetQuoteParlayIxHeader, GET_QUOTE_PARLAY_IX_HEADER_LEN,
          PARLAY_LEG_SEL_LEN,
       },
-      mm_quote::{
-         GetParlayQuoteReturnWire, MMQuoteBuffer, QUOTE_DATA_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR,
-         MM_QUOTE_BUFFER_LEN,
-      },
-      GetQuoteIxData, ParlayLegSel, FILL_BET_QUOTE_IX_DISCRIMINATOR, FILL_BET_RFQ_IX_DISCRIMINATOR,
+      mm_quote::{GetParlayQuoteReturnWire, QUOTE_DATA_LEN},
+      GetQuoteIxData, FILL_BET_QUOTE_IX_DISCRIMINATOR, FILL_BET_RFQ_IX_DISCRIMINATOR,
       FILL_PARLAY_RFQ_IX_DISCRIMINATOR, FILL_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_QUOTE_IX_DISCRIMINATOR,
       GET_QUOTE_PARLAY_IX_DISCRIMINATOR, parlay_quote_return_wire_len,
    },
@@ -53,10 +50,10 @@ fn dispatch(
       return Err(ProgramError::InvalidInstructionData);
    };
    match *disc {
-      GET_QUOTE_IX_DISCRIMINATOR => get_quote(accounts, data),
-      GET_QUOTE_PARLAY_IX_DISCRIMINATOR => get_quote_parlay(accounts, data),
-      FILL_BET_QUOTE_IX_DISCRIMINATOR => fill_short(accounts, data, 4, 6, 7),
-      FILL_QUOTE_PARLAY_IX_DISCRIMINATOR => fill_short(accounts, data, 2, 4, 5),
+      GET_QUOTE_IX_DISCRIMINATOR => get_quote(data),
+      GET_QUOTE_PARLAY_IX_DISCRIMINATOR => get_quote_parlay(data),
+      FILL_BET_QUOTE_IX_DISCRIMINATOR => fill_short(accounts, data, 4, 5, 6),
+      FILL_QUOTE_PARLAY_IX_DISCRIMINATOR => fill_short(accounts, data, 2, 3, 4),
       FILL_BET_RFQ_IX_DISCRIMINATOR => fill_short(accounts, data, 5, 6, 7),
       FILL_PARLAY_RFQ_IX_DISCRIMINATOR => fill_short(accounts, data, 3, 4, 5),
       _ => Ok(()),
@@ -71,7 +68,7 @@ fn lie_odds(min_odds: u32) -> u32 {
    }
 }
 
-fn get_quote(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+fn get_quote(data: &[u8]) -> ProgramResult {
    let mut full = [0u8; GetQuoteIxData::WIRE_LEN];
    if data.len() + 1 != GetQuoteIxData::WIRE_LEN {
       return set_quote_return(0, 0);
@@ -80,29 +77,10 @@ fn get_quote(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    full[1..].copy_from_slice(data);
    let parsed = GetQuoteIxData::decode(&full)?;
    let odds = lie_odds(parsed.odds_scaled);
-   let user = accounts[0].address();
-   let quote = MMQuoteBuffer {
-      discriminator: MM_QUOTE_BUFFER_DISCRIMINATOR,
-      is_used: 0,
-      user_address: *user,
-      market_id: parsed.market_id,
-      side: parsed.side,
-      max_amount: parsed.amount,
-      odds_scaled: odds,
-      event_game_state: parsed.event_game_state,
-      event_state_sequence: parsed.event_state_sequence,
-   };
-   {
-      let mut w = accounts[6].try_borrow_mut()?;
-      if w.len() != MM_QUOTE_BUFFER_LEN {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      quote.write_wire(&mut w)?;
-   }
    set_quote_return(parsed.amount, odds)
 }
 
-fn get_quote_parlay(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+fn get_quote_parlay(data: &[u8]) -> ProgramResult {
    const MAX_ADV_LEGS: usize = 4;
    if data.len() + 1 < GET_QUOTE_PARLAY_IX_HEADER_LEN {
       return Err(ProgramError::InvalidInstructionData);
@@ -123,28 +101,9 @@ fn get_quote_parlay(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult 
    }
    let amount = h.amount;
    let combined = lie_odds(h.odds_scaled);
-   let mut legs = [ParlayLegQuoted::placeholder(); MAX_ADV_LEGS];
    let mut leg_odds = [0u32; MAX_ADV_LEGS];
    for i in 0..n {
-      let start = legs_off + i * PARLAY_LEG_SEL_LEN;
-      let slot = &data[start..start + PARLAY_LEG_SEL_LEN];
-      // SAFETY: slot length matches fixed wire size.
-      let parlay_leg_view = unsafe { ParlayLegSel::view_unchecked(slot) };
-      let sel = ParlayLegSel::own(parlay_leg_view);
-      let o = if i == 0 { combined } else { ODDS_SCALE as u32 };
-      legs[i] = ParlayLegQuoted {
-         market_id: sel.market_id,
-         side: sel.side,
-         event_state_sequence: sel.event_state_sequence,
-         event_game_state: sel.event_game_state,
-         odds_scaled: o,
-      };
-      leg_odds[i] = o;
-   }
-   let user = *accounts[0].address();
-   {
-      let mut w = accounts[4].try_borrow_mut()?;
-      MMParlayQuoteBuffer::write_fresh_quote(&mut w, user, h.num_legs, amount, combined, &legs[..n])?;
+      leg_odds[i] = if i == 0 { combined } else { ODDS_SCALE as u32 };
    }
    let mut packed_odds = [0u32; spamm_aggregator::constants::MAX_PARLAY_LEGS];
    packed_odds[..n].copy_from_slice(&leg_odds[..n]);

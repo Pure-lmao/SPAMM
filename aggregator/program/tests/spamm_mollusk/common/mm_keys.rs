@@ -51,8 +51,6 @@ pub struct MmKeys {
    pub program_id: Pubkey,
    pub admin: Pubkey,
    pub config: Pubkey,
-   pub quote_buf: Pubkey,
-   pub parlay_buf: Pubkey,
 }
 
 impl MmKeys {
@@ -62,8 +60,6 @@ impl MmKeys {
          program_id: mm_program_id(),
          admin: mm_admin(),
          config: mm_config_pda(),
-         quote_buf: mm_quote_buffer_pda(),
-         parlay_buf: mm_parlay_quote_buffer_pda(),
       }
    }
 
@@ -74,8 +70,6 @@ impl MmKeys {
          program_id,
          admin: mm_alt_admin(slot),
          config: Pubkey::find_program_address(&[b"config"], &program_id).0,
-         quote_buf: Pubkey::find_program_address(&[b"mm_quote_buffer"], &program_id).0,
-         parlay_buf: Pubkey::find_program_address(&[b"mm_parlay_quote_buffer"], &program_id).0,
       }
    }
 
@@ -86,8 +80,6 @@ impl MmKeys {
          program_id,
          admin: adversarial_mm_admin(),
          config: Pubkey::find_program_address(&[b"config"], &program_id).0,
-         quote_buf: Pubkey::find_program_address(&[b"mm_quote_buffer"], &program_id).0,
-         parlay_buf: Pubkey::find_program_address(&[b"mm_parlay_quote_buffer"], &program_id).0,
       }
    }
 
@@ -125,19 +117,34 @@ impl MmKeys {
       Pubkey::find_program_address(&[b"market_data", body, operator, mint], &self.program_id).0
    }
 
-   pub fn netting(&self, eid: &EventId) -> Pubkey {
-      let e = eid.as_wire_bytes();
-      Pubkey::find_program_address(
-         &[
-            b"netting",
-            self.program_id.as_ref(),
-            e.as_slice(),
-            market_operator().as_ref(),
-            mint_pubkey().as_ref(),
-         ],
-         &agg_program_id(),
+   pub fn netting_for_period(&self, eid: &EventId, period: u8) -> Pubkey {
+      netting_pda_for_scope(
+         &self.program_id,
+         eid,
+         period,
+         &market_operator(),
+         &mint_pubkey(),
       )
-      .0
+   }
+
+   pub fn netting(&self, eid: &EventId) -> Pubkey {
+      self.netting_for_period(eid, 1)
+   }
+
+   pub fn active_book_rows(&self) -> Pubkey {
+      active_book_rows_pda_for(&self.program_id, &mint_pubkey())
+   }
+
+   pub fn active_book_legs(&self) -> Pubkey {
+      active_book_legs_pda_for(&self.program_id, &mint_pubkey())
+   }
+
+   pub fn proof_session(&self) -> Pubkey {
+      proof_session_pda_for(&self.program_id, &mint_pubkey())
+   }
+
+   pub fn delta_stage(&self) -> Pubkey {
+      delta_stage_pda_for(&self.program_id, &mint_pubkey())
    }
 
    pub fn fill_bet_group(&self, market: &MarketId, mm_netting: Pubkey) -> Vec<AccountMeta> {
@@ -146,7 +153,6 @@ impl MmKeys {
          AccountMeta::new(self.config, false),
          AccountMeta::new(self.event_state(&market.event_id), false),
          AccountMeta::new(self.market_data(market), false),
-         AccountMeta::new(self.quote_buf, false),
          AccountMeta::new(self.encumbrance(), false),
          AccountMeta::new(self.liability_ata(), false),
          AccountMeta::new(self.collateral_ata(), false),
@@ -156,14 +162,24 @@ impl MmKeys {
    }
 
    pub fn fill_parlay_group(&self) -> Vec<AccountMeta> {
+      self.fill_parlay_group_with_netting(solana_sdk_ids::system_program::ID)
+   }
+
+   pub fn fill_parlay_group_with_netting(&self, mm_netting: Pubkey) -> Vec<AccountMeta> {
+      let sys = solana_sdk_ids::system_program::ID;
+      let netting_meta = if mm_netting == sys {
+         AccountMeta::new_readonly(sys, false)
+      } else {
+         AccountMeta::new(mm_netting, false)
+      };
       vec![
          AccountMeta::new_readonly(self.program_id, false),
          AccountMeta::new(self.config, false),
-         AccountMeta::new(self.parlay_buf, false),
          AccountMeta::new(self.encumbrance(), false),
          AccountMeta::new(self.liability_ata(), false),
          AccountMeta::new(self.collateral_ata(), false),
          AccountMeta::new_readonly(self.mm_info(), false),
+         netting_meta,
       ]
    }
 
@@ -191,7 +207,6 @@ impl MmKeys {
          AccountMeta::new_readonly(self.config, false),
          AccountMeta::new_readonly(self.event_state(&market.event_id), false),
          AccountMeta::new_readonly(self.market_data(market), false),
-         AccountMeta::new(self.quote_buf, false),
       ]
    }
 
@@ -199,7 +214,6 @@ impl MmKeys {
       vec![
          AccountMeta::new_readonly(self.program_id, false),
          AccountMeta::new_readonly(self.config, false),
-         AccountMeta::new(self.parlay_buf, false),
       ]
    }
 }

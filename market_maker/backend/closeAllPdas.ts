@@ -1,4 +1,4 @@
-import { getMmConfigPda, getMmParlayQuoteBufferPda, getMmQuoteBufferPda } from "spamm-aggregator-sdk";
+import { getMmConfigPda } from "spamm-aggregator-sdk";
 import { getForceClosePdaIx, MARKET_MAKER_PROGRAM_ID } from "spamm-market-maker-sdk";
 import { createSolanaRpc, type Address } from "@solana/kit";
 import type { Instruction } from "@solana/instructions";
@@ -9,7 +9,7 @@ import { loadKeypairSignerFromJsonFile } from "../client/utils";
 import { initMmDb, resetAllOnchain } from "./mmDb";
 
 // Force-closes every account owned by the MM program (event state + market data PDAs),
-// returning rent to the admin. The config PDA and quote buffers are always kept.
+// returning rent to the admin. The config PDA is always kept.
 //
 //   bun closeAllPdas.ts            # dry run: count what would be closed
 //   bun closeAllPdas.ts --execute  # send the close transactions
@@ -36,8 +36,6 @@ async function main() {
 
    const keep = new Set<Address>([
       (await getMmConfigPda(MARKET_MAKER_PROGRAM_ID))[0],
-      (await getMmQuoteBufferPda(MARKET_MAKER_PROGRAM_ID))[0],
-      (await getMmParlayQuoteBufferPda(MARKET_MAKER_PROGRAM_ID))[0],
    ]);
 
    const scanRpc = createSolanaRpc(SCAN_RPC_URL);

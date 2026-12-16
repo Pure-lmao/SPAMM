@@ -16,7 +16,7 @@ use crate::common::{
    bet_pda_for, bet_token_ata, cashout_escrow_placeholder, cashout_pda_for, credit_liability_free, decode_bet, decode_cashout,
    encumbrance_pda, expected_cashout_payment, event_id_soccer, fill_bet_instruction, fill_bet_netting_placeholder,
    fill_cashout_instruction, fill_cashout_metas_one_mm, liability_token_ata, market_spread_pregame, mm_collateral_ata,
-   mm_program_id, mm_quote_buffer_is_used, oracle_body_two_outcome, read_encumbrance, read_token_balance, system_owned_empty, upsert_cashout_accounts,
+   mm_program_id, oracle_body_two_outcome, read_encumbrance, read_token_balance, system_owned_empty, upsert_cashout_accounts,
    user, user_collateral_ata, Env, FILL_CASHOUT_MM_ACCOUNTS, FILL_CASHOUT_MM_GROUP_OFFSET,
 };
 
@@ -25,7 +25,6 @@ fn fill_open_bet(env: &mut Env, bet_id: u64, amount: u64) -> (Pubkey, Pubkey, sp
    let bet = bet_pda_for(&user(), bet_id);
    let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -38,7 +37,6 @@ fn fill_open_bet(env: &mut Env, bet_id: u64, amount: u64) -> (Pubkey, Pubkey, sp
    let r = env.run_ix(fill_bet_instruction(
       &data,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
@@ -52,11 +50,10 @@ fn fill_cashout_pregame_full_success() {
    env.bootstrap_default_mm_spread();
    let bet_id = 1401u64;
    let stake = 10_000_000u64;
-   let (bet, bat, mid) = fill_open_bet(&mut env, bet_id, stake);
+   let (bet, _bat, mid) = fill_open_bet(&mut env, bet_id, stake);
    let bd = decode_bet(&env, &bet);
    let cashout_id = 9001u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let co_ata = bet_token_ata(&co);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
    let pre_u = read_token_balance(&env, &user_collateral_ata());
    let pre_liab = read_token_balance(&env, &liability_token_ata());
@@ -73,9 +70,7 @@ fn fill_cashout_pregame_full_success() {
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      co_ata,
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -95,7 +90,6 @@ fn fill_cashout_pregame_full_success() {
       read_token_balance(&env, &mm_collateral_ata()),
       pre_mm - expected_c
    );
-   assert_eq!(mm_quote_buffer_is_used(&env), 1);
 }
 
 #[test]
@@ -105,10 +99,9 @@ fn fill_cashout_pregame_partial_remaining_pending() {
    let bet_id = 1402u64;
    let stake = 10_000_000u64;
    let cash_amt = 4_000_000u64;
-   let (bet, bat, mid) = fill_open_bet(&mut env, bet_id, stake);
+   let (bet, _bat, mid) = fill_open_bet(&mut env, bet_id, stake);
    let cashout_id = 9002u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let co_ata = bet_token_ata(&co);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
    let data = FillCashoutIxData {
       orig_bet_id: bet_id,
@@ -121,9 +114,7 @@ fn fill_cashout_pregame_partial_remaining_pending() {
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      co_ata,
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -148,9 +139,7 @@ fn fill_cashout_live_full_escrow_cashed_out() {
    let bet_id = 1403u64;
    let stake = 5_000_000u64;
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let fill = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -164,7 +153,6 @@ fn fill_cashout_live_full_escrow_cashed_out() {
       .run_ix(fill_bet_instruction(
          &fill,
          bet,
-         bat,
          &mid,
          fill_bet_netting_placeholder(),
       ))
@@ -186,9 +174,7 @@ fn fill_cashout_live_full_escrow_cashed_out() {
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       escrow,
       bet_token_ata(&escrow),
       &mid,
@@ -213,9 +199,7 @@ fn fill_cashout_live_prefunded_escrow_dust_ok() {
    let bet_id = 1410u64;
    let stake = 5_000_000u64;
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let fill = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -229,7 +213,6 @@ fn fill_cashout_live_prefunded_escrow_dust_ok() {
       .run_ix(fill_bet_instruction(
          &fill,
          bet,
-         bat,
          &mid,
          fill_bet_netting_placeholder(),
       ))
@@ -261,9 +244,7 @@ fn fill_cashout_live_prefunded_escrow_dust_ok() {
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       escrow,
       bet_token_ata(&escrow),
       &mid,
@@ -283,9 +264,7 @@ fn fill_cashout_quoted_sequence_below_ticket_rejected() {
    let bet_id = 1411u64;
    let stake = 5_000_000u64;
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let fill = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -299,7 +278,6 @@ fn fill_cashout_quoted_sequence_below_ticket_rejected() {
       .run_ix(fill_bet_instruction(
          &fill,
          bet,
-         bat,
          &mid,
          fill_bet_netting_placeholder(),
       ))
@@ -321,9 +299,7 @@ fn fill_cashout_quoted_sequence_below_ticket_rejected() {
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -336,7 +312,7 @@ fn fill_cashout_no_quotes_min_payout_too_high() {
    let mut env = Env::new();
    env.bootstrap_default_mm_spread();
    let bet_id = 1404u64;
-   let (bet, bat, mid) = fill_open_bet(&mut env, bet_id, 10_000_000);
+   let (bet, _bat, mid) = fill_open_bet(&mut env, bet_id, 10_000_000);
    let cashout_id = 9004u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -353,9 +329,7 @@ fn fill_cashout_no_quotes_min_payout_too_high() {
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -368,7 +342,7 @@ fn fill_cashout_mm_accounts_not_multiple_of_eight() {
    let mut env = Env::new();
    env.bootstrap_default_mm_spread();
    let bet_id = 1405u64;
-   let (bet, bat, mid) = fill_open_bet(&mut env, bet_id, 1_000_000);
+   let (bet, _bat, mid) = fill_open_bet(&mut env, bet_id, 1_000_000);
    let cashout_id = 9005u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -382,14 +356,12 @@ fn fill_cashout_mm_accounts_not_multiple_of_eight() {
    };
    let mut metas = fill_cashout_metas_one_mm(
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
    );
-   metas[9] = AccountMeta::new_readonly(crate::common::cashout_escrow_pda_for(&user(), bet_id, false), false);
+   metas[7] = AccountMeta::new_readonly(crate::common::cashout_escrow_pda_for(&user(), bet_id, false), false);
    metas.truncate(FILL_CASHOUT_MM_GROUP_OFFSET + FILL_CASHOUT_MM_ACCOUNTS - 1);
    let mut buf = vec![FILL_CASHOUT_IX_DISCRIMINATOR];
    let mut pay = [0u8; spamm_aggregator::instructions::FILL_CASHOUT_IX_DATA_LEN];
@@ -409,7 +381,7 @@ fn fill_cashout_skips_unregistered_mm() {
    let mut env = Env::new();
    env.bootstrap_default_mm_spread();
    let bet_id = 887u64;
-   let (bet, bat, mid) = fill_open_bet(&mut env, bet_id, 2_000_000);
+   let (bet, _bat, mid) = fill_open_bet(&mut env, bet_id, 2_000_000);
    let cashout_id = 9887u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
@@ -423,14 +395,12 @@ fn fill_cashout_skips_unregistered_mm() {
    };
    let mut metas = fill_cashout_metas_one_mm(
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
    );
-   metas[9] = AccountMeta::new_readonly(crate::common::cashout_escrow_pda_for(&user(), bet_id, false), false);
+   metas[7] = AccountMeta::new_readonly(crate::common::cashout_escrow_pda_for(&user(), bet_id, false), false);
    let sys = mollusk_svm::program::keyed_account_for_system_program().0;
    let dead: Vec<AccountMeta> = (0..FILL_CASHOUT_MM_ACCOUNTS)
       .map(|_| AccountMeta::new_readonly(sys, false))
@@ -456,7 +426,7 @@ fn fill_cashout_unpaid_when_mm_ata_empty() {
    let mut env = Env::new();
    env.bootstrap_default_mm_spread();
    let bet_id = 888u64;
-   let (bet, bat, mid) = fill_open_bet(&mut env, bet_id, 2_000_000);
+   let (bet, _bat, mid) = fill_open_bet(&mut env, bet_id, 2_000_000);
    env.patch_spl_token_balance(mm_collateral_ata(), 0);
    let cashout_id = 9888u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
@@ -469,13 +439,15 @@ fn fill_cashout_unpaid_when_mm_ata_empty() {
       event_state_sequence: 1,
       event_game_state: EventGameState::zeroed(),
    };
-   let snap = env.snapshot_accounts(&[user_collateral_ata(), bat, mm_collateral_ata()]);
+   let snap = env.snapshot_accounts(&[
+      user_collateral_ata(),
+      crate::common::liability_token_ata(),
+      mm_collateral_ata(),
+   ]);
    let r = env.run_ix(fill_cashout_instruction(
       &payload,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -490,7 +462,7 @@ fn fill_cashout_full_free_liability_amount_to_send_zero() {
    env.bootstrap_default_mm_spread();
    let bet_id = 1410u64;
    let stake = 10_000_000u64;
-   let (bet, bat, mid) = fill_open_bet(&mut env, bet_id, stake);
+   let (bet, _bat, mid) = fill_open_bet(&mut env, bet_id, stake);
    let bd = decode_bet(&env, &bet);
    let expected_c = expected_cashout_payment(stake, bd.payout, 20_000);
    credit_liability_free(&mut env, expected_c);
@@ -513,9 +485,7 @@ fn fill_cashout_full_free_liability_amount_to_send_zero() {
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -531,7 +501,6 @@ fn fill_cashout_full_free_liability_amount_to_send_zero() {
    );
    assert_eq!(read_token_balance(&env, &mm_collateral_ata()), pre_mm);
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), pre_enc);
-   assert_eq!(mm_quote_buffer_is_used(&env), 1);
 }
 
 #[test]
@@ -540,7 +509,7 @@ fn fill_cashout_partial_free_liability() {
    env.bootstrap_default_mm_spread();
    let bet_id = 1411u64;
    let stake = 10_000_000u64;
-   let (bet, bat, mid) = fill_open_bet(&mut env, bet_id, stake);
+   let (bet, _bat, mid) = fill_open_bet(&mut env, bet_id, stake);
    let bd = decode_bet(&env, &bet);
    let expected_c = expected_cashout_payment(stake, bd.payout, 20_000);
    let amount_from_liability = expected_c / 2;
@@ -564,9 +533,7 @@ fn fill_cashout_partial_free_liability() {
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -585,7 +552,6 @@ fn fill_cashout_partial_free_liability() {
       pre_mm - amount_to_send
    );
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), pre_enc);
-   assert_eq!(mm_quote_buffer_is_used(&env), 1);
 }
 
 #[test]
@@ -600,9 +566,7 @@ fn fill_cashout_live_partial_free_escrow_dest() {
    let bet_id = 1412u64;
    let stake = 5_000_000u64;
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let fill = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -616,7 +580,6 @@ fn fill_cashout_live_partial_free_escrow_dest() {
       .run_ix(fill_bet_instruction(
          &fill,
          bet,
-         bat,
          &mid,
          fill_bet_netting_placeholder(),
       ))
@@ -646,9 +609,7 @@ fn fill_cashout_live_partial_free_escrow_dest() {
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       escrow,
       escrow_ata,
       &mid,

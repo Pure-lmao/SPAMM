@@ -5,7 +5,7 @@ use spamm_aggregator::instructions::{FillBetIxData, FillRfqCashoutIxData};
 use spamm_aggregator::state::EventGameState;
 
 use crate::common::{
-   assert_ok_record_cu, assert_spamm_err, bet_pda_for, bet_token_ata, cashout_escrow_placeholder,
+   assert_ok_record_cu, assert_spamm_err, bet_pda_for, cashout_escrow_placeholder,
    cashout_pda_for, credit_liability_free, decode_bet, encumbrance_pda, expected_cashout_payment, event_id_soccer, fill_bet_instruction,
    fill_bet_netting_placeholder, fill_rfq_cashout_instruction, liability_token_ata, market_spread_pregame, mm_collateral_ata,
    mm_program_id, read_encumbrance, read_token_balance, sign_rfq_cashout_quote, system_owned_empty, upsert_cashout_accounts, user, user_collateral_ata, Env,
@@ -15,9 +15,7 @@ use crate::common::{
 fn fill_open_bet(env: &mut Env, bet_id: u64, amount: u64) {
    let mid = market_spread_pregame(event_id_soccer());
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -31,7 +29,6 @@ fn fill_open_bet(env: &mut Env, bet_id: u64, amount: u64) {
       .run_ix(fill_bet_instruction(
          &data,
          bet,
-         bat,
          &mid,
          fill_bet_netting_placeholder(),
       ))
@@ -47,7 +44,6 @@ fn fill_rfq_cashout_pregame_full_success() {
    let stake = 10_000_000u64;
    fill_open_bet(&mut env, bet_id, stake);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let mid = market_spread_pregame(event_id_soccer());
    let bd = decode_bet(&env, &bet);
    let cashout_id = 9201u64;
@@ -85,9 +81,7 @@ fn fill_rfq_cashout_pregame_full_success() {
       &data,
       &sig,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -103,7 +97,6 @@ fn fill_rfq_cashout_full_free_liability() {
    let stake = 10_000_000u64;
    fill_open_bet(&mut env, bet_id, stake);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let mid = market_spread_pregame(event_id_soccer());
    let bd = decode_bet(&env, &bet);
    let cashout_id = 9204u64;
@@ -147,9 +140,7 @@ fn fill_rfq_cashout_full_free_liability() {
       &data,
       &sig,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -175,7 +166,6 @@ fn fill_rfq_cashout_partial_free_liability() {
    let stake = 10_000_000u64;
    fill_open_bet(&mut env, bet_id, stake);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let mid = market_spread_pregame(event_id_soccer());
    let bd = decode_bet(&env, &bet);
    let cashout_id = 9205u64;
@@ -220,9 +210,7 @@ fn fill_rfq_cashout_partial_free_liability() {
       &data,
       &sig,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -250,7 +238,6 @@ fn fill_rfq_cashout_slippage_rejected() {
    let bet_id = 1602u64;
    fill_open_bet(&mut env, bet_id, 5_000_000);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let mid = market_spread_pregame(event_id_soccer());
    let bd = decode_bet(&env, &bet);
    let cashout_id = 9202u64;
@@ -289,9 +276,7 @@ fn fill_rfq_cashout_slippage_rejected() {
       &data,
       &sig,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,
@@ -306,7 +291,6 @@ fn fill_rfq_cashout_bad_signature() {
    let bet_id = 1603u64;
    fill_open_bet(&mut env, bet_id, 5_000_000);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let mid = market_spread_pregame(event_id_soccer());
    let bd = decode_bet(&env, &bet);
    let cashout_id = 9203u64;
@@ -344,9 +328,7 @@ fn fill_rfq_cashout_bad_signature() {
       &data,
       &sig,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,

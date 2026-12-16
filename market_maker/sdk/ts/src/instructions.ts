@@ -40,8 +40,6 @@ import {
    getMmEncumbrancePda,
    getMmInfoPda,
    getMmMarketDataPda,
-   getMmParlayQuoteBufferPda,
-   getMmQuoteBufferPda,
 } from 'spamm-aggregator-sdk';
 import type {
    EventGameState,
@@ -119,7 +117,7 @@ const rw = (address: Address) => ({ address, role: AccountRole.WRITABLE });
 const ws = (address: Address) => ({ address, role: AccountRole.WRITABLE_SIGNER });
 
 /**
- * **`init_program`** — MM config PDA and both quote buffers. Open a collateral ATA per mint with `getCreateTokenAccountIx`.
+ * **`init_program`** — MM config PDA. Open a collateral ATA per mint with `getCreateTokenAccountIx`.
  *
  * **Rust:** `market_maker::instructions::init_program` (`INIT_PROGRAM_IX_DISCRIMINATOR` = 100).
  */
@@ -129,15 +127,11 @@ export async function getInitProgramIx(
    rfqSigner?: Address,
 ): Promise<Instruction> {
    const [configPda] = await getMmConfigPda(mmProgram);
-   const [quoteBuf] = await getMmQuoteBufferPda(mmProgram);
-   const [parlayQuoteBuf] = await getMmParlayQuoteBufferPda(mmProgram);
    return {
       programAddress: mmProgram,
       accounts: [
          ws(feepayer),
          rw(configPda),
-         rw(quoteBuf),
-         rw(parlayQuoteBuf),
          ro(SYSVAR_RENT_ID),
          ro(SYSTEM_PROGRAM_ID),
       ],
@@ -391,7 +385,7 @@ export async function getCloseMarketIx(auth: Address, mmProgram: Address, market
 }
 
 /**
- * **`get_quote`** — MM program entry; accounts: user, clock sysvar, market_data, event_state, config, quote buffer.
+ * **`get_quote`** — MM program entry; accounts: user, clock sysvar, market_data, event_state, config.
  *
  * **Rust:** `get_quote::process` (`GET_QUOTE_IX_DISCRIMINATOR` = 120).
  */
@@ -413,17 +407,16 @@ export async function getMmGetQuoteIx(
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const [marketDataPda] = await getMmMarketDataPda(mmProgram, quote.marketId);
    const [eventStatePda] = await getEventStatePda(mmProgram, quote.marketId.eventId);
-   const [mmQuoteBufferPda] = await getMmQuoteBufferPda(mmProgram);
    const ixData = encodeGetQuoteIxData(data);
    return {
       programAddress: mmProgram,
-      accounts: [ro(user), ro(CLOCK_ID), ro(marketDataPda), ro(eventStatePda), ro(mmConfigPda), rw(mmQuoteBufferPda)],
+      accounts: [ro(user), ro(CLOCK_ID), ro(marketDataPda), ro(eventStatePda), ro(mmConfigPda)],
       data: ixData,
    };
 }
 
 /**
- * **`get_quote_parlay`** — MM program; combined parlay quote into parlay quote buffer.
+ * **`get_quote_parlay`** — MM program; combined parlay quote via return data.
  *
  * **Rust:** `get_quote_parlay::process` (`GET_QUOTE_PARLAY_IX_DISCRIMINATOR` = 122).
  */
@@ -443,12 +436,10 @@ export async function getMmGetQuoteParlayIx(
    validateGetQuoteParlayIxData(data, 'quote');
    const ixData = encodeGetQuoteParlayIxData(data);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
       ro(CLOCK_ID),
       ro(mmConfigPda),
-      rw(mmParlayQuoteBufferPda),
    ];
    for (const leg of quote.legs) {
       const [marketDataPda] = await getMmMarketDataPda(mmProgram, leg.marketId);
@@ -463,7 +454,7 @@ export async function getMmGetQuoteParlayIx(
 }
 
 /**
- * **`fill_parlay_quote`** — consume parlay quote buffer (aggregator CPI order). **`liabilityAta`** is the MM liability vault ATA (typically derived with the aggregator encumbrance PDA as owner).
+ * **`fill_parlay_quote`** — pay out the parlay fill (aggregator CPI order). **`liabilityAta`** is the MM liability vault ATA (typically derived with the aggregator encumbrance PDA as owner).
  *
  * **Rust:** `fill_parlay_quote::process` (`FILL_QUOTE_PARLAY_IX_DISCRIMINATOR` = 123).
  */
@@ -481,7 +472,6 @@ export async function getMmFillParlayQuoteIx(
    validateFillParlayQuoteIxData(full, 'fill');
    const ixData = encodeFillParlayQuoteIxData(full);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const mmTokenAta = await getAta(mmConfigPda, mint);
    return {
       programAddress: mmProgram,
@@ -489,7 +479,6 @@ export async function getMmFillParlayQuoteIx(
          ro(user),
          rs((await getMmInfoPda(mmProgram))[0]),
          rw(mmConfigPda),
-         rw(mmParlayQuoteBufferPda),
          rw(mmTokenAta),
          rw(liabilityAta),
          ro(mint),
@@ -500,7 +489,7 @@ export async function getMmFillParlayQuoteIx(
 }
 
 /**
- * **`fill_bet_quote`** — consume quote buffer (aggregator CPI order). **`liabilityAta`** is the MM liability vault ATA.
+ * **`fill_bet_quote`** — pay out the fill (aggregator CPI order). **`liabilityAta`** is the MM liability vault ATA.
  *
  * **Rust:** `fill_bet_quote::process` (`FILL_BET_QUOTE_IX_DISCRIMINATOR` = 121).
  */
@@ -519,7 +508,6 @@ export async function getMmFillBetQuoteIx(
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const [marketDataPda] = await getMmMarketDataPda(mmProgram, params.marketId);
    const [eventStatePda] = await getEventStatePda(mmProgram, params.marketId.eventId);
-   const [mmQuoteBufferPda] = await getMmQuoteBufferPda(mmProgram);
    const mint = params.marketId.mint;
    const mmTokenAta = await getAta(mmConfigPda, mint);
    return {
@@ -530,7 +518,6 @@ export async function getMmFillBetQuoteIx(
          rw(marketDataPda),
          rw(eventStatePda),
          rw(mmConfigPda),
-         rw(mmQuoteBufferPda),
          rw(mmTokenAta),
          rw(liabilityAta),
          ro(mint),
@@ -541,7 +528,7 @@ export async function getMmFillBetQuoteIx(
 }
 
 /**
- * **`get_cashout_quote`** — MM cashout quote into quote buffer.
+ * **`get_cashout_quote`** — MM cashout quote via return data.
  *
  * **Rust:** `get_cashout_quote::process` (`GET_CASHOUT_QUOTE_IX_DISCRIMINATOR` = 140).
  */
@@ -559,7 +546,6 @@ export async function getMmGetCashoutQuoteIx(
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const [marketDataPda] = await getMmMarketDataPda(mmProgram, params.marketId);
    const [eventStatePda] = await getEventStatePda(mmProgram, params.marketId.eventId);
-   const [mmQuoteBufferPda] = await getMmQuoteBufferPda(mmProgram);
    return {
       programAddress: mmProgram,
       accounts: [
@@ -568,14 +554,13 @@ export async function getMmGetCashoutQuoteIx(
          ro(marketDataPda),
          ro(eventStatePda),
          ro(mmConfigPda),
-         rw(mmQuoteBufferPda),
       ],
       data: ixData,
    };
 }
 
 /**
- * **`fill_cashout_quote`** — transfer `amountToSend` from MM ATA to payment dest; set quote buffer `is_used`.
+ * **`fill_cashout_quote`** — transfer `amountToSend` from MM ATA to payment dest.
  *
  * **Rust:** `fill_cashout_quote::process` (`FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR` = 141).
  */
@@ -594,7 +579,6 @@ export async function getMmFillCashoutQuoteIx(
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const [marketDataPda] = await getMmMarketDataPda(mmProgram, params.marketId);
    const [eventStatePda] = await getEventStatePda(mmProgram, params.marketId.eventId);
-   const [mmQuoteBufferPda] = await getMmQuoteBufferPda(mmProgram);
    const mint = params.marketId.mint;
    const mmTokenAta = await getAta(mmConfigPda, mint);
    return {
@@ -605,7 +589,6 @@ export async function getMmFillCashoutQuoteIx(
          rw(marketDataPda),
          rw(eventStatePda),
          rw(mmConfigPda),
-         rw(mmQuoteBufferPda),
          rw(mmTokenAta),
          rw(paymentDest),
          ro(mint),
@@ -616,7 +599,7 @@ export async function getMmFillCashoutQuoteIx(
 }
 
 /**
- * **`get_cashout_quote_parlay`** — MM parlay cashout quote into parlay quote buffer.
+ * **`get_cashout_quote_parlay`** — MM parlay cashout quote via return data.
  *
  * **Rust:** `get_cashout_quote_parlay::process` (`GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR` = 142).
  */
@@ -632,12 +615,10 @@ export async function getMmGetCashoutQuoteParlayIx(
    validateGetCashoutQuoteParlayIxData(full);
    const ixData = encodeGetCashoutQuoteParlayIxData(full);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
       ro(CLOCK_ID),
       ro(mmConfigPda),
-      rw(mmParlayQuoteBufferPda),
    ];
    for (const leg of params.legs.slice(0, params.numLegs)) {
       const [marketDataPda] = await getMmMarketDataPda(mmProgram, leg.marketId);
@@ -652,7 +633,7 @@ export async function getMmGetCashoutQuoteParlayIx(
 }
 
 /**
- * **`fill_cashout_parlay_quote`** — transfer `amountToSend` from MM ATA to payment dest; set parlay quote buffer `is_used`.
+ * **`fill_cashout_parlay_quote`** — transfer `amountToSend` from MM ATA to payment dest.
  *
  * **Rust:** `fill_cashout_parlay_quote::process` (`FILL_CASHOUT_PARLAY_QUOTE_IX_DISCRIMINATOR` = 143).
  */
@@ -670,7 +651,6 @@ export async function getMmFillCashoutParlayQuoteIx(
    validateFillCashoutParlayQuoteIxData(full);
    const ixData = encodeFillCashoutParlayQuoteIxData(full);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const mmTokenAta = await getAta(mmConfigPda, mint);
    return {
       programAddress: mmProgram,
@@ -678,7 +658,6 @@ export async function getMmFillCashoutParlayQuoteIx(
          ro(user),
          rs((await getMmInfoPda(mmProgram))[0]),
          rw(mmConfigPda),
-         rw(mmParlayQuoteBufferPda),
          rw(mmTokenAta),
          rw(paymentDest),
          ro(mint),

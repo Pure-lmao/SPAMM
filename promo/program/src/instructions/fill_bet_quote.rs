@@ -1,16 +1,15 @@
 //! CPI fill for promo MM: transfer collateral and record bettor address (one bet per user).
 //!
-//! Accounts **(10)** (aggregator order):
+//! Accounts **(9)** (aggregator order):
 //! 0. `user`
-//! 1. `config_pda` — aggregator config (readonly signer)
+//! 1. `config_pda` — aggregator `mm_info` PDA (readonly signer)
 //! 2. `mm_market_data_pda` (writable)
 //! 3. `mm_event_state_pda` (writable; unused here — tail may be written on fill)
 //! 4. `mm_config_pda`
-//! 5. `mm_quote_buffer`
-//! 6. `mm_token_account`
-//! 7. `liability_account`
-//! 8. `mint` (readonly)
-//! 9. `token_program` (readonly)
+//! 5. `mm_token_account`
+//! 6. `liability_account`
+//! 7. `mint` (readonly)
+//! 8. `token_program` (readonly)
 use pinocchio::{
    AccountView, Address, ProgramResult, address::address_eq, cpi::{Seed, Signer}, error::ProgramError, hint::{likely, unlikely}
 };
@@ -18,13 +17,12 @@ use pinocchio_log::log;
 use pinocchio_token::instructions::Transfer;
 
 use crate::{
-   constants::{find_config_pda, find_quote_buffer_pda, PROMO_MKT, PROMO_SIDE},
-   mm_helpers::{check_quote_matches, spamm_ix_wire, verify_aggregator_cpi, verify_market_data_pda},
+   constants::{find_config_pda, PROMO_MKT, PROMO_SIDE},
+   mm_helpers::{spamm_ix_wire, verify_aggregator_cpi, verify_market_data_pda},
 };
 use spamm_aggregator::state::FillBetQuoteIxData;
 use spamm_aggregator::state::MmAccountConfig;
-use spamm_aggregator::state::mm_quote::MM_QUOTE_BUFFER_DISCRIMINATOR;
-use spamm_aggregator::state::{MM_ACCOUNT_CONFIG_SEED, MMQuoteBuffer, MM_QUOTE_BUFFER_LEN};
+use spamm_aggregator::state::MM_ACCOUNT_CONFIG_SEED;
 use crate::state::account_oracle::{ORACLE_SIZE, add_bettor_and_stake, has_allowed, has_bettor, read_max_total_amount, read_total_stake_amount};
 
 pub use spamm_aggregator::state::FILL_BET_QUOTE_IX_DISCRIMINATOR;
@@ -37,7 +35,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       mm_market_data_pda,
       _mm_event_state_pda,
       mm_config_pda,
-      mm_quote_buffer,
       mm_token_account,
       liability_account,
       _mint,
@@ -55,17 +52,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Err(ProgramError::InvalidSeeds);
    }
 
-   let (expected_buffer, _) = find_quote_buffer_pda(program_id);
-   if unlikely(!address_eq(mm_quote_buffer.address(), &expected_buffer)) {
-      log!("fill_bet_quote: quote buffer invalid");
-      return Err(ProgramError::InvalidAccountData);
-   }
-
-   if unlikely(mm_quote_buffer.data_len() != MM_QUOTE_BUFFER_LEN) {
-      log!("fill_bet_quote: quote buffer len mismatch");
-      return Err(ProgramError::InvalidAccountData);
-   }
-
    let wire = spamm_ix_wire::<{ FillBetQuoteIxData::WIRE_LEN }>(FILL_BET_QUOTE_IX_DISCRIMINATOR, data)?;
    let parsed = FillBetQuoteIxData::decode(&wire)?;
 
@@ -81,25 +67,8 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    if unlikely(parsed.amount_to_fill == 0) {
-      let mut quote_buf = mm_quote_buffer.try_borrow_mut()?;
-      MMQuoteBuffer::mark_used(quote_buf.as_mut())?;
       return Ok(());
    }
-
-   let expected = MMQuoteBuffer {
-      discriminator: MM_QUOTE_BUFFER_DISCRIMINATOR,
-      is_used: 0,
-      user_address: *user.address(),
-      market_id: parsed.market_id,
-      side: parsed.side,
-      max_amount: parsed.amount_to_fill,
-      odds_scaled: parsed.odds_scaled,
-      event_game_state: parsed.event_game_state,
-      event_state_sequence: parsed.event_state_sequence,
-   };
-   let mut quote_buf = mm_quote_buffer.try_borrow_mut()?;
-   let quote = MMQuoteBuffer::view_mut(quote_buf.as_mut())?;
-   check_quote_matches(&expected, quote)?;
 
    if unlikely(mm_market_data_pda.data_len() != ORACLE_SIZE as usize) {
       return Err(ProgramError::InvalidAccountData);
@@ -142,8 +111,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       )
       .invoke_signed(&signers)?;
    }
-
-   quote.set_is_used(1)?;
 
    unsafe {
       add_bettor_and_stake(

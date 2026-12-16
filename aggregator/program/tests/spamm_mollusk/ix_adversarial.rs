@@ -5,7 +5,7 @@ use spamm_aggregator::instructions::{FillBetIxData, FillParlayIxData, FillRfqBet
 use spamm_aggregator::state::EventGameState;
 
 use crate::common::{
-   assert_spamm_err, bet_pda_for, bet_token_ata, event_id_soccer, event_id_soccer_b, fill_bet_instruction_mms,
+   assert_spamm_err, bet_pda_for, event_id_soccer, event_id_soccer_b, fill_bet_instruction_mms,
    fill_bet_netting_placeholder, fill_parlay_instruction_for, fill_rfq_bet_instruction_for,
    market_soccer_ft_pregame, market_spread_pregame, oracle_body_three_outcome, oracle_body_two_outcome,
    parlay_bet_pda_for, parlay_leg, parlay_legs_fill, sign_rfq_bet_quote_for_mm, system_owned_empty, user,
@@ -23,9 +23,7 @@ fn fill_parlay_slippage_from_adversarial_quote() {
    env.bootstrap_adversarial_mm(&[(m1, b1.as_slice()), (m2, b2.as_slice())]);
    let keys = MmKeys::adversarial();
    let bet = parlay_bet_pda_for(&user(), 9001);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let payload = FillParlayIxData {
       bet_id: 9001,
       amount: 5_000_000,
@@ -37,7 +35,7 @@ fn fill_parlay_slippage_from_adversarial_quote() {
       ]),
    };
    let snap = env.snapshot_accounts(&[user_collateral_ata(), keys.collateral_ata()]);
-   let r = env.run_ix(fill_parlay_instruction_for(keys, &payload, bet, bat, &[m1, m2]));
+   let r = env.run_ix(fill_parlay_instruction_for(keys, &payload, bet, &[m1, m2]));
    assert_spamm_err(&r, SpammError::SlippageExceeded);
    env.assert_accounts_unchanged(&snap);
 }
@@ -53,9 +51,7 @@ fn fill_parlay_short_transfer_insufficient_liquidity() {
    env.bootstrap_adversarial_mm(&[(m1, b1.as_slice()), (m2, b2.as_slice())]);
    let keys = MmKeys::adversarial();
    let bet = parlay_bet_pda_for(&user(), 9002);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let payload = FillParlayIxData {
       bet_id: 9002,
       amount: 5_000_000,
@@ -67,7 +63,7 @@ fn fill_parlay_short_transfer_insufficient_liquidity() {
       ]),
    };
    let snap = env.snapshot_accounts(&[user_collateral_ata(), keys.collateral_ata()]);
-   let r = env.run_ix(fill_parlay_instruction_for(keys, &payload, bet, bat, &[m1, m2]));
+   let r = env.run_ix(fill_parlay_instruction_for(keys, &payload, bet, &[m1, m2]));
    assert_spamm_err(&r, SpammError::InsufficientMmLiquidity);
    env.assert_accounts_unchanged(&snap);
 }
@@ -94,9 +90,7 @@ fn fill_rfq_bet_short_transfer_insufficient_liquidity() {
       RFQ_OFFER_EXPIRY,
    );
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillRfqBetIxData {
       bet_id,
       market_id: mid,
@@ -115,7 +109,6 @@ fn fill_rfq_bet_short_transfer_insufficient_liquidity() {
       &data,
       &sig,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
@@ -132,9 +125,7 @@ fn fill_bet_short_transfer_skips_maker() {
    env.bootstrap_adversarial_mm(&[(mid, body.as_slice())]);
    let keys = MmKeys::adversarial();
    let bet = bet_pda_for(&user(), 9004);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillBetIxData {
       bet_id: 9004,
       market_id: mid,
@@ -148,7 +139,6 @@ fn fill_bet_short_transfer_skips_maker() {
    let r = env.run_ix(fill_bet_instruction_mms(
       &data,
       bet,
-      bat,
       &[(&keys, fill_bet_netting_placeholder())],
       &mid,
    ));

@@ -9,7 +9,7 @@ use pinocchio::{
 };
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::{CONFIG_PDA, PARLAY_QUOTE_BUFFER_PDA, QUOTE_BUFFER_PDA};
+use crate::constants::{CONFIG_PDA};
 use spamm_aggregator::{
    helpers::{verify_mint, verify_token_program},
    readers::{read_address_ref_unchecked, read_u8_unchecked},
@@ -18,8 +18,6 @@ use spamm_aggregator::{
       MmAccountConfig, MmMarketDataPdaData, EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN,
       EVENT_STATE_SEED, MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_CONFIG_PDA_HEADER_LEN,
       MM_MARKET_DATA_PDA_DISCRIMINATOR, MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED,
-      MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR, MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR,
-      MM_QUOTE_BUFFER_LEN,
    },
 };
 
@@ -34,21 +32,6 @@ pub fn config_ok(config: &AccountView, program_id: &Address) -> bool {
       && unsafe { read_u8_unchecked(config.data_ptr(), 0) } == MM_ACCOUNT_CONFIG_DISCRIMINATOR
 }
 
-#[inline(always)]
-pub fn quote_buffer_ok(buf: &AccountView, program_id: &Address) -> bool {
-   address_eq(buf.address(), &QUOTE_BUFFER_PDA)
-      && buf.owned_by(program_id)
-      && buf.data_len() == MM_QUOTE_BUFFER_LEN
-      && unsafe { read_u8_unchecked(buf.data_ptr(), 0) } == MM_QUOTE_BUFFER_DISCRIMINATOR
-}
-
-#[inline(always)]
-pub fn parlay_buffer_ok(buf: &AccountView, program_id: &Address) -> bool {
-   address_eq(buf.address(), &PARLAY_QUOTE_BUFFER_PDA)
-      && buf.owned_by(program_id)
-      && buf.data_len() == MM_PARLAY_QUOTE_BUFFER_LEN
-      && unsafe { read_u8_unchecked(buf.data_ptr(), 0) } == MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR
-}
 
 #[inline(always)]
 pub fn admin_is(admin: &AccountView, config: &AccountView, program_id: &Address) -> bool {

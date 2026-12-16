@@ -3,36 +3,25 @@
 use spamm_aggregator::constants::{MAX_PARLAY_LEGS, MAX_RFQ_PARLAY_LEGS};
 use spamm_aggregator::helpers::calc_potential_profit;
 use spamm_aggregator::instructions::{
-   FillBetIxData, FillCashoutIxData, FillParlayIxData, FillRfqParlayIxData, GRADE_BETS_IX_DISCRIMINATOR,
+   FillBetIxData, FillCashoutIxData, FillParlayIxData, FillRfqParlayIxData,
 };
 use spamm_aggregator::state::account_bet::BetResult;
 use spamm_aggregator::state::{EventGameState, MarketId};
 
 use crate::common::{
-   admin, agg_program_id, assert_parlay_after_fill, bet_pda_for, bet_token_ata, config_pda, decode_bet,
-   encumbrance_pda, event_id_soccer, event_id_soccer_n, fill_bet_instruction, fill_bet_instruction_mms,
+   assert_parlay_after_fill, bet_pda_for, decode_bet, encumbrance_pda,
+   event_id_soccer, event_id_soccer_n, fill_bet_instruction, fill_bet_instruction_mms,
    fill_bet_netting_placeholder, fill_parlay_instruction, fill_rfq_parlay_instruction,
    get_cashout_quote_proxy_instruction_for, get_parlay_quote_proxy_instruction_for,
-   get_quote_proxy_instruction_for, market_spread_pregame, oracle_body_two_outcome, parlay_bet_pda_for,
-   parlay_leg, parlay_legs_fill, read_encumbrance, record_cu_success, rfq_max_leg_markets_odds,
-   rfq_parlay_legs_from_markets, sign_rfq_parlay_quote, system_owned_empty, uniform_parlay_combined_odds,
-   user, user_collateral_ata, MmKeys, MAX_TX_ACCOUNTS, RFQ_OFFER_EXPIRY, Env,
+   get_quote_proxy_instruction_for, market_spread_pregame, oracle_body_two_outcome,
+   parlay_bet_pda_for, parlay_leg, parlay_legs_fill, post_result_for_market, read_encumbrance,
+   record_cu_success, rfq_max_leg_markets_odds, rfq_parlay_legs_from_markets,
+   settle_bet_instruction_mms_with_result, sign_rfq_parlay_quote, system_owned_empty,
+   uniform_parlay_combined_odds, user, user_collateral_ata, MmKeys, MAX_TX_ACCOUNTS,
+   RFQ_OFFER_EXPIRY, Env,
 };
 
 const CU_CEILING: u64 = 1_400_000;
-
-fn grade_ix(results: &[u8], bets: &[solana_pubkey::Pubkey]) -> solana_instruction::Instruction {
-   let mut metas = vec![
-      solana_instruction::AccountMeta::new(admin(), true),
-      solana_instruction::AccountMeta::new_readonly(config_pda(), false),
-   ];
-   for b in bets {
-      metas.push(solana_instruction::AccountMeta::new(*b, false));
-   }
-   let mut buf = vec![GRADE_BETS_IX_DISCRIMINATOR];
-   buf.extend_from_slice(results);
-   solana_instruction::Instruction::new_with_bytes(agg_program_id(), &buf, metas)
-}
 
 #[test]
 fn fill_bet_two_mm_unequal_odds_grade_settle() {
@@ -46,9 +35,7 @@ fn fill_bet_two_mm_unequal_odds_grade_settle() {
    let stake = 150_000_000u64;
    let bet_id = 7101u64;
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -61,7 +48,6 @@ fn fill_bet_two_mm_unequal_odds_grade_settle() {
    let ix = fill_bet_instruction_mms(
       &data,
       bet,
-      bat,
       &[
          (&def, fill_bet_netting_placeholder()),
          (&extra, fill_bet_netting_placeholder()),
@@ -81,13 +67,13 @@ fn fill_bet_two_mm_unequal_odds_grade_settle() {
       stake
    );
    assert_ne!(bd.fillers[0].odds_scaled, bd.fillers[1].odds_scaled);
-   assert!(env.run_ix(grade_ix(&[BetResult::Won as u8], &[bet])).program_result.is_ok());
-   let st = env.run_ix(crate::common::settle_bet_instruction_mms(
+   let rpda = post_result_for_market(&mut env, &mid, 0, BetResult::Won);
+   let st = env.run_ix(settle_bet_instruction_mms_with_result(
       user(),
       user_collateral_ata(),
       bet,
-      bat,
       bet_id,
+      rpda,
       &[
          (&extra, fill_bet_netting_placeholder()),
          (&def, fill_bet_netting_placeholder()),
@@ -102,9 +88,7 @@ fn fill_bet_min_amount_succeeds() {
    env.bootstrap_default_mm_spread();
    let mid = market_spread_pregame(event_id_soccer());
    let bet = bet_pda_for(&user(), 7102);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillBetIxData {
       bet_id: 7102,
       market_id: mid,
@@ -117,7 +101,6 @@ fn fill_bet_min_amount_succeeds() {
    let r = env.run_ix(fill_bet_instruction(
       &data,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
@@ -138,9 +121,7 @@ fn fill_parlay_max_legs_safe_odds() {
    env.bootstrap_mm_with_markets(&refs);
    let markets: Vec<MarketId> = packed.iter().map(|(m, _)| *m).collect();
    let bet = parlay_bet_pda_for(&user(), 7103);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let legs: Vec<_> = markets
       .iter()
       .enumerate()
@@ -153,7 +134,7 @@ fn fill_parlay_max_legs_safe_odds() {
       num_legs: MAX_PARLAY_LEGS as u8,
       legs: parlay_legs_fill(&legs),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &markets);
+   let ix = fill_parlay_instruction(&payload, bet, &markets);
    assert!(ix.accounts.len() <= MAX_TX_ACCOUNTS, "{}", ix.accounts.len());
    let enc = read_encumbrance(&env, &encumbrance_pda());
    let r = env.run_ix(ix);
@@ -191,9 +172,7 @@ fn fill_rfq_parlay_forty_legs_safe_odds() {
       RFQ_OFFER_EXPIRY,
    );
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -204,7 +183,7 @@ fn fill_rfq_parlay_forty_legs_safe_odds() {
       num_legs: MAX_RFQ_PARLAY_LEGS as u8,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    assert!(ix.accounts.len() <= MAX_TX_ACCOUNTS, "{}", ix.accounts.len());
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "{:?}", r);
@@ -234,7 +213,8 @@ fn get_quote_proxy_twelve_mm_fits_sixty_four() {
       event_game_state: EventGameState::zeroed(),
    };
    let ix = get_quote_proxy_instruction_for(&data, &mid, &mms);
-   assert_eq!(ix.accounts.len(), 3 + 5 * 12);
+   // get_quote_proxy: 4 fixed + 4 per MM.
+   assert_eq!(ix.accounts.len(), 4 + 4 * 12);
    assert!(ix.accounts.len() <= MAX_TX_ACCOUNTS);
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "{:?}", r);
@@ -242,16 +222,7 @@ fn get_quote_proxy_twelve_mm_fits_sixty_four() {
 }
 
 #[test]
-fn get_quote_proxy_thirteen_mm_cannot_submit() {
-   let n = 13usize;
-   assert!(3 + 5 * n > MAX_TX_ACCOUNTS);
-}
-
-#[test]
 fn get_cashout_quote_proxy_twelve_mm_account_count() {
-   let n = 12usize;
-   assert!(4 + 5 * n <= MAX_TX_ACCOUNTS);
-   assert!(4 + 5 * 13 > MAX_TX_ACCOUNTS);
    let mut env = Env::new();
    env.bootstrap_default_mm_spread();
    let mid = market_spread_pregame(event_id_soccer());
@@ -264,9 +235,7 @@ fn get_cashout_quote_proxy_twelve_mm_account_count() {
    }
    let bet_id = 7105u64;
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let fill = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -277,7 +246,7 @@ fn get_cashout_quote_proxy_twelve_mm_account_count() {
       event_game_state: EventGameState::zeroed(),
    };
    assert!(env
-      .run_ix(fill_bet_instruction(&fill, bet, bat, &mid, fill_bet_netting_placeholder()))
+      .run_ix(fill_bet_instruction(&fill, bet, &mid, fill_bet_netting_placeholder()))
       .program_result
       .is_ok());
    let data = FillCashoutIxData {
@@ -295,10 +264,6 @@ fn get_cashout_quote_proxy_twelve_mm_account_count() {
 
 #[test]
 fn get_parlay_quote_proxy_two_leg_eight_mm_fits() {
-   let l = 2usize;
-   let n = 8usize;
-   assert!(3 + (3 + 2 * l) * n <= MAX_TX_ACCOUNTS);
-   assert!(3 + (3 + 2 * l) * 9 > MAX_TX_ACCOUNTS);
    let mut env = Env::new();
    let m1 = market_spread_pregame(event_id_soccer());
    let m2 = market_spread_pregame(event_id_soccer_n(9));

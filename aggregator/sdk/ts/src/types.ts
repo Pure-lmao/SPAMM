@@ -8,9 +8,20 @@ import type { Address, ReadonlyUint8Array } from '@solana/kit';
 
 import {
    ADDRESS_LEN,
+   FIXED_GRID_CELLS,
+   MAX_1D_CELLS,
+   MAX_1D_CUTS,
+   MAX_2D_MARGIN_CUTS,
+   MAX_2D_TOTAL_CUTS,
+   MAX_APPROVED_NETTING_OPERATORS,
+   MAX_BOOK_OPERATORS,
+   MAX_BOOK_ROWS,
+   MAX_FRAME_DROPS,
+   MAX_ISLAND_ROWS,
    MAX_NUMBER_OF_MMS,
    MAX_PARLAY_LEGS,
    MAX_RFQ_PARLAY_LEGS,
+   MAX_STACK_DEPTH,
    MM_INFO_RFQ_LINES,
    RFQ_REGISTER_LINES,
    U32_LEN,
@@ -38,33 +49,34 @@ export const FILL_BET_IX_DATA_LEN =
 export const PARLAY_LEG_SEL_LEN = MARKET_ID_WIRE_SIZE + 1 + 2 + EVENT_GAME_STATE_LEN;
 export const PARLAY_LEG_QUOTED_LEN = PARLAY_LEG_SEL_LEN + U32_LEN;
 export const PARLAY_LEG_WIRE_LEN = PARLAY_LEG_QUOTED_LEN + 1;
-/** Fixed MM quote buffer table size (quoted legs, padded to MAX_PARLAY_LEGS). */
-export const PARLAY_LEG_TABLE_LEN = MAX_PARLAY_LEGS * PARLAY_LEG_QUOTED_LEN;
 export const FILL_PARLAY_IX_HEADER_LEN = U64_LEN + U64_LEN + U32_LEN + 1;
 /** Max fill_parlay body size (header + MAX_PARLAY_LEGS live selection legs). */
 export const FILL_PARLAY_IX_DATA_LEN = FILL_PARLAY_IX_HEADER_LEN + MAX_PARLAY_LEGS * PARLAY_LEG_SEL_LEN;
 export const fillParlayIxDataLen = (numLegs: number): number =>
    FILL_PARLAY_IX_HEADER_LEN + numLegs * PARLAY_LEG_SEL_LEN;
-export const NETTING_SCOPE_IX_LEN = EVENT_ID_WIRE_SIZE + ADDRESS_LEN + ADDRESS_LEN;
-export const ADD_LINE_TO_LIABILITY_NETTING_IX_LEN = NETTING_SCOPE_IX_LEN + 1 + 2;
-export const REMOVE_LINE_FROM_LIABILITY_NETTING_IX_LEN = ADD_LINE_TO_LIABILITY_NETTING_IX_LEN;
-/** Aggregator config PDA packed size (`disc` + `status` + `authority` + `live_cashout_delay`). */
-export const CONFIG_PDA_LEN = 1 + 1 + ADDRESS_LEN + U32_LEN;
-/** `EventStateData` header on-chain (`other.rs`); `eventId` wire is 11 bytes. Account may be longer. */
+export const NETTING_SCOPE_IX_LEN = EVENT_ID_WIRE_SIZE + 1 + ADDRESS_LEN + ADDRESS_LEN;
+export const CREATE_NETTING_IX_LEN = NETTING_SCOPE_IX_LEN + 1;
+/** Aggregator config PDA packed size (1,067 bytes). */
+export const CONFIG_PDA_LEN =
+   1 + 1 + ADDRESS_LEN + U32_LEN + U32_LEN + 1 + MAX_APPROVED_NETTING_OPERATORS * ADDRESS_LEN;
+/** `EventStateData` header on-chain (`event_state.rs`); `eventId` wire is 11 bytes. Account may be longer. */
 export const EVENT_STATE_HEADER_LEN = 1 + 1 + EVENT_ID_WIRE_SIZE + 2 + EVENT_GAME_STATE_LEN;
-export const MM_QUOTE_BUFFER_LEN =
-   1 + 1 + ADDRESS_LEN + MARKET_ID_WIRE_SIZE + 1 + U64_LEN + U32_LEN + EVENT_GAME_STATE_LEN + 2;
-/** `MMParlayQuoteBuffer` ZeroPod header (legs follow as trailing bytes). */
-export const MM_PARLAY_QUOTE_BUFFER_HEADER_LEN = 2 + ADDRESS_LEN + U64_LEN + U32_LEN + 1;
-export const MM_PARLAY_QUOTE_BUFFER_LEN = MM_PARLAY_QUOTE_BUFFER_HEADER_LEN + PARLAY_LEG_TABLE_LEN;
-export const NETTING_HEADER_LEN = 1 + 1 + EVENT_ID_WIRE_SIZE + U64_LEN + U64_LEN + U64_LEN + 1;
-export const NETTING_LINE_LEN = 1 + 2 + U64_LEN + U64_LEN;
-/** Spare slots allocated by `create_netting_account` (`header + 10`). */
-export const NETTING_CREATE_LINE_CAPACITY = 10;
-/** Hard cap: on-chain `number_of_lines` is a `u8`. */
-export const NETTING_MAX_LINE_CAPACITY = 255;
-export const NETTING_ACCOUNT_ALLOC_LEN =
-   NETTING_HEADER_LEN + NETTING_CREATE_LINE_CAPACITY * NETTING_LINE_LEN;
+export const NETTING_COMMON_HEADER_LEN = 1 + 1 + 1 + 1 + EVENT_ID_WIRE_SIZE + U64_LEN;
+export const FIXED_GRID_ACCOUNT_LEN = NETTING_COMMON_HEADER_LEN + U64_LEN + FIXED_GRID_CELLS * U64_LEN;
+export const DYN2D_HEADER_LEN =
+   NETTING_COMMON_HEADER_LEN + 1 + 1 + MAX_2D_MARGIN_CUTS * 2 + MAX_2D_TOTAL_CUTS * 2 + U64_LEN;
+export const DYN2D_INITIAL_CELL_CAPACITY = 16;
+export const DYN2D_INITIAL_ALLOC_LEN = DYN2D_HEADER_LEN + DYN2D_INITIAL_CELL_CAPACITY * U64_LEN;
+export const SEP1D_ACCOUNT_LEN =
+   NETTING_COMMON_HEADER_LEN +
+   1 +
+   1 +
+   U64_LEN +
+   U64_LEN +
+   MAX_1D_CUTS * 2 +
+   MAX_1D_CUTS * 2 +
+   MAX_1D_CELLS * U64_LEN +
+   MAX_1D_CELLS * U64_LEN;
 export const BET_FILLER_WIRE_LEN = ADDRESS_LEN + U64_LEN + U64_LEN + U32_LEN + 1;
 /** Fixed header size for single bet PDA (`BetAccountHeader`), including `num_fillers`. */
 export const BET_ACCOUNT_HEADER_LEN =
@@ -78,6 +90,7 @@ export const BET_ACCOUNT_HEADER_LEN =
    1 +
    U64_LEN +
    U64_LEN +
+   U32_LEN +
    U32_LEN +
    1 +
    ADDRESS_LEN +
@@ -102,17 +115,21 @@ export const PARLAY_BET_HEADER_LEN =
    U64_LEN +
    U64_LEN +
    U32_LEN +
+   U32_LEN +
+   U64_LEN +
    1 +
    ADDRESS_LEN +
    ADDRESS_LEN +
    1 +
-   1;
+   1 +
+   1 +
+   U64_LEN;
 export const PARLAY_BET_ACCOUNT_MIN_LEN = PARLAY_BET_HEADER_LEN + 2 * PARLAY_LEG_WIRE_LEN;
 export const PARLAY_BET_ACCOUNT_MAX_LEN =
    PARLAY_BET_HEADER_LEN + MAX_RFQ_PARLAY_LEGS * PARLAY_LEG_WIRE_LEN;
 export const parlayBetAccountLen = (numLegs: number): number =>
    PARLAY_BET_HEADER_LEN + numLegs * PARLAY_LEG_WIRE_LEN;
-export const MM_ENCUMBRANCE_PDA_LEN = 14;
+export const MM_ENCUMBRANCE_PDA_LEN = 183;
 /** MM `["config"]` PDA header (`disc` + `bump` + `admin` + `rfq_signer`). Account may be longer. */
 export const MM_CONFIG_PDA_HEADER_LEN = 1 + 1 + ADDRESS_LEN + ADDRESS_LEN;
 export const MM_MARKET_DATA_PDA_MIN_LEN = 2;
@@ -139,7 +156,6 @@ export const PROXY_PARLAY_QUOTE_HEADER_LEN = ADDRESS_LEN + U64_LEN + U32_LEN + 1
 export const PROXY_PARLAY_QUOTE_DATA_LEN = PROXY_PARLAY_QUOTE_HEADER_LEN + MAX_PARLAY_LEGS * U32_LEN;
 export const proxyParlayQuoteDataLen = (numLegs: number): number =>
    PROXY_PARLAY_QUOTE_HEADER_LEN + numLegs * U32_LEN;
-export const GRADE_PARLAY_LEG_SKIP = 255;
 
 /** Wire `u8` (`state/ids.rs`). */
 export enum Sport {
@@ -154,11 +170,26 @@ export enum Sport {
    Motorsports = 8,
    Cricket = 9,
    Mma = 10,
+   Boxing = 11,
    Cs2 = 101,
    Dota = 102,
    Lol = 103,
    Valorant = 104,
 }
+
+export enum SportFamily {
+   ScorelineLow = 1,
+   ScorelineHigh = 2,
+   Combat = 3,
+   Generic = 4,
+}
+
+export type FightOutcome = {
+   winner: number;
+   method: number;
+   round: number;
+   half: number;
+};
 
 /** Wire `u8` (`account_bet.rs` `BetResult`). */
 export enum BetResult {
@@ -208,7 +239,7 @@ export type BetAccountData = {
    discriminator: number;
    bump: number;
    owner: Address;
-   signalSigner: Address;
+   frontend: Address;
    feepayer: Address;
    betId: bigint;
    marketId: MarketId;
@@ -216,6 +247,7 @@ export type BetAccountData = {
    amount: bigint;
    payout: bigint;
    timestamp: number;
+   rollbackDeadline: number;
    promoType: number;
    promoAccount: Address;
    eventStateSequence: number;
@@ -230,17 +262,21 @@ export type ParlayBetAccountData = {
    discriminator: number;
    bump: number;
    owner: Address;
-   signalSigner: Address;
+   frontend: Address;
    feepayer: Address;
    betId: bigint;
    amount: bigint;
    payout: bigint;
    timestamp: number;
+   rollbackDeadline: number;
+   lateRolledBackMask: bigint;
    promoType: number;
    promoAccount: Address;
    fillerAddress: Address;
    result: BetResult;
    numLegs: number;
+   nettingModeFlags: number;
+   nettedGridProfit: bigint;
    /** Live legs only (`0..numLegs-1`); wire is unpadded after the fixed header. */
    legs: ParlayLegWire[];
 };
@@ -253,50 +289,64 @@ export type GetParlayQuoteReturnWire = {
    legOdds: bigint[];
 };
 
-/**
- * Netting PDA header (`NETTING_PDA_DISCRIMINATOR`).
- * Lines follow for `numberOfLines` rows, each `NETTING_LINE_LEN` bytes, up to account size.
- */
+/** Mode 0 Netting PDA (`NETTING_PDA_DISCRIMINATOR`). */
 export const NETTING_PDA_DISCRIMINATOR = 6;
 
-export type NettingAccountDataHeader = {
+export enum NettingKind {
+   FixedScorelineGrid = 1,
+   Dynamic2DStaircase = 2,
+   Separate1DStaircases = 3,
+   FightGrid = 4,
+}
+
+export type NettingCommonHeader = {
    discriminator: number;
    bump: number;
-   eventId: EventId;
-   openHome: bigint;
-   openAway: bigint;
-   openDraw: bigint;
-   numberOfLines: number;
-};
-
-export type NettingLine = {
+   nettingKind: NettingKind;
    period: number;
-   mkt: number;
-   open0: bigint;
-   open1: bigint;
+   eventId: EventId;
+   eventCancelledPayout: bigint;
 };
 
-export type NettingAccountData = NettingAccountDataHeader & {
-   lines: NettingLine[];
+export type FixedGridNettingAccountData = NettingCommonHeader & {
+   nettingKind: NettingKind.FixedScorelineGrid;
+   peakLiability: bigint;
+   cells: bigint[];
 };
 
-/** MM quote buffer account (`MM_QUOTE_BUFFER_DISCRIMINATOR`). */
-export const MM_QUOTE_BUFFER_DISCRIMINATOR = 102;
-
-/** MM parlay quote buffer account (`MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR`). */
-export const MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR = 103;
-
-export type MmQuoteBuffer = {
-   discriminator: number;
-   isUsed: number;
-   userAddress: Address;
-   marketId: MarketId;
-   side: number;
-   maxAmount: bigint;
-   oddsScaled: bigint;
-   eventGameState: EventGameState;
-   eventStateSequence: number;
+export type Dynamic2DNettingAccountData = NettingCommonHeader & {
+   nettingKind: NettingKind.Dynamic2DStaircase;
+   numMarginCuts: number;
+   numTotalCuts: number;
+   marginCuts: number[];
+   totalCuts: number[];
+   peakLiability: bigint;
+   cells: bigint[];
 };
+
+export type Separate1DNettingAccountData = NettingCommonHeader & {
+   nettingKind: NettingKind.Separate1DStaircases;
+   numMarginCuts: number;
+   numTotalCuts: number;
+   marginPeak: bigint;
+   totalPeak: bigint;
+   marginCuts: number[];
+   totalCuts: number[];
+   marginCells: bigint[];
+   totalCells: bigint[];
+};
+
+export type FightGridNettingAccountData = NettingCommonHeader & {
+   nettingKind: NettingKind.FightGrid;
+   peakLiability: bigint;
+   cells: bigint[];
+};
+
+export type NettingAccountData =
+   | FixedGridNettingAccountData
+   | Dynamic2DNettingAccountData
+   | Separate1DNettingAccountData
+   | FightGridNettingAccountData;
 
 /** Fill / get-quote selection: market, side, event snapshot. No per-leg odds or grade. */
 export type ParlayLegSel = {
@@ -306,7 +356,7 @@ export type ParlayLegSel = {
    eventGameState: EventGameState;
 };
 
-/** Selection + per-leg odds. RFQ fill ix and MM quote buffer (result is pending until the bet PDA). */
+/** Selection + per-leg odds. RFQ fill ix. */
 export type ParlayLegQuoted = {
    marketId: MarketId;
    side: number;
@@ -326,16 +376,6 @@ export type ParlayLegWire = {
    result: BetResult;
 };
 
-export type MmParlayQuoteBuffer = {
-   discriminator: number;
-   isUsed: number;
-   userAddress: Address;
-   maxAmount: bigint;
-   oddsScaled: bigint;
-   numLegs: number;
-   legs: ParlayLegQuoted[];
-};
-
 /** Aggregator config PDA (`CONFIG_PDA_DISCRIMINATOR`). */
 export const CONFIG_PDA_DISCRIMINATOR = 4;
 
@@ -344,6 +384,9 @@ export type ConfigAccountData = {
    status: number;
    authority: Address;
    liveCashoutDelay: number;
+   liveRollbackBucketSecs: number;
+   numNettingOperators: number;
+   nettingOperators: Address[];
 };
 
 /** MM list PDA header (`MM_LIST_PDA_DISCRIMINATOR`). */
@@ -393,6 +436,20 @@ export type MmEncumbranceAccountData = {
    bump: number;
    encumbrance: bigint;
    openCashoutTickets: number;
+   portfolioMode: number;
+   seq: bigint;
+   logHash: Uint8Array;
+   openTotalPayout: bigint;
+   cumPayoutAdded: bigint;
+   cumPayoutsPaid: bigint;
+   verifiedSeq: bigint;
+   verifiedLogHash: Uint8Array;
+   lastVerifiedTs: number;
+   snapSeq: bigint;
+   snapLogHash: Uint8Array;
+   snapCumPayoutAdded: bigint;
+   snapCumPayoutsPaid: bigint;
+   snapTs: number;
 };
 
 /** MM `["config"]` PDA under the SPAMM program (`MM_ACCOUNT_CONFIG_DISCRIMINATOR`). */
@@ -461,6 +518,7 @@ export const CASHOUT_ACCOUNT_HEADER_LEN =
    U64_LEN +
    U64_LEN +
    U32_LEN +
+   U32_LEN +
    2 +
    EVENT_GAME_STATE_LEN +
    2 +
@@ -486,9 +544,13 @@ export const CASHOUT_PARLAY_HEADER_LEN =
    U64_LEN +
    U64_LEN +
    U32_LEN +
+   U32_LEN +
+   U64_LEN +
    1 +
    ADDRESS_LEN +
-   1;
+   1 +
+   1 +
+   U64_LEN;
 export const CASHOUT_PARLAY_LEG_WIRE_LEN =
    MARKET_ID_WIRE_SIZE + 1 + 2 + EVENT_GAME_STATE_LEN + 2 + EVENT_GAME_STATE_LEN + U32_LEN + 1;
 export const CASHOUT_PARLAY_ACCOUNT_MIN_LEN =
@@ -707,6 +769,7 @@ export type CashoutAccountData = {
    amount: bigint;
    payout: bigint;
    timestamp: number;
+   rollbackDeadline: number;
    origEventStateSequence: number;
    origEventGameState: EventGameState;
    cashoutEventStateSequence: number;
@@ -738,9 +801,13 @@ export type CashoutParlayAccountData = {
    amount: bigint;
    payout: bigint;
    timestamp: number;
+   rollbackDeadline: number;
+   lateRolledBackMask: bigint;
    result: BetResult;
    originalFillerAddress: Address;
    numLegs: number;
+   nettingModeFlags: number;
+   nettedGridProfit: bigint;
    legs: CashoutParlayLeg[];
 };
 
@@ -1018,15 +1085,208 @@ export type FillParlayIxData = {
    legs: ParlayLegSel[];
 };
 
-export type AddLineToNettingIxData = {
+export type NettingScopeIxData = {
    eventId: EventId;
+   period: number;
    operator: Address;
    mint: Address;
-   period: number;
-   mkt: number;
 };
 
-export type RemoveLineFromNettingIxData = AddLineToNettingIxData;
+export type CreateNettingIxData = NettingScopeIxData & {
+   nettingKind: NettingKind;
+};
+
+export const EVENT_RESULT_DISCRIMINATOR = 14;
+export const EVENT_RESULT_LEN = 1 + 1 + 1 + 2 + 2 + U32_LEN;
+export const MARKET_RESULT_DISCRIMINATOR = 15;
+export const MARKET_RESULT_LEN = 1 + 1 + 1 + 1 + U32_LEN;
+
+export enum EventResultStatus {
+   Pending = 0,
+   Final = 1,
+   Cancelled = 2,
+}
+
+export type EventResultAccountData = {
+   discriminator: number;
+   bump: number;
+   status: EventResultStatus;
+   homeScore: number;
+   awayScore: number;
+   finalizedAt: number;
+};
+
+export enum MarketResultStatus {
+   Resolved = 1,
+   Cancelled = 2,
+   Push = 3,
+   HalfWin = 4,
+}
+
+export type MarketResultAccountData = {
+   discriminator: number;
+   bump: number;
+   status: MarketResultStatus;
+   winningSide: number;
+   finalizedAt: number;
+};
+
+export const POST_EVENT_RESULT_IX_LEN = EVENT_ID_WIRE_SIZE + ADDRESS_LEN + 1 + 1 + 2 + 2;
+export const POST_MARKET_RESULT_IX_LEN = EVENT_ID_WIRE_SIZE + ADDRESS_LEN + U64_LEN + 2 + 1 + 1 + 1;
+
+export type PostEventResultIxData = {
+   eventId: EventId;
+   operator: Address;
+   period: number;
+   status: EventResultStatus;
+   homeScore: number;
+   awayScore: number;
+};
+
+export type PostMarketResultIxData = {
+   eventId: EventId;
+   operator: Address;
+   player: bigint;
+   mkt: number;
+   period: number;
+   status: MarketResultStatus;
+   winningSide: number;
+};
+
+export const ACTIVE_BOOK_ROWS_DISCRIMINATOR = 17;
+export const ACTIVE_BOOK_LEGS_DISCRIMINATOR = 18;
+export const PROOF_SESSION_DISCRIMINATOR = 19;
+
+export const ACTIVE_BOOK_HEADER_LEN =
+   1 + 1 + U64_LEN + 32 + 1 + 1 + MAX_BOOK_OPERATORS * ADDRESS_LEN + 2 + 2 + U32_LEN;
+export const ACTIVE_BOOK_LEGS_HEADER_LEN = 2;
+export const BOOK_ROW_LEN = 32 + U64_LEN + U64_LEN + U64_LEN + U32_LEN + 1 + 1 + 2;
+export const BOOK_LEG_LEN = EVENT_ID_WIRE_SIZE + U64_LEN + 2 + 1 + 1 + 1 + U32_LEN + U32_LEN;
+export const STACK_FRAME_LEN = 32 + 32 + 32 + MAX_FRAME_DROPS * U32_LEN + MAX_FRAME_DROPS + 1 + 7;
+export const PROOF_SESSION_LEN =
+   1 +
+   1 +
+   ADDRESS_LEN +
+   U32_LEN +
+   U32_LEN +
+   U64_LEN +
+   U64_LEN +
+   (MAX_BOOK_ROWS / 64) * U64_LEN +
+   1 +
+   U64_LEN +
+   2 +
+   MAX_ISLAND_ROWS * 2 +
+   1 +
+   MAX_STACK_DEPTH * STACK_FRAME_LEN;
+
+export const GROW_ACTIVE_BOOK_IX_LEN = U32_LEN + U32_LEN;
+
+export type BookRow = {
+   ticketTypeHash: Uint8Array;
+   stake: bigint;
+   reservedProfit: bigint;
+   modifiedWinMaxProfit: bigint;
+   legStart: number;
+   numLegs: number;
+   flags: number;
+};
+
+export type ActiveBookRowsAccountData = {
+   discriminator: number;
+   bump: number;
+   syncedSeq: bigint;
+   syncedLogHash: Uint8Array;
+   sessionLocked: boolean;
+   numOperators: number;
+   operators: Address[];
+   numRows: number;
+   liveRows: number;
+   legPoolLen: number;
+   rows: BookRow[];
+};
+
+export type BookLeg = {
+   eventId: EventId;
+   player: bigint;
+   mkt: number;
+   period: number;
+   operatorIdx: number;
+   side: number;
+   rollbackDeadline: number;
+   oddsScaled: bigint;
+};
+
+export type ActiveBookLegsAccountData = {
+   discriminator: number;
+   bump: number;
+   legs: BookLeg[];
+};
+
+export type StackFrame = {
+   fullMask: bigint[];
+   modMask: bigint[];
+   stakeOnlyMask: bigint[];
+   dropLegs: number[];
+   dropMeta: Uint8Array;
+   numDrops: number;
+};
+
+export type ProofSessionAccountData = {
+   discriminator: number;
+   bump: number;
+   payer: Address;
+   startedAt: number;
+   snapTs: number;
+   snapSeq: bigint;
+   runningTotalC: bigint;
+   coveredMask: bigint[];
+   islandActive: boolean;
+   islandCapC: bigint;
+   islandLen: number;
+   islandRows: number[];
+   stackLen: number;
+   stack: StackFrame[];
+};
+
+export type GrowActiveBookIxData = {
+   addRowsBytes: number;
+   addLegsBytes: number;
+};
+
+export type DeltaAddNewLeg = {
+   eventId: EventId;
+   player: bigint;
+   mkt: number;
+   period: number;
+   operator: Address;
+   side: number;
+   rollbackDeadline: number;
+   oddsScaled: bigint;
+};
+
+export type DeltaOp =
+   | { op: 'addExisting'; rowIdx: number; stake: bigint; reservedProfit: bigint }
+   | {
+        op: 'addNew';
+        kind: number;
+        stake: bigint;
+        reservedProfit: bigint;
+        legs: DeltaAddNewLeg[];
+     }
+   | { op: 'remove'; rowIdx: number; stake: bigint; reservedProfit: bigint };
+
+export type StartIslandIxData = {
+   islandCapC: bigint;
+   rowIndices: number[];
+};
+
+export type TreeOp =
+   | { op: 'splitMarket'; localRow: number; legIdx: number }
+   | { op: 'leafSum' }
+   | { op: 'leafCliques'; groupMasks: bigint[][] }
+   | { op: 'leafEventGrid'; localRow: number; legIdx: number }
+   | { op: 'leafEventStaircase'; localRow: number; legIdx: number }
+   | { op: 'leafFightGrid'; localRow: number; legIdx: number };
 
 export type GetQuoteIxData = {
    instructionDiscriminator: number;
@@ -1141,6 +1401,7 @@ export type DecodedAggregatorInstruction =
    | { kind: 'initProgram' }
    | { kind: 'changeConfigStatus'; status: 0 | 1 }
    | { kind: 'setLiveCashoutDelay'; liveCashoutDelay: number }
+   | { kind: 'setLiveRollbackBucketSecs'; liveRollbackBucketSecs: number }
    | { kind: 'registerMm' }
    | { kind: 'deregisterMm' }
    | { kind: 'initFreebetIssuer' }
@@ -1173,25 +1434,40 @@ export type DecodedAggregatorInstruction =
    | { kind: 'getMarketQuotesProxy'; data: FillBetIxData }
    | { kind: 'getCashoutQuoteProxy'; data: FillCashoutIxData }
    | { kind: 'getParlayCashoutQuoteProxy'; data: FillParlayCashoutIxData }
-   | { kind: 'gradeBets'; betResults: Uint8Array }
-   | { kind: 'gradeParlay'; legGradeMask: Uint8Array }
+   | { kind: 'postEventResult'; data: PostEventResultIxData }
+   | { kind: 'postMarketResult'; data: PostMarketResultIxData }
+   | { kind: 'rollbackBet'; legIndices: Uint8Array }
+   | { kind: 'applyResultsToParlay'; legIndices: Uint8Array }
+   | { kind: 'closeOldResult' }
    | { kind: 'settleBet' }
-   | { kind: 'settleParlay' }
+   | { kind: 'settleParlay'; earlyLossLegIdx?: number }
    | { kind: 'settleFreebet' }
-   | { kind: 'settleFreebetParlay' }
+   | { kind: 'settleFreebetParlay'; earlyLossLegIdx?: number }
    | { kind: 'settleBoostedBet' }
-   | { kind: 'settleBoostedParlay' }
-   | { kind: 'createNettingAccount'; eventId: EventId; operator: Address; mint: Address }
-   | { kind: 'addLineToNettingAccount'; data: AddLineToNettingIxData }
-   | { kind: 'removeLineFromNettingAccount'; data: RemoveLineFromNettingIxData }
-   | { kind: 'closeNettingAccount'; eventId: EventId; operator: Address; mint: Address }
+   | { kind: 'settleBoostedParlay'; earlyLossLegIdx?: number }
+   | { kind: 'createNettingAccount'; data: CreateNettingIxData }
+   | { kind: 'closeNettingAccount'; data: NettingScopeIxData }
+   | { kind: 'setNettingOperatorApproved'; operator: Address; approved: boolean }
+   | { kind: 'setVaultPortfolioMode'; portfolioMode: 0 | 1 }
+   | { kind: 'growActiveBook'; data: GrowActiveBookIxData }
+   | { kind: 'compactActiveBook' }
+   | { kind: 'closeActiveBook' }
+   | { kind: 'snapshotPortfolio' }
+   | { kind: 'applyLogDelta'; ops: DeltaOp[] }
+   | { kind: 'startProofSession' }
+   | { kind: 'startIsland'; data: StartIslandIxData }
+   | { kind: 'stepVerifyTree'; ops: TreeOp[] }
+   | { kind: 'finalizeProofSession' }
+   | { kind: 'abortProofSession' }
    | { kind: 'setMmBlacklist'; blacklisted: boolean }
    | { kind: 'withdrawFromLiabilityAccount'; amount: bigint }
    | { kind: 'message'; message: Uint8Array }
+   | { kind: 'migrateMmEncumbrance' }
+   | { kind: 'migrateConfigPda' }
    | { kind: 'writeArbitraryData'; data: Uint8Array }
    | { kind: 'forceClosePda' };
 
-export type DecodedAccountData = 
+export type DecodedAccountData =
    | { kind: 'betAccount'; data: BetAccountData }
    | { kind: 'parlayBetAccount'; data: ParlayBetAccountData }
    | { kind: 'mmListAccount'; data: MmListAccountData }
@@ -1204,4 +1480,9 @@ export type DecodedAccountData =
    | { kind: 'cashoutParlayAccount'; data: CashoutParlayAccountData }
    | { kind: 'freebetIssuerAccount'; data: FreebetIssuerAccountData }
    | { kind: 'freebetAccount'; data: FreebetAccountData }
-   | { kind: 'boostAccount'; data: BoostAccountData };
+   | { kind: 'boostAccount'; data: BoostAccountData }
+   | { kind: 'eventResultAccount'; data: EventResultAccountData }
+   | { kind: 'marketResultAccount'; data: MarketResultAccountData }
+   | { kind: 'activeBookRowsAccount'; data: ActiveBookRowsAccountData }
+   | { kind: 'activeBookLegsAccount'; data: ActiveBookLegsAccountData }
+   | { kind: 'proofSessionAccount'; data: ProofSessionAccountData };

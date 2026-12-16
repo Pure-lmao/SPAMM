@@ -1,8 +1,8 @@
-use pinocchio::{AccountView, ProgramResult, error::ProgramError, sysvars::clock::Clock};
+use pinocchio::{AccountView, Address, ProgramResult, error::ProgramError, sysvars::clock::Clock};
 
 use crate::{
    readers::read_u64_le_unchecked,
-   state::{MmInfoHeader, other::MmEncumbrancePdaData},
+   state::{ConfigPdaData, MmInfoHeader, MmEncumbrancePdaData},
 };
 
 /// Token account `amount` field (assumes a verified SPL token account layout).
@@ -28,18 +28,51 @@ pub fn get_open_cashout_tickets(encumbrance_pda: &AccountView) -> Result<u32, Pr
    MmEncumbrancePdaData::read_open_cashout_tickets(data)
 }
 
+/// Vault netting mode (`0` = grids/staircases, `1` = portfolio streaming proofs).
+pub fn get_portfolio_mode(encumbrance_pda: &AccountView) -> Result<u8, ProgramError> {
+   let data = unsafe {
+      core::slice::from_raw_parts(encumbrance_pda.data_ptr(), encumbrance_pda.data_len())
+   };
+   MmEncumbrancePdaData::read_portfolio_mode(data)
+}
+
+/// Gross open total payout (`stake + reserved_profit`) tracked in Mode 1.
+pub fn get_open_total_payout(encumbrance_pda: &AccountView) -> Result<u64, ProgramError> {
+   let data = unsafe {
+      core::slice::from_raw_parts(encumbrance_pda.data_ptr(), encumbrance_pda.data_len())
+   };
+   MmEncumbrancePdaData::read_open_total_payout(data)
+}
+
+/// Configured live rollback bucket size (seconds) on `config_pda`.
+pub fn get_live_rollback_bucket_secs(config_pda: &AccountView) -> Result<u32, ProgramError> {
+   let data = unsafe { core::slice::from_raw_parts(config_pda.data_ptr(), config_pda.data_len()) };
+   ConfigPdaData::read_live_rollback_bucket_secs(data)
+}
+
+/// True if `operator` is approved for netting on `config_pda`.
+pub fn is_netting_operator_approved(
+   config_pda: &AccountView,
+   operator: &Address,
+) -> Result<bool, ProgramError> {
+   let data = unsafe { core::slice::from_raw_parts(config_pda.data_ptr(), config_pda.data_len()) };
+   ConfigPdaData::is_netting_operator_approved(data, operator)
+}
+
 /// Adjust `open_cashout_tickets` on `encumbrance_pda` by `delta` (`+1` open, `-1` close).
 pub fn bump_open_cashout_tickets(encumbrance_pda: &AccountView, delta: i32) -> ProgramResult {
-   let cur = get_open_cashout_tickets(encumbrance_pda)?;
+   let mut pda = *encumbrance_pda;
+   let mut raw = pda.try_borrow_mut()?;
+   let view = MmEncumbrancePdaData::view_checked_mut(raw.as_mut())?;
+   let cur = view.open_cashout_tickets();
    let next = if delta >= 0 {
       cur.checked_add(delta as u32)
    } else {
       cur.checked_sub((-delta) as u32)
    }
    .ok_or(ProgramError::ArithmeticOverflow)?;
-   let mut pda = *encumbrance_pda;
-   let data = unsafe { core::slice::from_raw_parts_mut(pda.data_mut_ptr(), pda.data_len()) };
-   MmEncumbrancePdaData::write_open_cashout_tickets(data, next)
+   view.set_open_cashout_tickets(next)?;
+   Ok(())
 }
 
 /// Open vault counter on an MM info PDA.
@@ -51,17 +84,16 @@ pub fn get_open_vaults(mm_info_pda: &AccountView) -> Result<u8, ProgramError> {
 }
 
 /// Adjust `open_vaults` on `mm_info_pda` by `delta` (`+1` open, `-1` close).
-pub fn bump_open_vaults(mm_info_pda: &AccountView, delta: i8) -> ProgramResult {
-   let cur = get_open_vaults(mm_info_pda)?;
+pub fn bump_open_vaults(mm_info_pda: &mut AccountView, delta: i8) -> ProgramResult {
+   let mut raw = mm_info_pda.try_borrow_mut()?;
+   let cur = MmInfoHeader::read_open_vaults(raw.as_ref())?;
    let next = if delta >= 0 {
       cur.checked_add(delta as u8)
    } else {
       cur.checked_sub((-delta) as u8)
    }
    .ok_or(ProgramError::ArithmeticOverflow)?;
-   let mut pda = *mm_info_pda;
-   let data = unsafe { core::slice::from_raw_parts_mut(pda.data_mut_ptr(), pda.data_len()) };
-   MmInfoHeader::write_open_vaults(data, next)
+   MmInfoHeader::write_open_vaults(raw.as_mut(), next)
 }
 
 /// Unix timestamp from the clock sysvar account.

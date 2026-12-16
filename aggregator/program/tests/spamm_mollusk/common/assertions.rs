@@ -13,22 +13,22 @@ use spamm_aggregator::helpers::{calc_potential_profit, calc_potential_payout};
 use spamm_aggregator::state::account_bet::{
    BetAccountData, BetAccountHeader, BetFiller, BetResult,
 };
-use spamm_aggregator::state::account_netting::NETTING_ACCOUNT_ALLOC_LEN;
+use spamm_aggregator::state::account_netting::{
+   DYN2D_PEAK_OFFSET, FIGHT_GRID_PEAK_OFFSET, FIXED_GRID_PEAK_OFFSET, NETTING_CANCEL_PAYOUT_OFFSET,
+   NETTING_COMMON_HEADER_LEN, NETTING_PDA_DISCRIMINATOR, SEP1D_M_PEAK_OFFSET, SEP1D_T_PEAK_OFFSET,
+   initial_netting_alloc_len,
+};
 use spamm_aggregator::state::account_parlay_bet::{
    ParlayBetAccountData, ParlayBetAccountHeader, PARLAY_BET_ACCOUNT_DISCRIMINATOR,
 };
-use spamm_aggregator::state::other::{
+use spamm_aggregator::state::{
    CONFIG_PDA_DISCRIMINATOR, CONFIG_PDA_LEN, ConfigPdaData, MM_ENCUMBRANCE_PDA_DISCRIMINATOR,
    MM_ENCUMBRANCE_PDA_LEN, MM_LIST_HEADER_LEN, MM_LIST_PDA_DISCRIMINATOR, MM_LIST_ENTRY_LEN,
    MmEncumbrancePdaData, MmListPdaData,
 };
 use spamm_aggregator::state::{
-   CashoutAccountData, CashoutAccountHeader, EventId, MarketId, NETTING_HEADER_LEN, NETTING_LINE_LEN,
-   NETTING_PDA_DISCRIMINATOR, ParlayLegWire,
+   CashoutAccountData, CashoutAccountHeader, EventId, MarketId, NettingKind, ParlayLegWire,
 };
-
-/// First `i64` header liability (`home`) after `discriminator` + `bump` + wire `EventId`.
-const NETTING_HEADER_HOME_OFFSET: usize = 2 + EventId::WIRE_SIZE;
 
 use super::env::Env;
 use super::fixtures::{
@@ -193,98 +193,88 @@ pub fn assert_encumbrance_discriminator(env: &Env, enc: &Pubkey) {
    assert_eq!(acct.data[0], MM_ENCUMBRANCE_PDA_DISCRIMINATOR);
 }
 
-/// Header + line count from netting PDA (must be initialised).
-pub fn read_netting_lines_snapshot(env: &Env, netting_pda: &Pubkey) -> (u8, Vec<(u8, u16)>) {
+pub fn read_encumbrance_mode(env: &Env, enc_pda: &Pubkey) -> u8 {
+   let acct = env.get_account(enc_pda).unwrap_or_else(|| panic!("missing encumbrance {enc_pda}"));
+   assert_eq!(acct.data.len(), MM_ENCUMBRANCE_PDA_LEN);
+   MmEncumbrancePdaData::read_portfolio_mode(&acct.data).expect("read portfolio_mode")
+}
+
+/// Mode 1 open_total_payout: sum of (stake + reserved_profit) over every open filler.
+pub fn read_open_total_payout(env: &Env, enc_pda: &Pubkey) -> u64 {
+   let acct = env.get_account(enc_pda).unwrap_or_else(|| panic!("missing encumbrance {enc_pda}"));
+   assert_eq!(acct.data.len(), MM_ENCUMBRANCE_PDA_LEN);
+   MmEncumbrancePdaData::read_open_total_payout(&acct.data).expect("read open_total_payout")
+}
+
+fn read_u64_le(data: &[u8], off: usize) -> u64 {
+   u64::from_le_bytes(data[off..off + 8].try_into().unwrap())
+}
+
+pub fn read_netting_peak_bytes(data: &[u8]) -> u64 {
+   let kind = NettingKind::from_u8(data[2]).expect("netting kind");
+   match kind {
+      NettingKind::FixedScorelineGrid => read_u64_le(data, FIXED_GRID_PEAK_OFFSET),
+      NettingKind::Dynamic2DStaircase => read_u64_le(data, DYN2D_PEAK_OFFSET),
+      NettingKind::Separate1DStaircases => {
+         read_u64_le(data, SEP1D_M_PEAK_OFFSET) + read_u64_le(data, SEP1D_T_PEAK_OFFSET)
+      }
+      NettingKind::FightGrid => read_u64_le(data, FIGHT_GRID_PEAK_OFFSET),
+   }
+}
+
+/// Event-cancel bucket (sum of refundable stakes) stored in the netting header.
+pub fn read_netting_cancel_payout(env: &Env, netting_pda: &Pubkey) -> u64 {
    let acct = env
       .get_account(netting_pda)
       .unwrap_or_else(|| panic!("missing netting {netting_pda}"));
-   assert!(acct.data.len() >= NETTING_HEADER_LEN);
-   assert_eq!(acct.data[0], NETTING_PDA_DISCRIMINATOR);
-   let n = acct.data[NETTING_HEADER_LEN - 1];
-   let mut lines = Vec::with_capacity(n as usize);
-   let lines_start = NETTING_HEADER_LEN;
-   for i in 0..(n as usize) {
-      let off = lines_start + i * NETTING_LINE_LEN;
-      let period = acct.data[off];
-      let mkt = u16::from_le_bytes(acct.data[off + 1..off + 3].try_into().unwrap());
-      lines.push((period, mkt));
-   }
-   (n, lines)
+   read_u64_le(&acct.data, NETTING_CANCEL_PAYOUT_OFFSET)
 }
 
-/// Soccer 1X2 header open profit (`open_home` / `open_away` / `open_draw`) plus sorted line rows.
-pub fn read_netting_soccer_header_and_lines(
+/// Effective Mode 0 reservation: `max(grid peak, event-cancel payout)`.
+pub fn read_netting_effective_peak(env: &Env, netting_pda: &Pubkey) -> u64 {
+   let (_, peak) = read_netting_kind_and_peak(env, netting_pda);
+   peak.max(read_netting_cancel_payout(env, netting_pda))
+}
+
+pub fn read_netting_kind_and_peak(env: &Env, netting_pda: &Pubkey) -> (NettingKind, u64) {
+   let acct = env
+      .get_account(netting_pda)
+      .unwrap_or_else(|| panic!("missing netting {netting_pda}"));
+   assert!(acct.data.len() >= NETTING_COMMON_HEADER_LEN);
+   assert_eq!(acct.data[0], NETTING_PDA_DISCRIMINATOR);
+   let kind = NettingKind::from_u8(acct.data[2]).expect("netting kind");
+   let peak = read_netting_peak_bytes(&acct.data);
+   (kind, peak)
+}
+
+pub fn assert_netting_pda_initialized(
    env: &Env,
    netting_pda: &Pubkey,
-) -> ([i64; 3], Vec<(u8, u16, i64, i64)>) {
-   let acct = env
-      .get_account(netting_pda)
-      .unwrap_or_else(|| panic!("missing netting {netting_pda}"));
-   assert!(acct.data.len() >= NETTING_HEADER_LEN, "netting header");
-   assert_eq!(acct.data[0], NETTING_PDA_DISCRIMINATOR);
-   let n = acct.data[NETTING_HEADER_LEN - 1];
-   assert!(
-      acct.data.len() >= NETTING_HEADER_LEN + (n as usize) * NETTING_LINE_LEN,
-      "netting alloc len"
-   );
-   let mut ft = [0i64; 3];
-   for (i, slot) in ft.iter_mut().enumerate() {
-      let off = NETTING_HEADER_HOME_OFFSET + i * 8;
-      *slot = i64::from_le_bytes(acct.data[off..off + 8].try_into().unwrap());
-   }
-   let mut out = Vec::with_capacity(n as usize);
-   let lines_start = NETTING_HEADER_LEN;
-   for i in 0..(n as usize) {
-      let off = lines_start + i * NETTING_LINE_LEN;
-      let period = acct.data[off];
-      let mkt = u16::from_le_bytes(acct.data[off + 1..off + 3].try_into().unwrap());
-      let o0 = i64::from_le_bytes(acct.data[off + 3..off + 11].try_into().unwrap());
-      let o1 = i64::from_le_bytes(acct.data[off + 11..off + 19].try_into().unwrap());
-      out.push((period, mkt, o0, o1));
-   }
-   (ft, out)
-}
-
-pub fn assert_netting_pda_initialized(env: &Env, netting_pda: &Pubkey, expected_event_id: &EventId) {
+   expected_event_id: &EventId,
+   expected_period: u8,
+   expected_kind: NettingKind,
+) {
    let acct = env
       .get_account(netting_pda)
       .unwrap_or_else(|| panic!("missing netting {netting_pda}"));
    assert_eq!(acct.owner, agg_program_id(), "netting owner");
    assert_eq!(
       acct.data.len(),
-      NETTING_ACCOUNT_ALLOC_LEN,
+      initial_netting_alloc_len(expected_kind, expected_event_id.sport),
       "netting space"
    );
    assert_eq!(acct.data[0], NETTING_PDA_DISCRIMINATOR);
+   assert_eq!(acct.data[2], expected_kind as u8, "netting kind");
+   assert_eq!(acct.data[3], expected_period, "netting period");
    let wire = expected_event_id.as_wire_bytes();
-   let ev_end = 2 + EventId::WIRE_SIZE;
-   assert_eq!(&acct.data[2..ev_end], wire.as_slice(), "netting event_id");
-   assert_eq!(acct.data[NETTING_HEADER_LEN - 1], 0, "number_of_lines");
-   let home = i64::from_le_bytes(
-      acct.data[NETTING_HEADER_HOME_OFFSET..NETTING_HEADER_HOME_OFFSET + 8]
-         .try_into()
-         .unwrap(),
-   );
-   let away = i64::from_le_bytes(
-      acct.data[NETTING_HEADER_HOME_OFFSET + 8..NETTING_HEADER_HOME_OFFSET + 16]
-         .try_into()
-         .unwrap(),
-   );
-   let draw = i64::from_le_bytes(
-      acct.data[NETTING_HEADER_HOME_OFFSET + 16..NETTING_HEADER_HOME_OFFSET + 24]
-         .try_into()
-         .unwrap(),
-   );
-   assert_eq!(home, 0);
-   assert_eq!(away, 0);
-   assert_eq!(draw, 0);
+   assert_eq!(&acct.data[4..4 + EventId::WIRE_SIZE], wire.as_slice(), "netting event_id");
+   assert_eq!(read_netting_peak_bytes(&acct.data), 0);
 }
 
 /// Token + encumbrance checks after a single-MM `fill_bet` with full fill from one quote.
 pub fn assert_fill_bet_single_mm_economics(
    env: &Env,
    bet_pda: &Pubkey,
-   bet_ata: &Pubkey,
    expected_market: MarketId,
    user_collateral_pre: u64,
    enc_pre: i64,
@@ -304,15 +294,14 @@ pub fn assert_fill_bet_single_mm_economics(
       read_token_balance(env, &user_collateral_ata()),
       user_collateral_pre.saturating_sub(b.amount)
    );
-   assert_eq!(read_token_balance(env, bet_ata), b.amount);
-   assert_eq!(
-      read_encumbrance(env, &encumbrance_pda()),
-      enc_pre + exp_profit as i64
-   );
+   // Unnetted fill: encumbrance grows by the full total payout (stake + profit); the stake itself
+   // is pooled straight into the MM liability ATA.
+   let enc_post = read_encumbrance(env, &encumbrance_pda());
+   assert_eq!(enc_post, enc_pre + (b.amount + exp_profit) as i64);
    let liab = read_token_balance(env, &liability_token_ata());
    assert!(
-      liab >= exp_profit,
-      "liability ATA should hold at least the posted profit {exp_profit}, got {liab}"
+      liab as i64 >= enc_post,
+      "liability ATA {liab} must cover encumbrance {enc_post} (stake pooled + MM top-up)"
    );
 }
 
@@ -363,10 +352,12 @@ pub fn assert_parlay_after_fill(
    let mut fa = [0u8; ADDRESS_LEN];
    fa.copy_from_slice(p.filler_address.as_ref());
    assert_eq!(Pubkey::new_from_array(fa), mm_program_id());
+   // Unnetted parlay: encumbrance reserves the full payout (stake pooled + MM profit).
    assert_eq!(
       read_encumbrance(env, enc_pda),
-      enc_before + exp_profit as i64
+      enc_before + exp_payout as i64
    );
+   assert!(exp_payout >= exp_profit);
 }
 
 pub fn clone_account_stub() -> Account {

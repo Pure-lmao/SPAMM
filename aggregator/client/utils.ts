@@ -20,8 +20,6 @@ function formatAddressAsRustNewFromArrayBody(address: Address): string {
    const bytes = convertAddressToArray(address);
    return `${Array.from(bytes, b => `0x${b.toString(16).padStart(2, '0')}`).join(', ')},`;
 }
-// const [addr] = await getMmParlayQuoteBufferPda("WCMM5EzCxZAEC3JhMa7zt3mTJ6jUGJCf7BB26Tw87jr" as Address);
-// console.log(addr);
 // console.log(formatAddressAsRustNewFromArrayBody("9cg4mZSLwjtL3D2JBhockpfw7kprmrXxcg6K5Um68Pga" as Address));
 
 const pkString = '';

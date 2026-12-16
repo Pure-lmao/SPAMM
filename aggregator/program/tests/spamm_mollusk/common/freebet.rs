@@ -9,7 +9,8 @@ use spamm_aggregator::instructions::{
    FillBetIxData, FillParlayIxData, FillRfqBetIxData, FillRfqParlayIxData, FILL_BET_IX_DATA_LEN,
    FILL_RFQ_BET_IX_DATA_LEN, FREEBET_FILL_BET_IX_DISCRIMINATOR, FREEBET_FILL_PARLAY_IX_DISCRIMINATOR,
    FREEBET_FILL_RFQ_BET_IX_DISCRIMINATOR, FREEBET_FILL_RFQ_PARLAY_IX_DISCRIMINATOR,
-   CREATE_PROMO_ISSUER_ATA_IX_DISCRIMINATOR, INIT_PROMO_ISSUER_IX_DISCRIMINATOR, ISSUE_FREEBET_IX_DISCRIMINATOR, ISSUE_FREEBET_IX_HEADER_LEN,
+   CLOSE_PROMO_ISSUER_ATA_IX_DISCRIMINATOR, CREATE_PROMO_ISSUER_ATA_IX_DISCRIMINATOR,
+   INIT_PROMO_ISSUER_IX_DISCRIMINATOR, ISSUE_FREEBET_IX_DISCRIMINATOR, ISSUE_FREEBET_IX_HEADER_LEN,
    IssueFreebetIxData, REMOVE_PROMO_ISSUER_IX_DISCRIMINATOR, REVOKE_FREEBET_IX_DISCRIMINATOR,
    SETTLE_FREEBET_IX_DISCRIMINATOR, SETTLE_FREEBET_PARLAY_IX_DISCRIMINATOR,
    WITHDRAW_FREEBET_FUNDS_IX_DISCRIMINATOR,
@@ -24,7 +25,6 @@ use super::fill::{
    fill_bet_metas_one_mm, fill_parlay_metas, fill_rfq_bet_metas, fill_rfq_parlay_metas,
 };
 use super::fixtures::*;
-use super::settle::{settle_bet_metas, settle_parlay_metas};
 
 pub const FREEBET_ID_BASIC: u32 = 7;
 pub const FREEBET_EXPIRY: u32 = 1_000_000;
@@ -150,6 +150,21 @@ pub fn create_promo_issuer_ata_instruction() -> Instruction {
    )
 }
 
+pub fn close_promo_issuer_ata_instruction() -> Instruction {
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &[CLOSE_PROMO_ISSUER_ATA_IX_DISCRIMINATOR],
+      vec![
+         AccountMeta::new(issuer_auth(), true),
+         AccountMeta::new_readonly(issuer_pda(), false),
+         AccountMeta::new(issuer_ata(), false),
+         AccountMeta::new(issuer_auth_ata(), false),
+         AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new_readonly(token::ID, false),
+      ],
+   )
+}
+
 pub fn remove_freebet_issuer_instruction() -> Instruction {
    Instruction::new_with_bytes(
       agg_program_id(),
@@ -257,7 +272,6 @@ pub fn freebet_fill_bet_instruction(
    freebet_id: u32,
    data: &FillBetIxData,
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    market: &MarketId,
    mm_netting: Pubkey,
 ) -> Instruction {
@@ -267,7 +281,7 @@ pub fn freebet_fill_bet_instruction(
       agg_program_id(),
       &prefix_u32(FREEBET_FILL_BET_IX_DISCRIMINATOR, freebet_id, &payload),
       splice_freebet_accounts(
-         fill_bet_metas_one_mm(bet_pda, bet_ata, market, mm_netting),
+         fill_bet_metas_one_mm(bet_pda, market, mm_netting),
          freebet_id,
       ),
    )
@@ -277,7 +291,6 @@ pub fn freebet_fill_parlay_instruction(
    freebet_id: u32,
    payload: &FillParlayIxData,
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    markets: &[MarketId],
 ) -> Instruction {
    let n = payload.num_legs as usize;
@@ -287,7 +300,7 @@ pub fn freebet_fill_parlay_instruction(
    Instruction::new_with_bytes(
       agg_program_id(),
       &prefix_u32(FREEBET_FILL_PARLAY_IX_DISCRIMINATOR, freebet_id, &wire),
-      splice_freebet_accounts(fill_parlay_metas(bet_pda, bet_ata, markets), freebet_id),
+      splice_freebet_accounts(fill_parlay_metas(bet_pda, markets), freebet_id),
    )
 }
 
@@ -296,7 +309,6 @@ pub fn freebet_fill_rfq_bet_instruction(
    data: &FillRfqBetIxData,
    signature: &[u8; 64],
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    market: &MarketId,
    mm_netting: Pubkey,
 ) -> Instruction {
@@ -307,7 +319,7 @@ pub fn freebet_fill_rfq_bet_instruction(
       agg_program_id(),
       &prefix_u32(FREEBET_FILL_RFQ_BET_IX_DISCRIMINATOR, freebet_id, &payload),
       splice_freebet_accounts(
-         fill_rfq_bet_metas(bet_pda, bet_ata, market, mm_netting),
+         fill_rfq_bet_metas(bet_pda, market, mm_netting),
          freebet_id,
       ),
    )
@@ -318,7 +330,6 @@ pub fn freebet_fill_rfq_parlay_instruction(
    payload: &FillRfqParlayIxData,
    signature: &[u8; 64],
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
 ) -> Instruction {
    let n = payload.num_legs as usize;
    let wire_len = FillRfqParlayIxData::wire_len(n);
@@ -329,28 +340,45 @@ pub fn freebet_fill_rfq_parlay_instruction(
    Instruction::new_with_bytes(
       agg_program_id(),
       &prefix_u32(FREEBET_FILL_RFQ_PARLAY_IX_DISCRIMINATOR, freebet_id, &wire),
-      splice_freebet_accounts(fill_rfq_parlay_metas(bet_pda, bet_ata), freebet_id),
+      splice_freebet_accounts(fill_rfq_parlay_metas(bet_pda), freebet_id),
    )
 }
 
-pub fn settle_freebet_instruction(bet_pda: Pubkey, bet_ata: Pubkey, freebet_id: u32) -> Instruction {
-   let mut metas = settle_bet_metas(bet_pda, bet_ata, 0);
-   // settle_freebet has its own account list (no cashout escrow / dest encumbrance).
-   metas.remove(10);
-   metas.remove(9);
-   metas.splice(
-      6..6,
-      [
-         AccountMeta::new(issuer_auth(), false),
-         AccountMeta::new(issuer_pda(), false),
-         AccountMeta::new(issuer_ata(), false),
-         AccountMeta::new(freebet_pda(freebet_id), false),
-      ],
-   );
-   metas.insert(
-      13,
+pub fn settle_freebet_instruction(bet_pda: Pubkey, freebet_id: u32) -> Instruction {
+   settle_freebet_instruction_with_result(
+      bet_pda,
+      freebet_id,
+      solana_sdk_ids::system_program::ID,
+   )
+}
+
+pub fn settle_freebet_instruction_with_result(
+   bet_pda: Pubkey,
+   freebet_id: u32,
+   result_pda: Pubkey,
+) -> Instruction {
+   let sys = solana_sdk_ids::system_program::ID;
+   let metas = vec![
+      AccountMeta::new(user(), true),
+      AccountMeta::new(bet_pda, false),
+      AccountMeta::new(bet_feepayer(), false),
+      AccountMeta::new_readonly(user(), false),
+      AccountMeta::new(user_collateral_ata(), false),
+      AccountMeta::new(issuer_auth(), false),
+      AccountMeta::new(issuer_pda(), false),
+      AccountMeta::new(issuer_ata(), false),
+      AccountMeta::new(freebet_pda(freebet_id), false),
+      AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(mint_pubkey(), false),
+      AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
-   );
+      AccountMeta::new_readonly(result_pda, false),
+      AccountMeta::new_readonly(mm_program_id(), false),
+      AccountMeta::new_readonly(mm_config_pda(), false),
+      AccountMeta::new(encumbrance_pda(), false),
+      AccountMeta::new(liability_token_ata(), false),
+      AccountMeta::new_readonly(sys, false),
+   ];
    Instruction::new_with_bytes(
       agg_program_id(),
       &[SETTLE_FREEBET_IX_DISCRIMINATOR],
@@ -360,30 +388,50 @@ pub fn settle_freebet_instruction(bet_pda: Pubkey, bet_ata: Pubkey, freebet_id: 
 
 pub fn settle_freebet_parlay_instruction(
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
-   ticket_id: u64,
+   _ticket_id: u64,
    freebet_id: u32,
 ) -> Instruction {
-   let mut metas = settle_parlay_metas(bet_pda, bet_ata, ticket_id);
-   metas.truncate(metas.len().saturating_sub(2));
-   metas.splice(
-      6..6,
-      [
-         AccountMeta::new(issuer_auth(), false),
-         AccountMeta::new(issuer_pda(), false),
-         AccountMeta::new(issuer_ata(), false),
-         AccountMeta::new(freebet_pda(freebet_id), false),
-      ],
-   );
-   metas.insert(
-      13,
-      AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
-   );
-   Instruction::new_with_bytes(
-      agg_program_id(),
-      &[SETTLE_FREEBET_PARLAY_IX_DISCRIMINATOR],
-      metas,
+   settle_freebet_parlay_instruction_with_result(
+      bet_pda,
+      freebet_id,
+      solana_sdk_ids::system_program::ID,
+      None,
    )
+}
+
+pub fn settle_freebet_parlay_instruction_with_result(
+   bet_pda: Pubkey,
+   freebet_id: u32,
+   result_pda: Pubkey,
+   early_loss_leg_idx: Option<u8>,
+) -> Instruction {
+   let sys = solana_sdk_ids::system_program::ID;
+   let mut data = vec![SETTLE_FREEBET_PARLAY_IX_DISCRIMINATOR];
+   if let Some(leg_idx) = early_loss_leg_idx {
+      data.push(leg_idx);
+   }
+   let metas = vec![
+      AccountMeta::new(user(), true),
+      AccountMeta::new(bet_pda, false),
+      AccountMeta::new(bet_feepayer(), false),
+      AccountMeta::new_readonly(user(), false),
+      AccountMeta::new(user_collateral_ata(), false),
+      AccountMeta::new(issuer_auth(), false),
+      AccountMeta::new(issuer_pda(), false),
+      AccountMeta::new(issuer_ata(), false),
+      AccountMeta::new(freebet_pda(freebet_id), false),
+      AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(mint_pubkey(), false),
+      AccountMeta::new_readonly(token::ID, false),
+      AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new_readonly(mm_program_id(), false),
+      AccountMeta::new_readonly(mm_config_pda(), false),
+      AccountMeta::new(encumbrance_pda(), false),
+      AccountMeta::new(liability_token_ata(), false),
+      AccountMeta::new_readonly(sys, false),
+      AccountMeta::new_readonly(result_pda, false),
+   ];
+   Instruction::new_with_bytes(agg_program_id(), &data, metas)
 }
 
 /// Init issuer + fund ATA + issue an open freebet for `user()`.

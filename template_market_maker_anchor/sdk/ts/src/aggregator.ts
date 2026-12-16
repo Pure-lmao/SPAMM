@@ -2,19 +2,35 @@ import type { Address } from '@solana/kit';
 import type { Instruction } from '@solana/instructions';
 
 import {
-   getAddLineToNettingAccountIx,
+   getAbortProofSessionIx as aggGetAbortProofSessionIx,
+   getApplyLogDeltaIx as aggGetApplyLogDeltaIx,
+   getCloseActiveBookIx as aggGetCloseActiveBookIx,
    getCloseMmMintVaultIx,
    getCloseNettingAccountIx,
+   getCompactActiveBookIx as aggGetCompactActiveBookIx,
    getCreateNettingAccountIx,
    getDeregisterMmIx,
+   getFinalizeProofSessionIx as aggGetFinalizeProofSessionIx,
+   getGrowActiveBookIx as aggGetGrowActiveBookIx,
    getInitMmMintVaultIx,
    getRegisterMmIx,
-   getRemoveLineFromNettingAccountIx,
+   getSetVaultPortfolioModeIx as aggGetSetVaultPortfolioModeIx,
+   getSnapshotPortfolioIx as aggGetSnapshotPortfolioIx,
+   getStartIslandIx as aggGetStartIslandIx,
+   getStartProofSessionIx as aggGetStartProofSessionIx,
+   getStepVerifyTreeIx as aggGetStepVerifyTreeIx,
    getWithdrawFromLiabilityAccountIx,
 } from 'spamm-aggregator-sdk';
 
 import { ANCHOR_TEMPLATE_MM_PROGRAM_ID } from './constants.js';
-import type { EventId } from './types.js';
+import type {
+   DeltaOp,
+   EventId,
+   GrowActiveBookIxData,
+   NettingKind,
+   StartIslandIxData,
+   TreeOp,
+} from './types.js';
 import { assertU64 } from './validate.js';
 
 const PROGRAM = ANCHOR_TEMPLATE_MM_PROGRAM_ID;
@@ -53,34 +69,101 @@ export function getDeregisterIx(
    return getDeregisterMmIx(aggregatorAdmin, mmAdmin, PROGRAM, signer);
 }
 
-export function getCreateNettingIx(eventId: EventId, operator: Address, mint: Address, mmAdmin: Address): Promise<Instruction> {
-   return getCreateNettingAccountIx(eventId, operator, mint, mmAdmin, PROGRAM);
-}
-
-export function getAddNettingLineIx(
+export function getCreateNettingIx(
    eventId: EventId,
+   period: number,
    operator: Address,
    mint: Address,
-   period: number,
-   mkt: number,
-   admin: Address,
+   nettingKind: NettingKind,
+   mmAdmin: Address,
 ): Promise<Instruction> {
-   return getAddLineToNettingAccountIx(eventId, operator, mint, period, mkt, admin, PROGRAM);
+   return getCreateNettingAccountIx(eventId, period, operator, mint, nettingKind, mmAdmin, PROGRAM);
 }
 
-export function getRemoveNettingLineIx(
+export function getCloseNettingIx(
    eventId: EventId,
+   period: number,
    operator: Address,
    mint: Address,
-   period: number,
-   mkt: number,
-   admin: Address,
+   mmAdmin: Address,
 ): Promise<Instruction> {
-   return getRemoveLineFromNettingAccountIx(eventId, operator, mint, period, mkt, admin, PROGRAM);
+   return getCloseNettingAccountIx(eventId, period, operator, mint, mmAdmin, PROGRAM);
 }
 
-export function getCloseNettingIx(eventId: EventId, operator: Address, mint: Address, mmAdmin: Address): Promise<Instruction> {
-   return getCloseNettingAccountIx(eventId, operator, mint, mmAdmin, PROGRAM);
+export function getSetVaultPortfolioModeIx(
+   mmAdmin: Address,
+   mint: Address,
+   portfolioMode: 0 | 1,
+): Promise<Instruction> {
+   return aggGetSetVaultPortfolioModeIx(mmAdmin, PROGRAM, mint, portfolioMode);
+}
+
+export function getGrowActiveBookIx(
+   payer: Address,
+   mint: Address,
+   data: GrowActiveBookIxData,
+): Promise<Instruction> {
+   return aggGetGrowActiveBookIx(payer, PROGRAM, mint, data);
+}
+
+export function getCompactActiveBookIx(authority: Address, mint: Address): Promise<Instruction> {
+   return aggGetCompactActiveBookIx(authority, PROGRAM, mint);
+}
+
+export function getCloseActiveBookIx(
+   authority: Address,
+   rentRecipient: Address,
+   mint: Address,
+): Promise<Instruction> {
+   return aggGetCloseActiveBookIx(authority, rentRecipient, PROGRAM, mint);
+}
+
+export function getSnapshotPortfolioIx(authority: Address, mint: Address): Promise<Instruction> {
+   return aggGetSnapshotPortfolioIx(authority, PROGRAM, mint);
+}
+
+export function getApplyLogDeltaIx(
+   authority: Address,
+   mint: Address,
+   ops: readonly DeltaOp[],
+): Promise<Instruction> {
+   return aggGetApplyLogDeltaIx(authority, PROGRAM, mint, ops);
+}
+
+export function getStartProofSessionIx(payer: Address, mint: Address): Promise<Instruction> {
+   return aggGetStartProofSessionIx(payer, PROGRAM, mint);
+}
+
+export function getStartIslandIx(
+   authority: Address,
+   mint: Address,
+   data: StartIslandIxData,
+): Promise<Instruction> {
+   return aggGetStartIslandIx(authority, PROGRAM, mint, data);
+}
+
+export function getStepVerifyTreeIx(
+   authority: Address,
+   mint: Address,
+   ops: readonly TreeOp[],
+): Promise<Instruction> {
+   return aggGetStepVerifyTreeIx(authority, PROGRAM, mint, ops);
+}
+
+export function getFinalizeProofSessionIx(
+   authority: Address,
+   payer: Address,
+   mint: Address,
+): Promise<Instruction> {
+   return aggGetFinalizeProofSessionIx(authority, payer, PROGRAM, mint);
+}
+
+export function getAbortProofSessionIx(
+   authority: Address,
+   payer: Address,
+   mint: Address,
+): Promise<Instruction> {
+   return aggGetAbortProofSessionIx(authority, payer, PROGRAM, mint);
 }
 
 export function getWithdrawLiabilityIx(amount: bigint, mmAdmin: Address, mint: Address): Promise<Instruction> {

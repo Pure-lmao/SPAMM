@@ -10,7 +10,7 @@ use spamm_aggregator::state::{EventGameState, MarketId};
 use spamm_aggregator::constants::{MAX_PARLAY_LEGS, ODDS_SCALE};
 
 use crate::common::{
-   assert_parlay_after_fill, assert_program_err, assert_spamm_err, bet_token_ata, config_pda, event_id_soccer,
+   assert_parlay_after_fill, assert_program_err, assert_spamm_err, config_pda, event_id_soccer,
    event_id_soccer_b, event_id_soccer_c, event_id_soccer_d, event_id_soccer_e, encumbrance_pda,
    fill_parlay_instruction, fill_parlay_metas, FILL_MM_GROUP_OFFSET, liability_token_ata, market_soccer_ft_pregame,
    market_spread_pregame, mm_collateral_ata, oracle_body_three_outcome, oracle_body_two_outcome, parlay_bet_pda_for,
@@ -33,9 +33,7 @@ fn fill_parlay_two_legs_success() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet_id = crate::common::BET_ID_PARLAY;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -45,7 +43,7 @@ fn fill_parlay_two_legs_success() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let enc_before = read_encumbrance(&env, &encumbrance_pda());
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "{:?}", r);
@@ -65,9 +63,7 @@ fn fill_parlay_two_legs_success() {
 fn fill_parlay_num_legs_too_low() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet = parlay_bet_pda_for(&user(), 200);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
       bet_id: 200,
@@ -76,7 +72,7 @@ fn fill_parlay_num_legs_too_low() {
       num_legs: 1,
       legs: parlay_legs_fill(&[l0]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::InvalidParlayLegCount);
 }
@@ -90,13 +86,12 @@ fn fill_parlay_paused() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
       ],
    );
    assert!(env.run_ix(pause).program_result.is_ok());
    let bet = parlay_bet_pda_for(&user(), 201);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -106,7 +101,7 @@ fn fill_parlay_paused() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::ProgramPaused);
 }
@@ -115,9 +110,7 @@ fn fill_parlay_paused() {
 fn fill_parlay_wrong_mm_program() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet = parlay_bet_pda_for(&user(), 202);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -127,7 +120,7 @@ fn fill_parlay_wrong_mm_program() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let mut metas = crate::common::fill_parlay_metas(bet, bat, &[m1, m2]);
+   let mut metas = crate::common::fill_parlay_metas(bet, &[m1, m2]);
    metas[FILL_MM_GROUP_OFFSET] = AccountMeta::new_readonly(user(), false);
    let mut buf = vec![FILL_PARLAY_IX_DISCRIMINATOR];
    let wire_len = FillParlayIxData::wire_len(payload.num_legs as usize);
@@ -143,9 +136,7 @@ fn fill_parlay_wrong_mm_program() {
 fn fill_parlay_amount_zero_rejected() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet = parlay_bet_pda_for(&user(), 210);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -155,7 +146,7 @@ fn fill_parlay_amount_zero_rejected() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidInstructionData);
 }
@@ -164,9 +155,7 @@ fn fill_parlay_amount_zero_rejected() {
 fn fill_parlay_num_legs_above_max_rejected() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet = parlay_bet_pda_for(&user(), 211);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    // Build a valid 2-leg wire, then corrupt `num_legs` past MAX so host `write_wire`
@@ -187,7 +176,7 @@ fn fill_parlay_num_legs_above_max_rejected() {
    let ix = solana_instruction::Instruction::new_with_bytes(
       crate::common::agg_program_id(),
       &buf,
-      fill_parlay_metas(bet, bat, &[m1, m2]),
+      fill_parlay_metas(bet, &[m1, m2]),
    );
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::InvalidParlayLegCount);
@@ -197,9 +186,7 @@ fn fill_parlay_num_legs_above_max_rejected() {
 fn fill_parlay_leg_accounts_len_mismatch_rejected() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet = parlay_bet_pda_for(&user(), 212);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -209,7 +196,7 @@ fn fill_parlay_leg_accounts_len_mismatch_rejected() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let metas = fill_parlay_metas(bet, bat, &[m1]);
+   let metas = fill_parlay_metas(bet, &[m1]);
    let mut buf = vec![FILL_PARLAY_IX_DISCRIMINATOR];
    let wire_len = FillParlayIxData::wire_len(payload.num_legs as usize);
    let mut w = vec![0u8; wire_len];
@@ -224,9 +211,7 @@ fn fill_parlay_leg_accounts_len_mismatch_rejected() {
 fn fill_parlay_side_invalid_rejected() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet = parlay_bet_pda_for(&user(), 213);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 3, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -236,7 +221,7 @@ fn fill_parlay_side_invalid_rejected() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidInstructionData);
 }
@@ -245,9 +230,7 @@ fn fill_parlay_side_invalid_rejected() {
 fn fill_parlay_min_odds_at_scale_rejected() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet = parlay_bet_pda_for(&user(), 214);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -257,7 +240,7 @@ fn fill_parlay_min_odds_at_scale_rejected() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidInstructionData);
 }
@@ -272,9 +255,7 @@ fn fill_parlay_same_event_companion_ok() {
    let b3 = oracle_body_three_outcome(20_000, 20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(m_spread, b2.as_slice()), (m_ft, b3.as_slice())]);
    let bet = parlay_bet_pda_for(&user(), 215);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m_spread, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m_ft, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -284,7 +265,7 @@ fn fill_parlay_same_event_companion_ok() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m_spread, m_ft]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m_spread, m_ft]);
    let enc_before = read_encumbrance(&env, &encumbrance_pda());
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "{:?}", r);
@@ -305,9 +286,7 @@ fn fill_parlay_same_event_companion_ok() {
 fn fill_parlay_duplicate_market_id_rejected() {
    let (mut env, m1, _m2) = two_leg_setup();
    let bet = parlay_bet_pda_for(&user(), 216);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m1, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -317,7 +296,7 @@ fn fill_parlay_duplicate_market_id_rejected() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m1]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m1]);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::ParlayEventRuleViolation);
 }
@@ -347,9 +326,7 @@ fn fill_parlay_five_legs_success() {
    let (mut env, mts) = n_leg_env(5);
    let markets = mts.as_slice();
    let bet = parlay_bet_pda_for(&user(), 221);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let legs: Vec<_> = markets
       .iter()
       .enumerate()
@@ -363,7 +340,7 @@ fn fill_parlay_five_legs_success() {
       legs: parlay_legs_fill(&legs),
    };
    let enc_before = read_encumbrance(&env, &encumbrance_pda());
-   let ix = fill_parlay_instruction(&payload, bet, bat, markets);
+   let ix = fill_parlay_instruction(&payload, bet, markets);
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "{:?}", r);
    assert_parlay_after_fill(
@@ -382,9 +359,7 @@ fn fill_parlay_five_legs_success() {
 fn fill_parlay_mixed_operator_rejected() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet = parlay_bet_pda_for(&user(), 222);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let mut m2_other_operator = m2;
    m2_other_operator.operator =
       pinocchio::Address::new_from_array(wrong_signer().to_bytes());
@@ -397,7 +372,7 @@ fn fill_parlay_mixed_operator_rejected() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidInstructionData);
 }
@@ -414,9 +389,7 @@ fn fill_parlay_min_odds_too_high_no_fill() {
    assert!(combined < 50_000, "sanity: combined={combined} must be below min hint");
    let bet_id = 230;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -426,7 +399,7 @@ fn fill_parlay_min_odds_too_high_no_fill() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    // MM filters to empty (0,0) return data; aggregator maps that to InvalidInstructionData
    // (SlippageExceeded only applies when a non-empty quote is below min).
@@ -440,9 +413,7 @@ fn fill_parlay_insufficient_mm_liquidity() {
    env.patch_spl_token_balance(liability_token_ata(), 0);
    let bet_id = 231;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -452,7 +423,7 @@ fn fill_parlay_insufficient_mm_liquidity() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    // Zero MM ATA: fill CPI fails with SPL Token InsufficientFunds (`Custom(1)`), before the
    // aggregator's post-CPI liability deposit check (`InsufficientMmLiquidity`).
@@ -464,9 +435,7 @@ fn fill_parlay_replay_bet_id() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet_id = 232;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -476,7 +445,7 @@ fn fill_parlay_replay_bet_id() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "{:?}", r);
 
@@ -489,7 +458,7 @@ fn fill_parlay_replay_bet_id() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0b, l1b]),
    };
-   let ix2 = fill_parlay_instruction(&payload2, bet, bat, &[m1, m2]);
+   let ix2 = fill_parlay_instruction(&payload2, bet, &[m1, m2]);
    let r2 = env.run_ix(ix2);
    assert_spamm_err(&r2, SpammError::AccountAlreadyExists);
 }
@@ -499,9 +468,7 @@ fn fill_parlay_partial_fill() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet_id = 233;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -512,7 +479,7 @@ fn fill_parlay_partial_fill() {
       legs: parlay_legs_fill(&[l0, l1]),
    };
    let enc_before = read_encumbrance(&env, &encumbrance_pda());
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "{:?}", r);
    assert_parlay_after_fill(
@@ -532,9 +499,7 @@ fn fill_parlay_user_ata_insufficient() {
    env.patch_spl_token_balance(user_collateral_ata(), 1_000);
    let bet_id = 234;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -544,7 +509,7 @@ fn fill_parlay_user_ata_insufficient() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let ix = fill_parlay_instruction(&payload, bet, bat, &[m1, m2]);
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
    let snap = env.snapshot_accounts(&[user_collateral_ata(), encumbrance_pda()]);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::Custom(1));

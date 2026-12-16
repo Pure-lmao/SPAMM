@@ -1,14 +1,13 @@
 //! CPI entry for parlay quotes: per-leg event state + market data, same-event odds folded
 //! into one representative leg per event, combined scaled odds (product with `ODDS_SCALE`
-//! normalization), writes [`MMParlayQuoteBuffer`], return data includes per-leg odds.
+//! normalization), return data includes per-leg odds.
 //!
-//! Accounts **(5 + 2×L)** — must match aggregator CPI order:
+//! Accounts **(4 + 2×L)** — must match aggregator CPI order:
 //! 0. `user`
-//! 1. `signal_signer` (readonly)
+//! 1. `frontend` (readonly)
 //! 2. `clock_sysvar`
 //! 3. `mm_config_pda`
-//! 4. `mm_parlay_quote_buffer` — PDA [`crate::constants::MM_PARLAY_QUOTE_BUFFER_SEED`]
-//! 5..5+2L−1: alternating `mm_market_data_pda`, `event_state_pda` per leg
+//! 4..4+2L−1: alternating `mm_market_data_pda`, `event_state_pda` per leg
 //!
 //! Instruction `data`: header + trailing [`ParlayLegSel`] × L (after the MM router
 //! discriminator). Legs are decoded per-slot straight into the quoted-leg buffer —
@@ -24,7 +23,7 @@ use crate::{
       fold_same_event_odds, product_parlay_odds, read_parlay_leg_market_odds,
       validate_quote_leg_context,
    },
-   mm_helpers::{mm_config_address_ok, parlay_quote_buffer_address_ok},
+   mm_helpers::mm_config_address_ok,
    state::{GetQuoteParlayIxHeader, GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN},
 };
 use spamm_aggregator::{
@@ -32,18 +31,17 @@ use spamm_aggregator::{
    constants::{MAX_PARLAY_LEGS, ODDS_SCALE},
    state::{
       parlay_quote_return_wire_len, PARLAY_LEG_SEL_LEN, PARLAY_QUOTE_RETURN_WIRE_LEN,
-      mm_parlay_quote::{MMParlayQuoteBuffer, ParlayLegQuoted, ParlayLegSel, MM_PARLAY_QUOTE_BUFFER_LEN},
+      mm_parlay_quote::{ParlayLegQuoted, ParlayLegSel},
       mm_quote::GetParlayQuoteReturnWire,
    },
 };
 
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
-      user,
-      _signal_signer,
+      _user,
+      _frontend,
       _clock_sysvar,
       mm_config_pda,
-      mm_parlay_quote_buffer,
       leg_accounts @ ..,
    ] = accounts else {
       log!("get_quote_parlay: accounts mismatch");
@@ -87,12 +85,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
 
    if unlikely(!mm_config_address_ok(mm_config_pda, program_id)) {
       log!("get_quote_parlay: mm config pda invalid");
-      set_get_parlay_quote_return_data(0, 0, 0, [0; MAX_PARLAY_LEGS])?;
-      return Ok(());
-   }
-
-   if unlikely(!parlay_quote_buffer_address_ok(mm_parlay_quote_buffer, program_id)) {
-      log!("get_quote_parlay: parlay quote buffer invalid");
       set_get_parlay_quote_return_data(0, 0, 0, [0; MAX_PARLAY_LEGS])?;
       return Ok(());
    }
@@ -184,31 +176,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       odds_scaled,
       header.odds_scaled
    );
-
-   match mm_parlay_quote_buffer.try_borrow_mut() {
-      Ok(mut buf) if buf.len() == MM_PARLAY_QUOTE_BUFFER_LEN => {
-         if unlikely(
-            MMParlayQuoteBuffer::write_fresh_quote(
-               &mut buf,
-               *user.address(),
-               header.num_legs,
-               max_amount,
-               odds_scaled,
-               &legs_out[..n],
-            )
-            .is_err(),
-         ) {
-            log!("get_quote_parlay: quote write failed");
-            set_get_parlay_quote_return_data(0, 0, 0, [0; MAX_PARLAY_LEGS])?;
-            return Ok(());
-         }
-      }
-      _ => {
-         log!("get_quote_parlay: quote buffer borrow failed or len mismatch");
-         set_get_parlay_quote_return_data(0, 0, 0, [0; MAX_PARLAY_LEGS])?;
-         return Ok(());
-      }
-   }
 
    set_get_parlay_quote_return_data(max_amount, odds_scaled, header.num_legs, leg_odds_arr)?;
    Ok(())

@@ -1,4 +1,8 @@
+export { NettingKind } from 'spamm-aggregator-sdk';
 export type {
+   ActiveBookLegsAccountData,
+   ActiveBookRowsAccountData,
+   DeltaOp,
    EventGameState,
    EventId,
    EventStateData,
@@ -10,11 +14,13 @@ export type {
    GetCashoutQuoteParlayIxData,
    GetQuoteIxData,
    GetQuoteParlayIxData,
+   GrowActiveBookIxData,
    MarketId,
    MMConfigAccountData,
    MmEncumbranceAccountData,
    MmMarketDataAccountData,
-   MmParlayQuoteBuffer,
-   MmQuoteBuffer,
    NettingAccountData,
+   ProofSessionAccountData,
+   StartIslandIxData,
+   TreeOp,
 } from 'spamm-aggregator-sdk';

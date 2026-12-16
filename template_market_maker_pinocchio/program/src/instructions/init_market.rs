@@ -9,9 +9,8 @@ use crate::checks::admin_is;
 use spamm_aggregator::{
    helpers::{get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
    state::{
-      market_id_pda_seed_parts, other::{
-         MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED, MmMarketDataPdaData,
-      }, MarketId, MM_MARKET_DATA_PDA_DISCRIMINATOR,
+      market_id_pda_seed_parts, MarketId, MmMarketDataPdaData,
+      MM_MARKET_DATA_PDA_DISCRIMINATOR, MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED,
    },
 };
 

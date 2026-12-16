@@ -19,13 +19,13 @@ import {
    encodeRfqCashoutMessageBytes,
    encodeRfqCashoutParlayMessageBytes,
    encodeRfqParlayMessageBytes,
-} from './codex.js';
+} from './codex/index.js';
 import {
    getFillRfqBetIx,
    getFillRfqCashoutIx,
    getFillRfqParlayCashoutIx,
    getFillRfqParlayIx,
-} from './instructions.js';
+} from './instructions/index.js';
 import {
    decodeRfqSignatureBase64,
    encodeMmHelloAuthMessage,
@@ -430,9 +430,20 @@ export async function getFillRfqIxFromData(
    hasActiveNetting: boolean,
 ): Promise<Instruction> {
    if (fill.kind === 'fillRfqBet') {
-      return getFillRfqBetIx(fill.data, feepayer, user, fill.mmProgram, hasActiveNetting);
+      return getFillRfqBetIx(
+         fill.data,
+         feepayer,
+         user,
+         fill.mmProgram,
+         hasActiveNetting,
+      );
    }
-   return getFillRfqParlayIx(fill.data, feepayer, user, fill.mmProgram);
+   return getFillRfqParlayIx(
+      fill.data,
+      feepayer,
+      user,
+      fill.mmProgram,
+   );
 }
 
 /**

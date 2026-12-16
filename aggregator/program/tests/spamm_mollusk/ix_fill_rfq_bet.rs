@@ -32,7 +32,6 @@ fn run_fill_rfq_bet(
       env.upsert(bet, system_owned_empty());
    }
    if env.get_account(&bat).is_none() {
-      env.upsert(bat, system_owned_empty());
    }
    let gs = EventGameState::zeroed();
    let data = FillRfqBetIxData {
@@ -47,7 +46,7 @@ fn run_fill_rfq_bet(
       offer_expiry,
       maker_salt: crate::common::RFQ_MAKER_SALT,
    };
-   let ix = fill_rfq_bet_instruction(&data, &signature, bet, bat, &market, mm_netting);
+   let ix = fill_rfq_bet_instruction(&data, &signature, bet, &market, mm_netting);
    env.run_ix(ix)
 }
 
@@ -265,7 +264,7 @@ fn fill_rfq_bet_wrong_user_in_signed_message() {
 }
 
 #[test]
-fn fill_rfq_bet_encumbrance_equals_profit() {
+fn fill_rfq_bet_encumbrance_equals_payout() {
    let mut env = Env::new();
    env.bootstrap_default_mm_spread();
    let market = market_spread_pregame(event_id_soccer());
@@ -294,8 +293,9 @@ fn fill_rfq_bet_encumbrance_equals_profit() {
       fill_bet_netting_placeholder(),
    );
    assert!(r.program_result.is_ok(), "{:?}", r);
+   // Unnetted fill reserves the full payout: pooled stake + MM profit.
    let p = calc_potential_profit(amount, odds_scaled).unwrap();
-   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), enc_pre + p as i64);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), enc_pre + (amount + p) as i64);
 }
 
 #[test]
@@ -308,6 +308,7 @@ fn fill_rfq_bet_paused() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
       ],
    );
    assert!(env.run_ix(pause).program_result.is_ok());

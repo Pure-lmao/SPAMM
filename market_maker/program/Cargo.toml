@@ -11,6 +11,7 @@ crate-type = ["cdylib", "lib"]
 
 [features]
 default = ["bpf-entrypoint"]
+staging = ["spamm_aggregator/staging"]
 bpf-entrypoint = []
 
 [dependencies]

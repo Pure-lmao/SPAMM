@@ -7,7 +7,7 @@ use crate::{
    readers::read_address_ref_unchecked,
    state::{
       MM_LIST_HEADER_LEN,
-      other::{MM_LIST_ENTRY_LEN, MmListPdaData},
+      MM_LIST_ENTRY_LEN, MmListPdaData,
    },
 };
 

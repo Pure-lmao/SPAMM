@@ -67,20 +67,6 @@ pub fn mm_config_pda() -> Pubkey {
    ])
 }
 
-pub fn mm_quote_buffer_pda() -> Pubkey {
-   Pubkey::new_from_array([
-      0x1b, 0xc6, 0xd3, 0x95, 0x21, 0xea, 0xf0, 0x6c, 0x8b, 0x5c, 0x87, 0x81, 0xed, 0xf8, 0xd0, 0xb4,
-      0x28, 0x89, 0x3d, 0x44, 0xc7, 0x8c, 0x64, 0x64, 0xe1, 0x41, 0x31, 0x44, 0x52, 0x49, 0xb5, 0xc5,
-   ])
-}
-
-pub fn mm_parlay_quote_buffer_pda() -> Pubkey {
-   Pubkey::new_from_array([
-      0x1b, 0x59, 0x8c, 0x7c, 0x67, 0x68, 0x53, 0x7e, 0x19, 0xb3, 0x5c, 0x0e, 0xe6, 0xea, 0x75, 0x70,
-      0xd1, 0x23, 0x85, 0x78, 0xd3, 0x0e, 0x7f, 0x25, 0xa3, 0x43, 0x90, 0x4e, 0x00, 0xda, 0xd9, 0x5f,
-   ])
-}
-
 // --- Test actors (deterministic; not necessarily on-curve) ---
 
 pub fn clock_sysvar_pubkey() -> Pubkey {
@@ -302,19 +288,147 @@ pub fn liability_token_ata() -> Pubkey {
    )
 }
 
-pub fn netting_pda_for_event(eid: &EventId) -> Pubkey {
+pub fn netting_pda_for_scope(
+   mm_program: &Pubkey,
+   eid: &EventId,
+   period: u8,
+   operator: &pinocchio::Address,
+   mint: &Pubkey,
+) -> Pubkey {
    let e = eid.as_wire_bytes();
+   let period_seed = [period];
    Pubkey::find_program_address(
       &[
          b"netting",
-         mm_program_id().as_ref(),
+         mm_program.as_ref(),
          e.as_slice(),
-         market_operator().as_ref(),
-         mint_pubkey().as_ref(),
+         period_seed.as_slice(),
+         operator.as_ref(),
+         mint.as_ref(),
       ],
       &agg_program_id(),
    )
    .0
+}
+
+pub fn netting_pda_for_event_period(eid: &EventId, period: u8) -> Pubkey {
+   netting_pda_for_scope(
+      &mm_program_id(),
+      eid,
+      period,
+      &market_operator(),
+      &mint_pubkey(),
+   )
+}
+
+pub fn netting_pda_for_event(eid: &EventId) -> Pubkey {
+   netting_pda_for_event_period(eid, 1)
+}
+
+pub fn event_result_pda(
+   eid: &EventId,
+   operator: &pinocchio::Address,
+   period: u8,
+) -> Pubkey {
+   let e = eid.as_wire_bytes();
+   let period_seed = [period];
+   Pubkey::find_program_address(
+      &[
+         spamm_aggregator::state::EVENT_RESULT_SEED,
+         operator.as_ref(),
+         e.as_slice(),
+         period_seed.as_slice(),
+      ],
+      &agg_program_id(),
+   )
+   .0
+}
+
+pub fn market_result_pda(mid: &MarketId) -> Pubkey {
+   let e = mid.event_id.as_wire_bytes();
+   let player_bytes = mid.player.to_le_bytes();
+   let mkt_bytes = mid.mkt.to_le_bytes();
+   let period_seed = [mid.period];
+   Pubkey::find_program_address(
+      &[
+         spamm_aggregator::state::MARKET_RESULT_SEED,
+         mid.operator.as_ref(),
+         e.as_slice(),
+         player_bytes.as_slice(),
+         mkt_bytes.as_slice(),
+         period_seed.as_slice(),
+      ],
+      &agg_program_id(),
+   )
+   .0
+}
+
+pub fn result_pda_for_market(mid: &MarketId) -> Pubkey {
+   if spamm_aggregator::state::market_uses_event_result(mid) {
+      event_result_pda(&mid.event_id, &mid.operator, mid.period)
+   } else {
+      market_result_pda(mid)
+   }
+}
+
+pub fn active_book_rows_pda_for(mm_program: &Pubkey, mint: &Pubkey) -> Pubkey {
+   Pubkey::find_program_address(
+      &[
+         spamm_aggregator::state::ACTIVE_BOOK_ROWS_SEED,
+         mm_program.as_ref(),
+         mint.as_ref(),
+      ],
+      &agg_program_id(),
+   )
+   .0
+}
+
+pub fn active_book_legs_pda_for(mm_program: &Pubkey, mint: &Pubkey) -> Pubkey {
+   Pubkey::find_program_address(
+      &[
+         spamm_aggregator::state::ACTIVE_BOOK_LEGS_SEED,
+         mm_program.as_ref(),
+         mint.as_ref(),
+      ],
+      &agg_program_id(),
+   )
+   .0
+}
+
+pub fn proof_session_pda_for(mm_program: &Pubkey, mint: &Pubkey) -> Pubkey {
+   Pubkey::find_program_address(
+      &[
+         spamm_aggregator::state::PROOF_SESSION_SEED,
+         mm_program.as_ref(),
+         mint.as_ref(),
+      ],
+      &agg_program_id(),
+   )
+   .0
+}
+
+pub fn delta_stage_pda_for(mm_program: &Pubkey, mint: &Pubkey) -> Pubkey {
+   Pubkey::find_program_address(
+      &[
+         spamm_aggregator::state::DELTA_STAGE_SEED,
+         mm_program.as_ref(),
+         mint.as_ref(),
+      ],
+      &agg_program_id(),
+   )
+   .0
+}
+
+pub fn active_book_rows_pda() -> Pubkey {
+   active_book_rows_pda_for(&mm_program_id(), &mint_pubkey())
+}
+
+pub fn active_book_legs_pda() -> Pubkey {
+   active_book_legs_pda_for(&mm_program_id(), &mint_pubkey())
+}
+
+pub fn proof_session_pda() -> Pubkey {
+   proof_session_pda_for(&mm_program_id(), &mint_pubkey())
 }
 
 pub fn event_state_pda(eid: &EventId) -> Pubkey {
@@ -371,17 +485,4 @@ pub fn cashout_escrow_pda_for(owner: &Pubkey, orig_bet_id: u64, is_parlay: bool)
    .0
 }
 
-/// Always six accounts: admin, mm program, mm config, netting PDA, rent, system.
-pub fn add_line_account_metas(np: Pubkey) -> Vec<AccountMeta> {
-   vec![
-      AccountMeta::new(mm_admin(), true),
-      AccountMeta::new_readonly(mm_program_id(), false),
-      AccountMeta::new_readonly(mm_config_pda(), false),
-      AccountMeta::new(np, false),
-      AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
-      AccountMeta::new_readonly(
-         mollusk_svm::program::keyed_account_for_system_program().0,
-         false,
-      ),
-   ]
-}
+

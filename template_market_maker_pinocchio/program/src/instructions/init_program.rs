@@ -13,14 +13,11 @@ use spamm_aggregator::{
    readers::read_address_unchecked,
    state::{
       MmAccountConfig, MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_ACCOUNT_CONFIG_SEED,
-      MM_CONFIG_PDA_HEADER_LEN, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR, MM_PARLAY_QUOTE_BUFFER_LEN,
-      MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
+      MM_CONFIG_PDA_HEADER_LEN
    },
 };
 
 pub const INIT_PROGRAM_IX_DISCRIMINATOR: u8 = 100;
-const MM_QUOTE_BUFFER_SEED: &[u8] = b"mm_quote_buffer";
-const MM_PARLAY_QUOTE_BUFFER_SEED: &[u8] = b"mm_parlay_quote_buffer";
 
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    if unlikely(data.len() != 2 * ADDRESS_LEN) {
@@ -33,8 +30,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    let [
       feepayer,                 // `verify_signer`; address equals ix admin
       config_pda,               // `Address::find_program_address` (`["config"]`); empty
-      quote_buffer,             // `Address::find_program_address` (`["mm_quote_buffer"]`); empty
-      parlay_buffer,            // `Address::find_program_address` (`["mm_parlay_quote_buffer"]`); empty
       rent_sysvar,              // `verify_rent_sysvar`
       system_program,           // `verify_system_program`
    ] = accounts else {
@@ -52,10 +47,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    if unlikely(
       config_pda.lamports() > 0
          || config_pda.data_len() != 0
-         || quote_buffer.lamports() > 0
-         || quote_buffer.data_len() != 0
-         || parlay_buffer.lamports() > 0
-         || parlay_buffer.data_len() != 0,
    ) {
       log!("init_program: accounts must be empty");
       return Err(ProgramError::InvalidAccountData);
@@ -63,15 +54,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
 
    let (config_addr, config_bump) = Address::find_program_address(&[MM_ACCOUNT_CONFIG_SEED], program_id);
    if unlikely(!address_eq(config_pda.address(), &config_addr)) {
-      return Err(ProgramError::InvalidSeeds);
-   }
-   let (buf_addr, buf_bump) = Address::find_program_address(&[MM_QUOTE_BUFFER_SEED], program_id);
-   if unlikely(!address_eq(quote_buffer.address(), &buf_addr)) {
-      return Err(ProgramError::InvalidSeeds);
-   }
-   let (parlay_addr, parlay_bump) =
-      Address::find_program_address(&[MM_PARLAY_QUOTE_BUFFER_SEED], program_id);
-   if unlikely(!address_eq(parlay_buffer.address(), &parlay_addr)) {
       return Err(ProgramError::InvalidSeeds);
    }
 
@@ -93,34 +75,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
          rfq_signer,
       };
       zeropod::write(&initial, &mut body[..MM_CONFIG_PDA_HEADER_LEN])?;
-   }
-
-   create_pda(
-      feepayer,
-      quote_buffer,
-      rent_sysvar,
-      program_id,
-      MM_QUOTE_BUFFER_LEN as u64,
-      MM_QUOTE_BUFFER_SEED,
-      buf_bump,
-   )?;
-   {
-      let mut body = quote_buffer.try_borrow_mut()?;
-      body[0] = MM_QUOTE_BUFFER_DISCRIMINATOR;
-   }
-
-   create_pda(
-      feepayer,
-      parlay_buffer,
-      rent_sysvar,
-      program_id,
-      MM_PARLAY_QUOTE_BUFFER_LEN as u64,
-      MM_PARLAY_QUOTE_BUFFER_SEED,
-      parlay_bump,
-   )?;
-   {
-      let mut body = parlay_buffer.try_borrow_mut()?;
-      body[0] = MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR;
    }
 
    Ok(())

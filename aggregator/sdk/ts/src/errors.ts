@@ -88,6 +88,32 @@ export enum SpammErrorCode {
    MmBlacklisted = 35,
    /** MM liability ATA balance is below encumbrance (netted win settled before opposing losers). */
    LiabilityUnderwater = 36,
+   /** Event or market result PDA was already posted (write-once). */
+   ResultAlreadyPosted = 37,
+   /** Expected event or market result PDA has not been posted yet. */
+   ResultNotPosted = 38,
+   /** Market operator is not on the config approved-netting-operators list. */
+   OperatorNotNettingApproved = 39,
+   /** Vault `portfolioMode` does not permit this netting/proof instruction. */
+   PortfolioModeMismatch = 40,
+   /** Vault or active book must be empty before changing mode or closing. */
+   PortfolioBookNotEmpty = 41,
+   /** A Mode 1 proof session is currently active and locks the book. */
+   ProofSessionActive = 42,
+   /** Proof session snapshot or island state does not match the current vault/book. */
+   ProofSessionMismatch = 43,
+   /** Leaf evaluation exceeded the claimed `islandCapC`. */
+   ProofLeafCapExceeded = 44,
+   /** Replayed log delta does not match the vault snapshot `logHash`. */
+   ProofLogHashMismatch = 45,
+   /** Not every live row in `ActiveBookRowsPda` was covered by an island. */
+   ProofCoverageIncomplete = 46,
+   /** DFS proof stack exceeded `MAX_STACK_DEPTH` or underflowed. */
+   ProofStackOverflow = 47,
+   /** Target market cannot be split with `SplitMarket`. */
+   MarketNotSplittable = 48,
+   /** Late live rollback requires `mm_liability_ata.balance >= new_encumbrance`. */
+   LateRollbackInsufficientBuffer = 49,
 }
 
 const MESSAGES: Record<SpammErrorCode, string> = {
@@ -129,6 +155,27 @@ const MESSAGES: Record<SpammErrorCode, string> = {
    [SpammErrorCode.MmBlacklisted]: 'market maker is blacklisted',
    [SpammErrorCode.LiabilityUnderwater]:
       'liability balance is below encumbrance; wait for opposing netted tickets to settle',
+   [SpammErrorCode.ResultAlreadyPosted]: 'event or market result PDA was already posted',
+   [SpammErrorCode.ResultNotPosted]: 'expected event or market result PDA has not been posted yet',
+   [SpammErrorCode.OperatorNotNettingApproved]:
+      'market operator is not on the approved netting operators list',
+   [SpammErrorCode.PortfolioModeMismatch]:
+      'vault portfolio mode does not permit this instruction',
+   [SpammErrorCode.PortfolioBookNotEmpty]:
+      'vault or active book must be empty before changing mode or closing',
+   [SpammErrorCode.ProofSessionActive]:
+      'a Mode 1 proof session is currently active and locks the book',
+   [SpammErrorCode.ProofSessionMismatch]:
+      'proof session snapshot or island state does not match the vault/book',
+   [SpammErrorCode.ProofLeafCapExceeded]: 'leaf evaluation exceeded the claimed island cap',
+   [SpammErrorCode.ProofLogHashMismatch]:
+      'replayed log delta does not match the vault snapshot log hash',
+   [SpammErrorCode.ProofCoverageIncomplete]:
+      'not every live row in the active book was covered by an island',
+   [SpammErrorCode.ProofStackOverflow]: 'DFS proof stack exceeded max depth or underflowed',
+   [SpammErrorCode.MarketNotSplittable]: 'target market cannot be split with SplitMarket',
+   [SpammErrorCode.LateRollbackInsufficientBuffer]:
+      'mm liability buffer insufficient to absorb late rollback',
 };
 
 export function isSpammErrorCode(code: number): code is SpammErrorCode {

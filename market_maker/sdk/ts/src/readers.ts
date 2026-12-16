@@ -7,8 +7,6 @@ import {
    decodeEventStateData,
    decodeMmAccountConfig,
    decodeMmOracleMarketData,
-   decodeMmParlayQuoteBuffer,
-   decodeMmQuoteBuffer,
 } from './codex.js';
 import type {
    EventId,
@@ -16,10 +14,8 @@ import type {
    MarketId,
    MmAccountConfig,
    MmOracleMarketData,
-   MmParlayQuoteBuffer,
-   MmQuoteBuffer,
 } from './types.js';
-import { getMmConfigPda, getMmQuoteBufferPda, getMmParlayQuoteBufferPda, getEventStatePda, getMmMarketDataPda } from 'spamm-aggregator-sdk';
+import { getMmConfigPda, getEventStatePda, getMmMarketDataPda } from 'spamm-aggregator-sdk';
 
 export type ProgramAccountRaw = Readonly<{
    address: Address;
@@ -110,27 +106,6 @@ export async function getMmConfigData(rpc: Rpc<SolanaRpcApi>, mmProgramId: Addre
       throw new Error('MM config account not found');
    }
    return decodeMmAccountConfig(raw);
-}
-
-export async function getMmQuoteBufferData(rpc: Rpc<SolanaRpcApi>, mmProgramId: Address): Promise<MmQuoteBuffer> {
-   const [addr] = await getMmQuoteBufferPda(mmProgramId);
-   const raw = await readAccountDataRaw(rpc, addr);
-   if (raw === null) {
-      throw new Error('MM quote buffer account not found');
-   }
-   return decodeMmQuoteBuffer(raw);
-}
-
-export async function getMmParlayQuoteBufferData(
-   rpc: Rpc<SolanaRpcApi>,
-   mmProgramId: Address,
-): Promise<MmParlayQuoteBuffer> {
-   const [addr] = await getMmParlayQuoteBufferPda(mmProgramId);
-   const raw = await readAccountDataRaw(rpc, addr);
-   if (raw === null) {
-      throw new Error('MM parlay quote buffer account not found');
-   }
-   return decodeMmParlayQuoteBuffer(raw);
 }
 
 export async function getMmEventStateData(

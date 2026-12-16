@@ -83,6 +83,32 @@ pub enum SpammError {
    MmBlacklisted = 35,
    /// MM liability ATA balance is below encumbrance (netted win settled before opposing losers).
    LiabilityUnderwater = 36,
+   /// Event or market result PDA was already posted (write-once).
+   ResultAlreadyPosted = 37,
+   /// Expected event or market result PDA has not been posted yet.
+   ResultNotPosted = 38,
+   /// Market operator is not on the config approved-netting-operators list.
+   OperatorNotNettingApproved = 39,
+   /// Vault `portfolio_mode` does not permit this netting/proof instruction.
+   PortfolioModeMismatch = 40,
+   /// Vault or active book must be empty before changing mode or closing.
+   PortfolioBookNotEmpty = 41,
+   /// A Mode 1 proof session is currently active and locks the book.
+   ProofSessionActive = 42,
+   /// Proof session snapshot or island state does not match the current vault/book.
+   ProofSessionMismatch = 43,
+   /// Leaf evaluation exceeded the claimed `island_cap_c`.
+   ProofLeafCapExceeded = 44,
+   /// Replayed log delta does not match the vault snapshot `log_hash`.
+   ProofLogHashMismatch = 45,
+   /// Not every live row in `ActiveBookRowsPda` was covered by an island.
+   ProofCoverageIncomplete = 46,
+   /// DFS proof stack exceeded `MAX_STACK_DEPTH` or underflowed.
+   ProofStackOverflow = 47,
+   /// Target market cannot be split with `SplitMarket`.
+   MarketNotSplittable = 48,
+   /// Late rollback after `rollback_deadline` requires vault buffer covering the new encumbrance.
+   LateRollbackInsufficientBuffer = 49,
 }
 
 impl From<SpammError> for ProgramError {

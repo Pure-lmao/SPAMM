@@ -4,7 +4,7 @@ use spamm_aggregator::instructions::{FillParlayCashoutIxData, FillParlayIxData};
 use spamm_aggregator::state::{EventGameState, MarketId};
 
 use crate::common::{
-   bet_token_ata, decode_proxy_cashout_quote_return, event_id_soccer, event_id_soccer_b,
+   decode_proxy_cashout_quote_return, event_id_soccer, event_id_soccer_b,
    fill_parlay_instruction, get_parlay_cashout_quote_proxy_instruction, market_soccer_ft_pregame,
    market_spread_pregame, mm_program_id, oracle_body_three_outcome, oracle_body_two_outcome,
    parlay_bet_pda_for, parlay_cashout_snapshots, parlay_leg, parlay_legs_fill, record_cu_success,
@@ -26,9 +26,7 @@ fn get_parlay_cashout_quote_proxy_two_leg_success() {
    let (mut env, m1, m2) = two_leg_setup();
    let bet_id = 3401u64;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let fill = FillParlayIxData {
@@ -39,7 +37,7 @@ fn get_parlay_cashout_quote_proxy_two_leg_success() {
       legs: parlay_legs_fill(&[l0, l1]),
    };
    assert!(env
-      .run_ix(fill_parlay_instruction(&fill, bet, bat, &[m1, m2]))
+      .run_ix(fill_parlay_instruction(&fill, bet, &[m1, m2]))
       .program_result
       .is_ok());
 

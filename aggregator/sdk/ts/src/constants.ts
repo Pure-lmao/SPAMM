@@ -4,6 +4,10 @@ export const AGGREGATOR_PROGRAM_ID: Address = address(
    'yanoV1SiWVpRFErBBGZiYp6LeRPM1X4CrfFKQZ1DU7k',
 );
 
+export const STAGING_AGGREGATOR_PROGRAM_ID: Address = address(
+   'yanoStmikzCUsSNt5womtptWKsGTu2Cf6H1tugkzXo3',
+);
+
 export const SYSTEM_PROGRAM_ID: Address = address(
    '11111111111111111111111111111111'
 );
@@ -34,11 +38,10 @@ export const RFQ_NETWORK_DEVNET = 2;
 export const RFQ_NETWORK_LOCAL = 3;
 
 /**
- * Matches on-chain `RFQ_NETWORK_DOMAIN` for this SDK build.
- * Aggregator program ID below is the **devnet** deploy, so quotes use {@link RFQ_NETWORK_DEVNET}.
- * Mainnet builds must switch this to {@link RFQ_NETWORK_MAINNET}.
+ * Default RFQ signed-message network domain for `DEFAULT_NETWORK` (`mainnet`).
+ * For `devnet` / `staging`, use `getRfqNetworkDomain(network)` from `network.ts`.
  */
-export const RFQ_NETWORK_DOMAIN = RFQ_NETWORK_DEVNET;
+export const RFQ_NETWORK_DOMAIN = RFQ_NETWORK_MAINNET;
 
 /** RFQ signed-message kind byte (after `networkDomain`). See `types.ts` for wire layouts. */
 export const RFQ_BET_MESSAGE_KIND = 1;
@@ -73,6 +76,10 @@ export const DEFAULT_LIVE_CASHOUT_DELAY = 30;
 export const MAX_LIVE_CASHOUT_DELAY = 3600;
 /** Alias for {@link DEFAULT_LIVE_CASHOUT_DELAY}; prefer reading `config.liveCashoutDelay` on-chain. */
 export const LIVE_CASHOUT_DELAY = DEFAULT_LIVE_CASHOUT_DELAY;
+/** `constants::DEFAULT_LIVE_ROLLBACK_BUCKET_SECS` — default bucketed live rollback window (5 min). */
+export const DEFAULT_LIVE_ROLLBACK_BUCKET_SECS = 300;
+/** `constants::MAX_LIVE_ROLLBACK_BUCKET_SECS` — upper bound on `ConfigPdaData::live_rollback_bucket_secs` (1 hour). */
+export const MAX_LIVE_ROLLBACK_BUCKET_SECS = 3600;
 
 /** `constants::SETTLE_BET_TOKEN_BATCH_IX_CAP` */
 export const SETTLE_BET_TOKEN_BATCH_IX_CAP = 13;
@@ -116,15 +123,82 @@ export const CONFIG_PDA_SEED = 'config' as const;
 export const CONFIG_PDA: Address = address('DSTzgVRod95quSPxa7PL89GSdBFT9K8FcXxbT2eUbL1A');
 /** Baked config PDA bump (`constants::CONFIG_PDA_BUMP`). */
 export const CONFIG_PDA_BUMP = 253;
+/** Baked config PDA for the staging build (`constants::CONFIG_PDA`). */
+export const STAGING_CONFIG_PDA: Address = address('6wDnN5qzpnBSkzPuhuDuGiVUGi5o4aarNYQtvV1Af5r7');
+/** Baked config PDA bump for the staging build (`constants::CONFIG_PDA_BUMP`). */
+export const STAGING_CONFIG_PDA_BUMP = 254;
 export const MM_LIST_PDA_SEED = 'mm_list' as const;
 /** Baked MM list PDA for devnet build (`constants::MM_LIST_PDA`). */
 export const MM_LIST_PDA: Address = address('4AtCJG3qPku2ZH74c7qwm1sH5ryUHJV2bW8jbUeEiv1V');
 /** Baked MM list PDA bump (`constants::MM_LIST_BUMP`). */
 export const MM_LIST_BUMP = 255;
+/** Baked MM list PDA for the staging build (`constants::MM_LIST_PDA`). */
+export const STAGING_MM_LIST_PDA: Address = address('C151Z6QYJHVPK8htYr4GBauhjzkjX4rkqtRZtdjZjHbR');
+/** Baked MM list PDA bump for the staging build (`constants::MM_LIST_BUMP`). */
+export const STAGING_MM_LIST_BUMP = 254;
 export const BET_ACCOUNT_SEED = 'bet' as const;
 /** Parlay bet PDA first seed (`aggregator::state::account_parlay_bet::PARLAY_BET_ACCOUNT_SEED`). */
 export const PARLAY_BET_ACCOUNT_SEED = 'parlay' as const;
 export const NETTING_PDA_SEED = 'netting' as const;
+export const EVENT_RESULT_SEED = 'event_result' as const;
+export const MARKET_RESULT_SEED = 'market_result' as const;
+export const ACTIVE_BOOK_ROWS_SEED = 'active_book_rows' as const;
+export const ACTIVE_BOOK_LEGS_SEED = 'active_book_legs' as const;
+export const PROOF_SESSION_SEED = 'proof_session' as const;
+
+export const RESULT_PDA_HOLD_OPEN_HOURS = 72;
+export const RESULT_PDA_HOLD_OPEN_SECS = RESULT_PDA_HOLD_OPEN_HOURS * 3600;
+export const MAX_APPROVED_NETTING_OPERATORS = 32;
+export const PORTFOLIO_MODE_GRIDS = 0;
+export const PORTFOLIO_MODE_STREAMING = 1;
+export const PROOF_FALLBACK_TIMEOUT_SECS = 300;
+export const PROOF_ABORT_STALE_SECS = 120;
+
+export const FIXED_GRID_CELLS = 83;
+export const MMA_MAX_ROUNDS = 5;
+export const BOXING_MAX_ROUNDS = 12;
+export const MMA_FIGHT_GRID_CELLS = 95;
+export const BOXING_FIGHT_GRID_CELLS = 164;
+export const TENNIS_GAMES_PERIOD_MIN = 30;
+export const TENNIS_GAMES_PERIOD_MAX = 39;
+
+export const FIGHT_WINNER_A = 0;
+export const FIGHT_WINNER_B = 1;
+export const FIGHT_WINNER_DRAW = 2;
+export const FIGHT_METHOD_KO_TKO = 0;
+export const FIGHT_METHOD_SUB = 1;
+export const FIGHT_METHOD_DECISION = 2;
+export const FIGHT_METHOD_DQ_TECH = 3;
+
+export const MAX_2D_MARGIN_CUTS = 16;
+export const MAX_2D_TOTAL_CUTS = 16;
+export const MAX_1D_CUTS = 64;
+export const MAX_1D_CELLS = MAX_1D_CUTS + 1;
+
+export const MAX_BOOK_OPERATORS = 8;
+export const MAX_BOOK_ROWS = 4096;
+export const MAX_ISLAND_ROWS = 256;
+export const MAX_STACK_DEPTH = 24;
+export const MAX_CLIQUE_GROUPS = 8;
+export const MAX_FRAME_DROPS = 8;
+export const MAX_SINGLE_REALLOC_BYTES = 10_240;
+
+export const DELTA_OP_ADD_EXISTING = 0;
+export const DELTA_OP_ADD_NEW = 1;
+export const DELTA_OP_REMOVE = 2;
+
+export const TREE_OP_SPLIT_MARKET = 0;
+export const TREE_OP_LEAF_SUM = 1;
+export const TREE_OP_LEAF_CLIQUES = 2;
+export const TREE_OP_LEAF_EVENT_GRID = 3;
+export const TREE_OP_LEAF_EVENT_STAIRCASE = 4;
+export const TREE_OP_LEAF_FIGHT_GRID = 5;
+export const MODE1_LOG_VERSION = 2;
+
+export const BOOK_ROW_FLAG_IS_PARLAY = 1 << 0;
+export const BOOK_ROW_FLAG_IS_MULTI_EVENT = 1 << 1;
+
+export const NETTING_MODE_FLAG_SGP_NETTED = 1 << 0;
 /** Per-MM aggregator auth / info / RFQ register PDA (`account_mm_info::MM_INFO_SEED`). */
 export const MM_INFO_SEED = 'mm_info' as const;
 export const MM_INFO_RFQ_LINES = 20 as const;
@@ -134,12 +208,6 @@ export const MM_ENCUMBRANCE_PDA_SEED = 'encumbrance' as const;
 export const MM_ACCOUNT_CONFIG_SEED = 'config' as const;
 export const EVENT_STATE_SEED = 'event_state' as const;
 export const MM_MARKET_DATA_PDA_SEED = 'market_data' as const;
-
-/** MM program quote buffer PDA (single account per MM program; see `market_maker` `init_program`). */
-export const MM_QUOTE_BUFFER_SEED = 'mm_quote_buffer' as const;
-
-/** MM program parlay quote buffer PDA (`market_maker::constants::MM_PARLAY_QUOTE_BUFFER_SEED`). */
-export const MM_PARLAY_QUOTE_BUFFER_SEED = 'mm_parlay_quote_buffer' as const;
 
 /** MM CPI instruction discriminators (shared by `instructions.ts` and `codex.ts`). */
 export const MM_GET_QUOTE_IX_DISCRIMINATOR = 120;

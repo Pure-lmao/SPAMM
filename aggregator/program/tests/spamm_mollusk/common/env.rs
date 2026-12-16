@@ -7,6 +7,7 @@ use mollusk_svm::result::{InstructionResult, ProgramResult as MolluskProgramResu
 use mollusk_svm::program::keyed_account_for_system_program;
 use mollusk_svm::Mollusk;
 use mollusk_svm_programs_token::{associated_token, token};
+use solana_svm_log_collector::LogCollector;
 use solana_account::Account;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
@@ -191,7 +192,7 @@ impl Env {
              MM (after sync from {:?}):\n  {:?}\n\
              Adversarial MM:\n  {:?}\n\
              From repo root, run:\n\
-               cargo build-sbf --arch v3 --manifest-path aggregator/program/Cargo.toml --features devnet,fast-sha512\n\
+               cargo build-sbf --arch v3 --manifest-path aggregator/program/Cargo.toml --features devnet,log\n\
                cargo build-sbf --arch v3 --manifest-path market_maker/program/Cargo.toml\n\
                cargo build-sbf --arch v3 --manifest-path aggregator/program/tests/adversarial_mm/Cargo.toml\n\
              Then: cd aggregator/program && cargo test -p spamm_aggregator --features test-sbf --test spamm_mollusk -- --test-threads=1\n\
@@ -288,6 +289,65 @@ impl Env {
       let res = self
          .mollusk
          .process_instruction(&ix, self.accounts.as_slice());
+      self.accounts = res.resulting_accounts.clone();
+      res
+   }
+
+   /// Run an instruction while capturing all runtime `sol_log` / `sol_log_data` messages.
+   pub fn run_ix_with_logs(&mut self, ix: Instruction) -> (InstructionResult, Vec<String>) {
+      let collector = LogCollector::new_ref();
+      self.mollusk.logger = Some(collector.clone());
+      let res = self.run_ix(ix);
+      self.mollusk.logger = None;
+      let logs = collector.borrow().get_recorded_content().to_vec();
+      (res, logs)
+   }
+
+   /// Run a multi-instruction transaction atomically via Mollusk's `process_instruction_chain`.
+   pub fn run_tx(&mut self, ixs: &[Instruction]) -> InstructionResult {
+      let loader = solana_sdk_ids::bpf_loader_upgradeable::id();
+      let stub = Account {
+         lamports: 1,
+         data: vec![],
+         owner: loader,
+         executable: true,
+         rent_epoch: 0,
+      };
+      if self.get_account(&mm_program_id()).is_none() {
+         self.upsert(mm_program_id(), stub.clone());
+      }
+      for slot in 1..=EXTRA_MM_SLOTS {
+         let pk = mm_alt_program_id(slot);
+         if self.get_account(&pk).is_none() {
+            self.upsert(pk, stub.clone());
+         }
+      }
+      if self.get_account(&agg_program_id()).is_none() {
+         self.upsert(agg_program_id(), stub.clone());
+      }
+      if self.get_account(&adversarial_mm_program_id()).is_none() {
+         self.upsert(adversarial_mm_program_id(), stub.clone());
+      }
+      let clock_pk = clock_sysvar_pubkey();
+      if self.get_account(&clock_pk).is_none() {
+         let (_, clock_acct) = self.mollusk.sysvars().keyed_account_for_clock_sysvar();
+         self.upsert(clock_pk, clock_acct);
+      }
+      let rent_pk = rent_sysvar_pubkey();
+      if self.get_account(&rent_pk).is_none() {
+         let (_, rent_acct) = self.mollusk.sysvars().keyed_account_for_rent_sysvar();
+         self.upsert(rent_pk, rent_acct);
+      }
+      for ix in ixs {
+         for meta in &ix.accounts {
+            if self.get_account(&meta.pubkey).is_none() && !meta.is_writable {
+               self.upsert(meta.pubkey, system_owned_empty());
+            }
+         }
+      }
+      let res = self
+         .mollusk
+         .process_instruction_chain(ixs, self.accounts.as_slice());
       self.accounts = res.resulting_accounts.clone();
       res
    }
@@ -398,8 +458,6 @@ impl Env {
       let ata_pk = associated_token::ID;
 
       self.upsert(mm_config_pda(), system_owned_empty());
-      self.upsert(mm_quote_buffer_pda(), system_owned_empty());
-      self.upsert(mm_parlay_quote_buffer_pda(), system_owned_empty());
       self.upsert(mm_info_pda(), system_owned_empty());
       let mm_tok_ata = mm_collateral_ata();
       self.upsert(mm_tok_ata, system_owned_empty());
@@ -415,8 +473,6 @@ impl Env {
          vec![
             AccountMeta::new(mm_admin(), true),
             AccountMeta::new(mm_config_pda(), false),
-            AccountMeta::new(mm_quote_buffer_pda(), false),
-            AccountMeta::new(mm_parlay_quote_buffer_pda(), false),
             AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
             AccountMeta::new_readonly(sys_pk, false),
          ],
@@ -519,8 +575,6 @@ impl Env {
          AccountMeta::new(mm_list_pda(), false),
          AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
          AccountMeta::new_readonly(sys_pk, false),
-         AccountMeta::new_readonly(mm_quote_buffer_pda(), false),
-         AccountMeta::new_readonly(mm_parlay_quote_buffer_pda(), false),
          AccountMeta::new(mm_info_pda(), false),
       ]
    }
@@ -612,27 +666,49 @@ impl Env {
       let _ = self.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    }
 
-   pub fn create_netting_for_event(&mut self, eid: &EventId) {
-      let sys_pk = keyed_account_for_system_program().0;
-      let np = netting_pda_for_event(eid);
+   pub fn approve_netting_operator(&mut self, operator: pinocchio::Address, approved: bool) {
+      let ix = super::results::set_netting_operator_approved_instruction(admin(), operator, approved);
+      let r = self.run_ix(ix);
+      assert_ok_record_cu("set_netting_operator_approved", &r);
+   }
+
+   pub fn create_netting_for_event_kind(
+      &mut self,
+      keys: &MmKeys,
+      eid: &EventId,
+      period: u8,
+      kind: spamm_aggregator::state::NettingKind,
+   ) -> Pubkey {
+      self.approve_netting_operator(market_operator(), true);
+      let np = netting_pda_for_scope(
+         &keys.program_id,
+         eid,
+         period,
+         &market_operator(),
+         &mint_pubkey(),
+      );
       self.upsert(np, system_owned_empty());
-      let mut data = eid.as_wire_bytes().to_vec();
-      data.extend_from_slice(market_operator().as_ref());
-      data.extend_from_slice(mint_pubkey().as_ref());
-      let ix = self.agg_ix(
-         130,
-         data,
-         vec![
-            AccountMeta::new(mm_admin(), true),
-            AccountMeta::new_readonly(mm_program_id(), false),
-            AccountMeta::new_readonly(mm_config_pda(), false),
-            AccountMeta::new(np, false),
-            AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
-            AccountMeta::new_readonly(sys_pk, false),
-         ],
+      let ix = super::results::create_netting_account_instruction(
+         keys,
+         eid,
+         period,
+         market_operator(),
+         mint_pubkey(),
+         kind,
       );
       let r = self.run_ix(ix);
-      assert!(r.program_result.is_ok(), "create_netting {:?}", r);
+      assert_ok_record_cu("create_netting_account", &r);
+      np
+   }
+
+   pub fn create_netting_for_event(&mut self, eid: &EventId) {
+      let kind = if eid.sport == spamm_aggregator::state::ids::SOCCER {
+         spamm_aggregator::state::NettingKind::FixedScorelineGrid
+      } else {
+         spamm_aggregator::state::NettingKind::Dynamic2DStaircase
+      };
+      let period = if eid.sport == spamm_aggregator::state::ids::SOCCER { 1 } else { 0 };
+      self.create_netting_for_event_kind(&MmKeys::default_mm(), eid, period, kind);
    }
 
    pub fn create_netting_for_soccer_event(&mut self) {
@@ -726,8 +802,6 @@ impl Env {
 
       self.upsert(keys.admin, rich_signer_account());
       self.upsert(keys.config, system_owned_empty());
-      self.upsert(keys.quote_buf, system_owned_empty());
-      self.upsert(keys.parlay_buf, system_owned_empty());
       let mm_tok_ata = keys.collateral_ata();
       self.upsert(mm_tok_ata, system_owned_empty());
 
@@ -743,8 +817,6 @@ impl Env {
          vec![
             AccountMeta::new(keys.admin, true),
             AccountMeta::new(keys.config, false),
-            AccountMeta::new(keys.quote_buf, false),
-            AccountMeta::new(keys.parlay_buf, false),
             AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
             AccountMeta::new_readonly(sys_pk, false),
          ],
@@ -923,8 +995,6 @@ impl Env {
          AccountMeta::new(mm_list_pda(), false),
          AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
          AccountMeta::new_readonly(sys_pk, false),
-         AccountMeta::new_readonly(keys.quote_buf, false),
-         AccountMeta::new_readonly(keys.parlay_buf, false),
          AccountMeta::new(keys.mm_info(), false),
       ]
    }
@@ -973,16 +1043,13 @@ impl Env {
       self.patch_spl_token_balance(keys.collateral_ata(), MM_COLLATERAL_TOKENS);
    }
 
-   /// Fabricate config / buffers / oracle PDAs for the adversarial MM, then register.
+   /// Fabricate config / oracle PDAs for the adversarial MM, then register.
    /// Copies layout from the already-bootstrapped example MM (call `bootstrap_*` first).
    pub fn bootstrap_adversarial_mm(&mut self, markets: &[(MarketId, &[u8])]) {
       use spamm_aggregator::state::mm_account_config::{
          MmAccountConfig, MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_CONFIG_PDA_HEADER_LEN,
       };
-      use spamm_aggregator::state::{
-         EventStateData, MmMarketDataPdaData, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR,
-         MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
-      };
+      use spamm_aggregator::state::{EventStateData, MmMarketDataPdaData};
       use zeropod::Layout;
       let keys = MmKeys::adversarial();
       let honest = MmKeys::default_mm();
@@ -1007,30 +1074,6 @@ impl Env {
          Account {
             lamports: 10_000_000,
             data: cfg_data,
-            owner: keys.program_id,
-            executable: false,
-            rent_epoch: 0,
-         },
-      );
-      let mut q = vec![0u8; MM_QUOTE_BUFFER_LEN];
-      q[0] = MM_QUOTE_BUFFER_DISCRIMINATOR;
-      self.upsert(
-         keys.quote_buf,
-         Account {
-            lamports: 10_000_000,
-            data: q,
-            owner: keys.program_id,
-            executable: false,
-            rent_epoch: 0,
-         },
-      );
-      let mut p = vec![0u8; MM_PARLAY_QUOTE_BUFFER_LEN];
-      p[0] = MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR;
-      self.upsert(
-         keys.parlay_buf,
-         Account {
-            lamports: 10_000_000,
-            data: p,
             owner: keys.program_id,
             executable: false,
             rent_epoch: 0,

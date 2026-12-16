@@ -1,13 +1,12 @@
 //! Anchor accounts whose Borsh layout is the SPAMM packed header.
 //!
 //! Byte 0 is the framework discriminator (`#[account(discriminator = …)]`).
-//! The Borsh body is the header after that byte. Quote buffers stay exact-length.
-//! Parlay buffers stay a raw leg table.
+//! The Borsh body is the header after that byte.
 
 use anchor_lang::prelude::*;
 use spamm_aggregator::state::{
     EventGameState, EventId, MarketId, EVENT_STATE_DISCRIMINATOR, MM_ACCOUNT_CONFIG_DISCRIMINATOR,
-    MM_MARKET_DATA_PDA_DISCRIMINATOR, MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
+    MM_MARKET_DATA_PDA_DISCRIMINATOR
 };
 
 /// `u64` max amount, then `u32` odds. Borsh is 12 bytes, which is the quote return.
@@ -122,38 +121,6 @@ pub struct Market {
     pub bump: u8,
 }
 
-/// Single-market quote buffer. Length is fixed by the aggregator.
-#[account(discriminator = [MM_QUOTE_BUFFER_DISCRIMINATOR])]
-#[derive(Default)]
-pub struct QuoteBuffer {
-    pub is_used: u8,
-    pub user: Pubkey,
-    pub market_id: MarketIdWire,
-    pub side: u8,
-    pub max_amount: u64,
-    pub odds_scaled: u32,
-    pub game_state: GameStateWire,
-    pub sequence: u16,
-}
-
-/// Write `value` over `info` only when the Anchor encoding is the whole account.
-pub fn store_quote(info: &AccountInfo, value: &QuoteBuffer) -> bool {
-    let Ok(mut data) = info.try_borrow_mut_data() else {
-        return false;
-    };
-    if data.len() != MM_QUOTE_BUFFER_LEN {
-        return false;
-    }
-    let mut buf = [0u8; MM_QUOTE_BUFFER_LEN];
-    let mut cursor = std::io::Cursor::new(&mut buf[..]);
-    if value.try_serialize(&mut cursor).is_err()
-        || cursor.position() as usize != MM_QUOTE_BUFFER_LEN
-    {
-        return false;
-    }
-    data.copy_from_slice(&buf);
-    true
-}
 
 #[cfg(test)]
 mod layout {
@@ -161,10 +128,9 @@ mod layout {
     use anchor_lang::AnchorSerialize;
     use pinocchio::Address;
     use spamm_aggregator::state::{
-        mm_quote::QUOTE_DATA_LEN,
-        other::{MmMarketDataPdaData, MM_MARKET_DATA_PDA_MIN_LEN},
-        EventStateData, MMQuoteBuffer, MmAccountConfig, CASHOUT_QUOTE_RETURN_LEN,
-        EVENT_STATE_HEADER_LEN, MM_CONFIG_PDA_HEADER_LEN,
+        mm_quote::QUOTE_DATA_LEN, EventStateData, MmAccountConfig,
+        MmMarketDataPdaData, CASHOUT_QUOTE_RETURN_LEN, EVENT_STATE_HEADER_LEN,
+        MM_CONFIG_PDA_HEADER_LEN, MM_MARKET_DATA_PDA_MIN_LEN,
     };
     use zeropod::ZeroPod;
 
@@ -256,35 +222,7 @@ mod layout {
     }
 
     #[test]
-    fn quote_buffer_and_returns_match_packed_wire() {
-        let market = sample_market();
-        let game = sample_game();
-        let user = [0xABu8; 32];
-        let packed = MMQuoteBuffer {
-            discriminator: MM_QUOTE_BUFFER_DISCRIMINATOR,
-            is_used: 1,
-            user_address: Address::new_from_array(user),
-            market_id: market,
-            side: 1,
-            max_amount: 1000,
-            odds_scaled: 15,
-            event_game_state: game,
-            event_state_sequence: 8,
-        };
-        let mut raw = vec![0u8; MM_QUOTE_BUFFER_LEN];
-        packed.write_wire(&mut raw).unwrap();
-        let anchor = anchor_bytes(&QuoteBuffer {
-            is_used: 1,
-            user: Pubkey::new_from_array(user),
-            market_id: MarketIdWire::from_market(&market),
-            side: 1,
-            max_amount: 1000,
-            odds_scaled: 15,
-            game_state: GameStateWire::from_state(&game),
-            sequence: 8,
-        });
-        assert_eq!(anchor, raw);
-
+    fn returns_match_packed_wire() {
         let mut quote = Vec::new();
         SingleQuote {
             max_amount: 5,

@@ -6,7 +6,7 @@ use spamm_aggregator::instructions::FillRfqBetIxData;
 use spamm_aggregator::state::EventGameState;
 
 use crate::common::{
-   assert_ok_record_cu, bet_pda_for, bet_token_ata, bootstrap_issued_freebet, decode_bet,
+   assert_ok_record_cu, bet_pda_for, bootstrap_issued_freebet, decode_bet,
    event_id_soccer, fill_bet_netting_placeholder, freebet_fill_rfq_bet_instruction,
    market_spread_pregame, rich_signer_account, sign_rfq_bet_quote, system_owned_empty, user,
    wrong_signer, Env, FREEBET_ID_BASIC, RFQ_OFFER_EXPIRY,
@@ -48,15 +48,12 @@ fn freebet_fill_rfq_bet_success() {
       maker_salt: 1,
    };
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let r = env.run_ix(freebet_fill_rfq_bet_instruction(
       FREEBET_ID_BASIC,
       &data,
       &sig,
       bet,
-      bat,
       &market,
       fill_bet_netting_placeholder(),
    ));
@@ -84,9 +81,7 @@ fn freebet_fill_rfq_bet_wrong_user() {
       RFQ_OFFER_EXPIRY,
    );
    let bet = bet_pda_for(&user(), 897);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillRfqBetIxData {
       bet_id: 897,
       market_id: market,
@@ -104,7 +99,6 @@ fn freebet_fill_rfq_bet_wrong_user() {
       &data,
       &sig,
       bet,
-      bat,
       &market,
       fill_bet_netting_placeholder(),
    );

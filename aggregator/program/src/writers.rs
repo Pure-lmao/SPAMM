@@ -1,7 +1,5 @@
 use core::ptr::write_unaligned;
 
-use crate::state::{NettingLine, NETTING_LINE_LEN};
-
 #[inline(always)]
 pub unsafe fn write_u8_unchecked(ptr: *mut u8, offset: usize, value: u8) {
    // SAFETY: caller guarantees `offset..offset+1` is in-bounds.
@@ -12,6 +10,12 @@ pub unsafe fn write_u8_unchecked(ptr: *mut u8, offset: usize, value: u8) {
 pub unsafe fn write_u16_le_unchecked(ptr: *mut u8, offset: usize, value: u16) {
    // SAFETY: caller guarantees `offset..offset+2` is in-bounds.
    unsafe { write_unaligned(ptr.add(offset) as *mut u16, value.to_le()) };
+}
+
+#[inline(always)]
+pub unsafe fn write_i16_le_unchecked(ptr: *mut u8, offset: usize, value: i16) {
+   // SAFETY: caller guarantees `offset..offset+2` is in-bounds.
+   unsafe { write_unaligned(ptr.add(offset) as *mut i16, value.to_le()) };
 }
 
 #[inline(always)]
@@ -30,15 +34,6 @@ pub unsafe fn write_u64_le_unchecked(ptr: *mut u8, offset: usize, value: u64) {
 pub unsafe fn write_i64_le_unchecked(ptr: *mut u8, offset: usize, value: i64) {
    // SAFETY: caller guarantees `offset..offset+8` is in-bounds.
    unsafe { write_unaligned(ptr.add(offset) as *mut i64, value.to_le()) };
-}
-
-#[inline(always)]
-pub unsafe fn write_netting_line_unchecked(
-   ptr: *mut u8, offset: usize, value: NettingLine
-) {
-   // SAFETY: caller guarantees `offset..offset+NETTING_LINE_LEN` is writable.
-   let out = unsafe { core::slice::from_raw_parts_mut(ptr.add(offset), NETTING_LINE_LEN) };
-   let _ = zeropod::write(&value, out);
 }
 
 #[inline(always)]

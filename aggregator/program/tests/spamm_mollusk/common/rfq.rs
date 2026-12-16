@@ -155,6 +155,40 @@ pub fn sign_rfq_bet_quote_other_mm(
    sign_rfq_message(&message)
 }
 
+pub fn sign_rfq_bet_quote_with_salt(
+   user: &Pubkey,
+   mm: &Pubkey,
+   bet_id: u64,
+   market_id: &MarketId,
+   event_game_state: &EventGameState,
+   event_state_sequence: u16,
+   side: u8,
+   max_stake: u64,
+   odds_scaled: u32,
+   offer_expiry: u32,
+   maker_salt: u64,
+) -> [u8; 64] {
+   let mut message = [0u8; RFQ_BET_MESSAGE_LEN];
+   let user_addr = Address::new_from_array(user.to_bytes());
+   let mm_program = Address::new_from_array(mm.to_bytes());
+   build_rfq_bet_message(
+      &mut message,
+      &user_addr,
+      bet_id,
+      market_id,
+      event_game_state,
+      event_state_sequence,
+      side,
+      max_stake,
+      odds_scaled,
+      offer_expiry,
+      maker_salt,
+      &mm_program,
+   )
+   .expect("build rfq bet message");
+   sign_rfq_message(&message)
+}
+
 pub fn sign_rfq_parlay_quote(
    user: &Pubkey,
    bet_id: u64,
@@ -164,11 +198,35 @@ pub fn sign_rfq_parlay_quote(
    odds_scaled: u32,
    offer_expiry: u32,
 ) -> [u8; 64] {
+   sign_rfq_parlay_quote_with_salt(
+      user,
+      &mm_program_id(),
+      bet_id,
+      num_legs,
+      legs,
+      max_stake,
+      odds_scaled,
+      offer_expiry,
+      RFQ_MAKER_SALT,
+   )
+}
+
+pub fn sign_rfq_parlay_quote_with_salt(
+   user: &Pubkey,
+   mm: &Pubkey,
+   bet_id: u64,
+   num_legs: u8,
+   legs: &[ParlayLegQuoted],
+   max_stake: u64,
+   odds_scaled: u32,
+   offer_expiry: u32,
+   maker_salt: u64,
+) -> [u8; 64] {
    let n = num_legs as usize;
    let msg_len = rfq_parlay_message_len(n);
    let mut message = vec![0u8; msg_len];
    let user_addr = Address::new_from_array(user.to_bytes());
-   let mm_program = Address::new_from_array(mm_program_id().to_bytes());
+   let mm_program = Address::new_from_array(mm.to_bytes());
    build_rfq_parlay_message(
       &mut message,
       &user_addr,
@@ -178,7 +236,7 @@ pub fn sign_rfq_parlay_quote(
       max_stake,
       odds_scaled,
       offer_expiry,
-      RFQ_MAKER_SALT,
+      maker_salt,
       &mm_program,
    )
    .expect("build rfq parlay message");
@@ -239,11 +297,45 @@ pub fn sign_rfq_cashout_parlay_quote(
    num_legs: u8,
    legs: &[ParlayLegQuoted],
 ) -> [u8; 64] {
+   sign_rfq_cashout_parlay_quote_with_salt(
+      user,
+      &mm_program_id(),
+      orig_bet_id,
+      cashout_id,
+      amount,
+      max_payment,
+      offer_expiry,
+      RFQ_MAKER_SALT,
+      filler_address,
+      orig_amount,
+      orig_payout,
+      orig_timestamp,
+      num_legs,
+      legs,
+   )
+}
+
+pub fn sign_rfq_cashout_parlay_quote_with_salt(
+   user: &Pubkey,
+   mm: &Pubkey,
+   orig_bet_id: u64,
+   cashout_id: u64,
+   amount: u64,
+   max_payment: u64,
+   offer_expiry: u32,
+   maker_salt: u64,
+   filler_address: &Pubkey,
+   orig_amount: u64,
+   orig_payout: u64,
+   orig_timestamp: u32,
+   num_legs: u8,
+   legs: &[ParlayLegQuoted],
+) -> [u8; 64] {
    let n = num_legs as usize;
    let msg_len = rfq_cashout_parlay_message_len(n);
    let mut message = vec![0u8; msg_len];
    let user_addr = Address::new_from_array(user.to_bytes());
-   let mm_program = Address::new_from_array(mm_program_id().to_bytes());
+   let mm_program = Address::new_from_array(mm.to_bytes());
    let filler = Address::new_from_array(filler_address.to_bytes());
    build_rfq_cashout_parlay_message(
       &mut message,
@@ -253,7 +345,7 @@ pub fn sign_rfq_cashout_parlay_quote(
       amount,
       max_payment,
       offer_expiry,
-      RFQ_MAKER_SALT,
+      maker_salt,
       &filler,
       orig_amount,
       orig_payout,

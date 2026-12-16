@@ -8,7 +8,10 @@ use spl_token_interface::state::Mint;
 
 use mollusk_svm_programs_token::token;
 
-use spamm_aggregator::errors::SpammError;
+use spamm_aggregator::{
+   errors::SpammError,
+   state::{MM_LIST_HEADER_LEN, MM_LIST_PDA_DISCRIMINATOR},
+};
 
 use crate::common::{
    admin, assert_program_err, assert_spamm_err, bet_feepayer, config_pda, init_program_account_metas,
@@ -56,8 +59,8 @@ fn init_program_success_creates_pdas() {
    assert_eq!(authority, admin());
    assert_eq!(status, 0u8);
    let ml = env.get_account(&mm_list_pda()).expect("mm_list");
-   assert_eq!(ml.data[0], spamm_aggregator::state::other::MM_LIST_PDA_DISCRIMINATOR);
-   assert_eq!(ml.data.len(), spamm_aggregator::state::other::MM_LIST_HEADER_LEN);
+   assert_eq!(ml.data[0], MM_LIST_PDA_DISCRIMINATOR);
+   assert_eq!(ml.data.len(), MM_LIST_HEADER_LEN);
    record_cu_success("init_program", &r);
 }
 

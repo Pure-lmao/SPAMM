@@ -1,4 +1,4 @@
-import { numSidesForMkt } from './helpers.js';
+import { numSidesForMkt } from './helpers/index.js';
 
 /** 1X2 UI columns are home / draw / away; chain sides are home / away / draw. */
 export const ONE_X2_DISPLAY_COLUMN_TO_CHAIN_SIDE = [0, 2, 1] as const;

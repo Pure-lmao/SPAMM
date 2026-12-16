@@ -10,8 +10,8 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], full_data: &[u8]) -> ProgramResult {
    let [
       _user,          // aggregator passes the bet user
-      _signal_signer, // system program = no signal; else identity (CPI: never is_signer)
-      agg_config,     // aggregator config PDA signer
+      _frontend,      // system program = none / tracking-only; else signed frontend (CPI: never is_signer)
+      mm_info_pda,     // aggregator ["mm_info", mm_program] PDA signer
       _market,        // aggregator `verify_mm_market_data_pda`
       _event_state,   // aggregator `verify_event_state`
       config,         // aggregator `verify_mm_config_pda`; `transfer_from_config`
@@ -23,7 +23,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], full_data: &[
       log!("fill_bet_rfq: accounts");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
-   verify_invoked_via_aggregator(agg_config, program_id)?;
+   verify_invoked_via_aggregator(mm_info_pda, program_id)?;
    let ix = FillRfqIxData::decode(full_data)?;
    if unlikely(ix.instruction_discriminator != FILL_BET_RFQ_IX_DISCRIMINATOR) {
       return Err(ProgramError::InvalidInstructionData);

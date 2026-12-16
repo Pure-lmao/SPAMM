@@ -1,7 +1,6 @@
 use core::result::Result;
 
 use pinocchio::{
-   ProgramResult,
    account::AccountView,
    address::{Address, address_eq},
    error::ProgramError,
@@ -10,12 +9,11 @@ use pinocchio::{
 use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::{MM_MARKET_DATA_PDA_SEED, MM_PARLAY_QUOTE_BUFFER_SEED, MM_QUOTE_BUFFER_SEED};
+use crate::constants::MM_MARKET_DATA_PDA_SEED;
 use spamm_aggregator::state::{
    EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, EventGameState, EventId,
-   EventStateData, MMQuoteBuffer, MarketId, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_SEED,
-   market_id_pda_seed_parts, mm_quote::MMQuoteBufferView,
-   MmAccountConfig, MmMarketDataPdaData,
+   EventStateData, MarketId, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_SEED,
+   market_id_pda_seed_parts, MmAccountConfig, MmMarketDataPdaData,
 };
 
 #[inline(always)]
@@ -26,26 +24,6 @@ pub fn find_mm_config_pda(program_id: &Address) -> (Address, u8) {
 #[inline(always)]
 pub fn mm_config_address_ok(config_pda: &AccountView, program_id: &Address) -> bool {
    address_eq(config_pda.address(), &find_mm_config_pda(program_id).0)
-}
-
-#[inline(always)]
-pub fn find_quote_buffer_pda(program_id: &Address) -> (Address, u8) {
-   Address::find_program_address(&[MM_QUOTE_BUFFER_SEED], program_id)
-}
-
-#[inline(always)]
-pub fn quote_buffer_address_ok(buf: &AccountView, program_id: &Address) -> bool {
-   address_eq(buf.address(), &find_quote_buffer_pda(program_id).0)
-}
-
-#[inline(always)]
-pub fn find_parlay_quote_buffer_pda(program_id: &Address) -> (Address, u8) {
-   Address::find_program_address(&[MM_PARLAY_QUOTE_BUFFER_SEED], program_id)
-}
-
-#[inline(always)]
-pub fn parlay_quote_buffer_address_ok(buf: &AccountView, program_id: &Address) -> bool {
-   address_eq(buf.address(), &find_parlay_quote_buffer_pda(program_id).0)
 }
 
 /// MM config PDA `["config"]` under `program_id`; `feepayer` must match `admin`.
@@ -249,39 +227,4 @@ pub fn mm_market_data_pda_ok(market_data: &AccountView, program_id: &Address, ma
       program_id,
    );
    address_eq(market_data.address(), &expected)
-}
-
-#[inline(always)]
-pub fn check_quote_matches(
-   expected: &MMQuoteBuffer,
-   account: &MMQuoteBufferView,
-   check_odds: bool,
-) -> ProgramResult {
-   if unlikely(account.is_used() != 0) {
-      return Err(ProgramError::InvalidAccountData);
-   }
-   if unlikely(!address_eq(&expected.user_address, account.user_address())) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(!expected.market_id.eq(&MarketId::own(account.market_id()))) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(expected.side != account.side()) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(expected.max_amount > account.max_amount()) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if check_odds {
-      if unlikely(expected.odds_scaled != account.odds_scaled()) {
-         return Err(ProgramError::InvalidInstructionData);
-      }
-   }
-   if unlikely(expected.event_game_state != EventGameState::own(account.event_game_state())) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(expected.event_state_sequence != account.event_state_sequence()) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   Ok(())
 }

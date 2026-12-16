@@ -5,11 +5,12 @@ use pinocchio::Address;
 use crate::{
    ID,
    state::{
-      BET_ACCOUNT_SEED, CASHOUT_ACCOUNT_SEED, CASHOUT_ESCROW_SEED, CASHOUT_PARLAY_ACCOUNT_SEED,
-      BOOST_ACCOUNT_SEED, EVENT_STATE_SEED, EventId, FREEBET_ACCOUNT_SEED,
-      PROMO_ISSUER_SEED, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_SEED, MM_INFO_SEED, NETTING_PDA_SEED,
-      PARLAY_BET_ACCOUNT_SEED, market_id_pda_seed_parts,
-      other::{MM_ENCUMBRANCE_PDA_SEED, MM_MARKET_DATA_PDA_SEED},
+      ACTIVE_BOOK_LEGS_SEED, ACTIVE_BOOK_ROWS_SEED, BET_ACCOUNT_SEED, BOOST_ACCOUNT_SEED,
+      CASHOUT_ACCOUNT_SEED, CASHOUT_ESCROW_SEED, CASHOUT_PARLAY_ACCOUNT_SEED, EVENT_RESULT_SEED,
+      EVENT_STATE_SEED, EventId, FREEBET_ACCOUNT_SEED, MARKET_ID_LEN, MARKET_RESULT_SEED,
+      MM_ACCOUNT_CONFIG_SEED, MM_INFO_SEED, NETTING_PDA_SEED, PARLAY_BET_ACCOUNT_SEED,
+      PROMO_ISSUER_SEED, PROOF_SESSION_SEED, DELTA_STAGE_SEED, market_id_pda_seed_parts,
+      MM_ENCUMBRANCE_PDA_SEED, MM_MARKET_DATA_PDA_SEED,
    },
 };
 
@@ -185,15 +186,18 @@ pub fn find_freebet_issuer_pda(auth: &Address) -> (Address, u8) {
 pub fn derive_netting_pda(
    mm_program: &Address,
    event_id: &[u8; EventId::WIRE_SIZE],
+   period: u8,
    operator: &Address,
    mint: &Address,
    bump: u8,
 ) -> Address {
+   let period_seed = [period];
    Address::derive_address(
       &[
          NETTING_PDA_SEED,
          mm_program.as_ref(),
          event_id.as_slice(),
+         period_seed.as_slice(),
          operator.as_ref(),
          mint.as_ref(),
       ],
@@ -206,14 +210,17 @@ pub fn derive_netting_pda(
 pub fn find_netting_pda(
    mm_program: &Address,
    event_id: &[u8; EventId::WIRE_SIZE],
+   period: u8,
    operator: &Address,
    mint: &Address,
 ) -> (Address, u8) {
+   let period_seed = [period];
    Address::find_program_address(
       &[
          NETTING_PDA_SEED,
          mm_program.as_ref(),
          event_id.as_slice(),
+         period_seed.as_slice(),
          operator.as_ref(),
          mint.as_ref(),
       ],
@@ -285,5 +292,161 @@ pub fn derive_mm_config_pda(mm_program: &Address, bump: u8) -> Address {
       &[MM_ACCOUNT_CONFIG_SEED], 
       Some(bump), 
       mm_program
+   )
+}
+
+#[inline(always)]
+pub fn derive_event_result_pda(
+   operator: &Address,
+   event_id_wire: &[u8; EventId::WIRE_SIZE],
+   period: u8,
+   bump: u8,
+) -> Address {
+   let period_seed = [period];
+   Address::derive_address(
+      &[
+         EVENT_RESULT_SEED,
+         operator.as_ref(),
+         event_id_wire.as_slice(),
+         period_seed.as_slice(),
+      ],
+      Some(bump),
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn find_event_result_pda(
+   operator: &Address,
+   event_id_wire: &[u8; EventId::WIRE_SIZE],
+   period: u8,
+) -> (Address, u8) {
+   let period_seed = [period];
+   Address::find_program_address(
+      &[
+         EVENT_RESULT_SEED,
+         operator.as_ref(),
+         event_id_wire.as_slice(),
+         period_seed.as_slice(),
+      ],
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn derive_market_result_pda(
+   operator: &Address,
+   event_id_wire: &[u8; EventId::WIRE_SIZE],
+   player: u64,
+   mkt: u16,
+   period: u8,
+   bump: u8,
+) -> Address {
+   let player_le = player.to_le_bytes();
+   let mkt_le = mkt.to_le_bytes();
+   let period_seed = [period];
+   Address::derive_address(
+      &[
+         MARKET_RESULT_SEED,
+         operator.as_ref(),
+         event_id_wire.as_slice(),
+         player_le.as_slice(),
+         mkt_le.as_slice(),
+         period_seed.as_slice(),
+      ],
+      Some(bump),
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn find_market_result_pda(
+   operator: &Address,
+   event_id_wire: &[u8; EventId::WIRE_SIZE],
+   player: u64,
+   mkt: u16,
+   period: u8,
+) -> (Address, u8) {
+   let player_le = player.to_le_bytes();
+   let mkt_le = mkt.to_le_bytes();
+   let period_seed = [period];
+   Address::find_program_address(
+      &[
+         MARKET_RESULT_SEED,
+         operator.as_ref(),
+         event_id_wire.as_slice(),
+         player_le.as_slice(),
+         mkt_le.as_slice(),
+         period_seed.as_slice(),
+      ],
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn derive_active_book_rows_pda(mm_program: &Address, mint: &Address, bump: u8) -> Address {
+   Address::derive_address(
+      &[ACTIVE_BOOK_ROWS_SEED, mm_program.as_ref(), mint.as_ref()],
+      Some(bump),
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn find_active_book_rows_pda(mm_program: &Address, mint: &Address) -> (Address, u8) {
+   Address::find_program_address(
+      &[ACTIVE_BOOK_ROWS_SEED, mm_program.as_ref(), mint.as_ref()],
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn derive_active_book_legs_pda(mm_program: &Address, mint: &Address, bump: u8) -> Address {
+   Address::derive_address(
+      &[ACTIVE_BOOK_LEGS_SEED, mm_program.as_ref(), mint.as_ref()],
+      Some(bump),
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn find_active_book_legs_pda(mm_program: &Address, mint: &Address) -> (Address, u8) {
+   Address::find_program_address(
+      &[ACTIVE_BOOK_LEGS_SEED, mm_program.as_ref(), mint.as_ref()],
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn derive_proof_session_pda(mm_program: &Address, mint: &Address, bump: u8) -> Address {
+   Address::derive_address(
+      &[PROOF_SESSION_SEED, mm_program.as_ref(), mint.as_ref()],
+      Some(bump),
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn find_proof_session_pda(mm_program: &Address, mint: &Address) -> (Address, u8) {
+   Address::find_program_address(
+      &[PROOF_SESSION_SEED, mm_program.as_ref(), mint.as_ref()],
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn derive_delta_stage_pda(mm_program: &Address, mint: &Address, bump: u8) -> Address {
+   Address::derive_address(
+      &[DELTA_STAGE_SEED, mm_program.as_ref(), mint.as_ref()],
+      Some(bump),
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn find_delta_stage_pda(mm_program: &Address, mint: &Address) -> (Address, u8) {
+   Address::find_program_address(
+      &[DELTA_STAGE_SEED, mm_program.as_ref(), mint.as_ref()],
+      &ID,
    )
 }

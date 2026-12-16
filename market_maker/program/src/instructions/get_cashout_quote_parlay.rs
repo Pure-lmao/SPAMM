@@ -1,12 +1,11 @@
 //! MM `get_cashout_quote_parlay` (disc 142): soft-fail ticket-level cashout quote.
 //!
-//! Accounts **(5 + 2×L)** — match aggregator CPI order:
+//! Accounts **(4 + 2×L)** — match aggregator CPI order:
 //! 0. `user`
-//! 1. `signal_signer` (readonly)
+//! 1. `frontend` (readonly)
 //! 2. `clock_sysvar`
 //! 3. `mm_config_pda`
-//! 4. `mm_parlay_quote_buffer`
-//! 5..5+2L−1: alternating `mm_market_data_pda`, `event_state_pda` per leg
+//! 4..4+2L−1: alternating `mm_market_data_pda`, `event_state_pda` per leg
 //!
 //! Instruction `data`: [`GetCashoutQuoteParlayIxHeaderPayload`] then [`ParlayLegSel`] × L.
 //! Legs are decoded per-slot straight into the quoted-leg buffer — no staging array — to
@@ -21,7 +20,7 @@ use crate::{
       fold_same_event_odds, product_parlay_odds, read_parlay_leg_market_odds, set_cashout_return,
       validate_quote_leg_context,
    },
-   mm_helpers::{mm_config_address_ok, parlay_quote_buffer_address_ok},
+   mm_helpers::mm_config_address_ok,
    state::{GetCashoutQuoteParlayIxHeaderPayload, GET_CASHOUT_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN},
 };
 use spamm_aggregator::{
@@ -29,17 +28,16 @@ use spamm_aggregator::{
    constants::{MAX_PARLAY_LEGS, ODDS_SCALE},
    state::{
       empty_parlay_leg_quoted_buf, PARLAY_LEG_SEL_LEN,
-      mm_parlay_quote::{ParlayLegSel, MMParlayQuoteBuffer, MM_PARLAY_QUOTE_BUFFER_LEN},
+      mm_parlay_quote::ParlayLegSel,
    },
 };
 
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
-      user,
-      _signal_signer,
+      _user,
+      _frontend,
       _clock,
       mm_config_pda,
-      mm_parlay_quote_buffer,
       leg_accounts @ ..,
    ] = accounts else {
       set_cashout_return(0)?;
@@ -67,10 +65,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Ok(());
    }
    if unlikely(!mm_config_address_ok(mm_config_pda, program_id)) {
-      set_cashout_return(0)?;
-      return Ok(());
-   }
-   if unlikely(!parlay_quote_buffer_address_ok(mm_parlay_quote_buffer, program_id)) {
       set_cashout_return(0)?;
       return Ok(());
    }
@@ -132,28 +126,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    if fair == 0 || fair < min_payout {
       set_cashout_return(0)?;
       return Ok(());
-   }
-
-   match mm_parlay_quote_buffer.try_borrow_mut() {
-      Ok(mut buf) if buf.len() == MM_PARLAY_QUOTE_BUFFER_LEN => {
-         if MMParlayQuoteBuffer::write_fresh_quote(
-            &mut buf,
-            *user.address(),
-            n as u8,
-            fair,
-            combined,
-            &quoted[..n],
-         )
-         .is_err()
-         {
-            set_cashout_return(0)?;
-            return Ok(());
-         }
-      }
-      _ => {
-         set_cashout_return(0)?;
-         return Ok(());
-      }
    }
 
    set_cashout_return(fair)?;

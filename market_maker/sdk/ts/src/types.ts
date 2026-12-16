@@ -19,8 +19,6 @@ export const MM_CONFIG_PDA_HEADER_LEN = 1 + 1 + ADDRESS_LEN + ADDRESS_LEN;
 
 /** `EventStateData` header on-chain (`other.rs`). Account may be longer. */
 export const EVENT_STATE_HEADER_LEN = 1 + 1 + EVENT_ID_WIRE_SIZE + 2 + EVENT_GAME_STATE_LEN;
-export const MM_QUOTE_BUFFER_LEN =
-   1 + 1 + ADDRESS_LEN + MARKET_ID_WIRE_SIZE + 1 + U64_LEN + U32_LEN + EVENT_GAME_STATE_LEN + 2;
 export const INIT_PROGRAM_IX_DATA_LEN = 2 * ADDRESS_LEN;
 export const FILL_RFQ_IX_WIRE_LEN = 9;
 /** Full MM `get_quote` ix data (includes leading discriminator). */
@@ -40,8 +38,6 @@ export const getCashoutQuoteParlayIxWireLen = (numLegs: number): number =>
 export const FILL_CASHOUT_PARLAY_QUOTE_IX_WIRE_LEN = 1 + U64_LEN + U64_LEN;
 export const PARLAY_LEG_QUOTED_LEN = PARLAY_LEG_SEL_LEN + U32_LEN;
 export const PARLAY_LEG_WIRE_LEN = PARLAY_LEG_QUOTED_LEN + 1;
-/** Fixed MM quote buffer table size (quoted legs, padded to MAX_PARLAY_LEGS). */
-export const PARLAY_LEG_TABLE_LEN = MAX_PARLAY_LEGS * PARLAY_LEG_QUOTED_LEN;
 export const GET_QUOTE_PARLAY_IX_HEADER_LEN = 1 + U64_LEN + U32_LEN + 1;
 /** Max MM `get_quote_parlay` ix data (includes leading discriminator `122`). */
 /** Max MM `get_quote_parlay` ix data (includes leading discriminator `122`). Prefer {@link getQuoteParlayIxWireLen}. */
@@ -51,9 +47,6 @@ export const GET_QUOTE_PARLAY_IX_WIRE_LEN = GET_QUOTE_PARLAY_IX_WIRE_LEN_MAX;
 export const getQuoteParlayIxWireLen = (numLegs: number): number =>
    GET_QUOTE_PARLAY_IX_HEADER_LEN + numLegs * PARLAY_LEG_SEL_LEN;
 export const FILL_QUOTE_PARLAY_IX_WIRE_LEN = 1 + U64_LEN + U32_LEN + U64_LEN;
-/** `MMParlayQuoteBuffer` ZeroPod header (legs follow as trailing bytes). */
-export const MM_PARLAY_QUOTE_BUFFER_HEADER_LEN = 2 + ADDRESS_LEN + U64_LEN + U32_LEN + 1;
-export const MM_PARLAY_QUOTE_BUFFER_LEN = MM_PARLAY_QUOTE_BUFFER_HEADER_LEN + PARLAY_LEG_TABLE_LEN;
 
 /** Doppler / `Oracle::<[u32; 3]>` payload after discriminator: `u32` sequence + three `u32` odds (LE). Third odds is 0 when unused. */
 export const UPDATE_ORACLE_IX_PAYLOAD_LEN = U32_LEN + U32_LEN + U32_LEN + U32_LEN;
@@ -107,12 +100,6 @@ export type EventGameState = {
    awaySecondary: number;
 };
 
-/** MM quote buffer account (`MM_QUOTE_BUFFER_DISCRIMINATOR`). */
-export const MM_QUOTE_BUFFER_DISCRIMINATOR = 102;
-
-/** MM parlay quote buffer account (`MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR`). */
-export const MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR = 103;
-
 export type ParlayLegSel = {
    marketId: MarketId;
    side: number;
@@ -137,16 +124,6 @@ export type ParlayLegWire = {
    result: number;
 };
 
-export type MmParlayQuoteBuffer = {
-   discriminator: number;
-   isUsed: number;
-   userAddress: Address;
-   maxAmount: bigint;
-   oddsScaled: bigint;
-   numLegs: number;
-   legs: readonly ParlayLegQuoted[];
-};
-
 export type GetQuoteParlayIxData = {
    instructionDiscriminator: number;
    amount: bigint;
@@ -160,18 +137,6 @@ export type FillParlayQuoteIxData = {
    amountToFill: bigint;
    oddsScaled: bigint;
    amountToSend: bigint;
-};
-
-export type MmQuoteBuffer = {
-   discriminator: number;
-   isUsed: number;
-   userAddress: Address;
-   marketId: MarketId;
-   side: number;
-   maxAmount: bigint;
-   oddsScaled: bigint;
-   eventGameState: EventGameState;
-   eventStateSequence: number;
 };
 
 /** MM `["config"]` PDA (`MM_ACCOUNT_CONFIG_DISCRIMINATOR`). */

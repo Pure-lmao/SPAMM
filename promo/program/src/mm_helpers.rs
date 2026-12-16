@@ -10,8 +10,8 @@ use pinocchio::{
 use spamm_aggregator::helpers::verify_invoked_via_aggregator;
 use spamm_aggregator::state::{
    EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, EventGameState,
-   EventId, EventStateData, MARKET_ID_LEN, MMQuoteBuffer, MarketId,
-   market_id_pda_seed_parts, mm_quote::MMQuoteBufferView, MmAccountConfig, MmMarketDataPdaData,
+   EventId, EventStateData, MARKET_ID_LEN, MarketId,
+   market_id_pda_seed_parts, MmAccountConfig, MmMarketDataPdaData,
 };
 use zeropod::{Layout, ZeroPod};
 use crate::constants::{find_config_pda, MM_MARKET_DATA_PDA_SEED};
@@ -206,33 +206,4 @@ pub fn verify_event_state(
    }
 
    true
-}
-
-#[inline(always)]
-pub fn check_quote_matches(expected: &MMQuoteBuffer, account: &MMQuoteBufferView) -> ProgramResult {
-   if unlikely(account.is_used() != 0) {
-      return Err(ProgramError::InvalidAccountData);
-   }
-   if unlikely(!address_eq(&expected.user_address, account.user_address())) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(!expected.market_id.eq(&MarketId::own(account.market_id()))) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(expected.side != account.side()) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(expected.max_amount > account.max_amount()) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(expected.odds_scaled != account.odds_scaled()) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(expected.event_game_state != EventGameState::own(account.event_game_state())) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   if unlikely(expected.event_state_sequence != account.event_state_sequence()) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
-   Ok(())
 }

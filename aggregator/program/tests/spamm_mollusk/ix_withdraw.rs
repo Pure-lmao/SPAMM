@@ -4,7 +4,7 @@ use solana_instruction::AccountMeta;
 use solana_program_error::ProgramError;
 
 use crate::common::{
-   assert_program_err, assert_spamm_err, bet_pda_for, bet_token_ata, encumbrance_pda, event_id_soccer, fill_bet_instruction,
+   assert_program_err, assert_spamm_err, bet_pda_for, encumbrance_pda, event_id_soccer, fill_bet_instruction,
    fill_bet_netting_placeholder, liability_token_ata, market_spread_pregame, mm_admin, mm_collateral_ata,
    mm_config_pda, mm_program_id, mint_pubkey, read_encumbrance, read_token_balance, record_cu_success,
    system_owned_empty, user, user_collateral_ata, wrong_signer, config_pda, Env,
@@ -26,9 +26,7 @@ fn withdraw_free_after_fill() {
    env.bootstrap_default_mm_spread();
    let mid = market_spread_pregame(event_id_soccer());
    let bet = bet_pda_for(&user(), 600);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillBetIxData {
       bet_id: 600,
       market_id: mid,
@@ -39,7 +37,7 @@ fn withdraw_free_after_fill() {
       event_game_state: EventGameState::zeroed(),
    };
    assert!(env
-      .run_ix(fill_bet_instruction(&data, bet, bat, &mid, fill_bet_netting_placeholder()))
+      .run_ix(fill_bet_instruction(&data, bet, &mid, fill_bet_netting_placeholder()))
       .program_result
       .is_ok());
 
@@ -92,9 +90,7 @@ fn withdraw_rejected_while_agg_paused() {
    env.bootstrap_default_mm_spread();
    let mid = market_spread_pregame(event_id_soccer());
    let bet = bet_pda_for(&user(), 601);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillBetIxData {
       bet_id: 601,
       market_id: mid,
@@ -105,7 +101,7 @@ fn withdraw_rejected_while_agg_paused() {
       event_game_state: EventGameState::zeroed(),
    };
    assert!(env
-      .run_ix(fill_bet_instruction(&data, bet, bat, &mid, fill_bet_netting_placeholder()))
+      .run_ix(fill_bet_instruction(&data, bet, &mid, fill_bet_netting_placeholder()))
       .program_result
       .is_ok());
 
@@ -153,9 +149,7 @@ fn filled_env_with_extra_liab() -> (Env, u64) {
    env.bootstrap_default_mm_spread();
    let mid = market_spread_pregame(event_id_soccer());
    let bet = bet_pda_for(&user(), 610);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillBetIxData {
       bet_id: 610,
       market_id: mid,
@@ -166,7 +160,7 @@ fn filled_env_with_extra_liab() -> (Env, u64) {
       event_game_state: EventGameState::zeroed(),
    };
    assert!(env
-      .run_ix(fill_bet_instruction(&data, bet, bat, &mid, fill_bet_netting_placeholder()))
+      .run_ix(fill_bet_instruction(&data, bet, &mid, fill_bet_netting_placeholder()))
       .program_result
       .is_ok());
    let liab = liability_token_ata();

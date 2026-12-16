@@ -5,7 +5,7 @@ use spamm_aggregator::instructions::{FillParlayIxData, FillRfqParlayCashoutIxDat
 use spamm_aggregator::state::{EventGameState, MarketId, CashoutSnapshot};
 
 use crate::common::{
-   assert_ok_record_cu, assert_spamm_err, bet_token_ata, cashout_escrow_placeholder,
+   assert_ok_record_cu, assert_spamm_err, cashout_escrow_placeholder,
    cashout_parlay_pda_for, credit_liability_free, decode_parlay_bet, encumbrance_pda, event_id_soccer, event_id_soccer_b,
    expected_cashout_payment, fill_parlay_instruction, fill_rfq_parlay_cashout_instruction, liability_token_ata,
    market_soccer_ft_pregame, market_spread_pregame, mm_collateral_ata, mm_program_id, oracle_body_three_outcome,
@@ -27,9 +27,7 @@ fn two_leg_setup() -> (Env, MarketId, MarketId) {
 
 fn fill_two_leg(env: &mut Env, m1: MarketId, m2: MarketId, bet_id: u64, amount: u64) {
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -40,7 +38,7 @@ fn fill_two_leg(env: &mut Env, m1: MarketId, m2: MarketId, bet_id: u64, amount: 
       legs: parlay_legs_fill(&[l0, l1]),
    };
    assert!(env
-      .run_ix(fill_parlay_instruction(&payload, bet, bat, &[m1, m2]))
+      .run_ix(fill_parlay_instruction(&payload, bet, &[m1, m2]))
       .program_result
       .is_ok());
 }
@@ -52,7 +50,6 @@ fn fill_rfq_parlay_cashout_pregame_full_success() {
    let stake = 5_000_000u64;
    fill_two_leg(&mut env, m1, m2, bet_id, stake);
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let bd = decode_parlay_bet(&env, &bet);
    // Combined odds ≈ 20_000² / ODDS_SCALE for two equal legs.
    let combined = crate::common::uniform_parlay_combined_odds(20_000, 2);
@@ -100,9 +97,7 @@ fn fill_rfq_parlay_cashout_pregame_full_success() {
       &data,
       &sig,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &[m1, m2],
@@ -117,7 +112,6 @@ fn fill_rfq_parlay_cashout_full_free_liability() {
    let stake = 5_000_000u64;
    fill_two_leg(&mut env, m1, m2, bet_id, stake);
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let bd = decode_parlay_bet(&env, &bet);
    let combined = crate::common::uniform_parlay_combined_odds(20_000, 2);
    let max_payment = expected_cashout_payment(stake, bd.payout, combined);
@@ -170,9 +164,7 @@ fn fill_rfq_parlay_cashout_full_free_liability() {
       &data,
       &sig,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &[m1, m2],
@@ -197,7 +189,6 @@ fn fill_rfq_parlay_cashout_partial_free_liability() {
    let stake = 5_000_000u64;
    fill_two_leg(&mut env, m1, m2, bet_id, stake);
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let bd = decode_parlay_bet(&env, &bet);
    let combined = crate::common::uniform_parlay_combined_odds(20_000, 2);
    let max_payment = expected_cashout_payment(stake, bd.payout, combined);
@@ -251,9 +242,7 @@ fn fill_rfq_parlay_cashout_partial_free_liability() {
       &data,
       &sig,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &[m1, m2],
@@ -280,7 +269,6 @@ fn fill_rfq_parlay_cashout_slippage() {
    let bet_id = 1702u64;
    fill_two_leg(&mut env, m1, m2, bet_id, 5_000_000);
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let bd = decode_parlay_bet(&env, &bet);
    let cashout_id = 9302u64;
    let snaps = [
@@ -325,9 +313,7 @@ fn fill_rfq_parlay_cashout_slippage() {
       &data,
       &sig,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &[m1, m2],

@@ -198,11 +198,16 @@ pub fn apply_boost_settle_state(
    actual_profit: u64,
    boost_bps: u32,
    now: u32,
+   allow_escape_hatch: bool,
    boost_pda: &mut AccountView,
    issuer_pda: &mut AccountView,
    rent_dest: &mut AccountView,
 ) -> Result<u64, ProgramError> {
-   let (pay, reinstate) = boost_topup(actual_profit, boost_bps, result)?;
+   let (pay, reinstate) = match boost_topup(actual_profit, boost_bps, result) {
+      Ok(v) => v,
+      Err(ProgramError::ArithmeticOverflow) if allow_escape_hatch => (0, false),
+      Err(e) => return Err(e),
+   };
    if reinstate {
       reinstate_boost(boost_pda, now)?;
    } else {

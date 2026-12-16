@@ -1,0 +1,53 @@
+[package]
+name = "portfolio_prover"
+version = "0.1.0"
+edition = "2021"
+license = "CC-BY-NC-4.0"
+description = "Off-chain Mode 1 portfolio netting prover, NV1L log indexer, and CLI daemon for SPAMM"
+
+[features]
+default = ["devnet", "rpc"]
+devnet = ["spamm_aggregator/devnet"]
+staging = ["spamm_aggregator/staging"]
+mainnet = ["spamm_aggregator/mainnet"]
+rpc = [
+   "dep:solana-commitment-config",
+   "dep:solana-instruction",
+   "dep:solana-keypair",
+   "dep:solana-message",
+   "dep:solana-pubkey",
+   "dep:solana-rpc-client",
+   "dep:solana-rpc-client-api",
+   "dep:solana-signature",
+   "dep:solana-signer",
+   "dep:solana-transaction",
+   "dep:solana-transaction-status-client-types",
+]
+
+[lints.rust]
+non_snake_case = "allow"
+
+[[bin]]
+name = "spamm-prover"
+path = "src/main.rs"
+required-features = ["rpc"]
+
+[dependencies]
+spamm_aggregator = { path = "../aggregator/program", default-features = false }
+pinocchio = { version = "0.12", default-features = false }
+zeropod = { version = "0.4.0", default-features = false, features = ["solana-address", "solana-program-error"] }
+base64 = "0.22"
+bs58 = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+solana-commitment-config = { version = "3", optional = true }
+solana-instruction = { version = "4", optional = true }
+solana-keypair = { version = "3", optional = true }
+solana-message = { version = "4", optional = true }
+solana-pubkey = { version = "4", optional = true }
+solana-rpc-client = { version = "4.0, <4.4", optional = true }
+solana-rpc-client-api = { version = "4.0, <4.4", optional = true }
+solana-signature = { version = "3", optional = true }
+solana-signer = { version = "3", optional = true }
+solana-transaction = { version = "4", optional = true }
+solana-transaction-status-client-types = { version = "4.0, <4.4", optional = true }

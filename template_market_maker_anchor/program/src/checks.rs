@@ -10,14 +10,13 @@ use anchor_lang::{
 };
 use zeropod::{Layout, ZeroPod};
 
-use crate::constants::{AGGREGATOR_ID, CONFIG_PDA, ID, PARLAY_QUOTE_BUFFER_PDA, QUOTE_BUFFER_PDA};
+use crate::constants::{AGGREGATOR_ID, CONFIG_PDA, ID};
 use spamm_aggregator::state::{
    MM_INFO_DISCRIMINATOR, MM_INFO_LEN, MM_INFO_SEED,
    market_id_pda_seed_parts, EventGameState, EventId, EventStateData, MarketId,
    MmMarketDataPdaData, EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED,
    MM_ACCOUNT_CONFIG_DISCRIMINATOR, MM_CONFIG_PDA_HEADER_LEN, MM_MARKET_DATA_PDA_DISCRIMINATOR,
-   MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED, MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR,
-   MM_PARLAY_QUOTE_BUFFER_LEN, MM_QUOTE_BUFFER_DISCRIMINATOR, MM_QUOTE_BUFFER_LEN,
+   MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED
 };
 
 pub fn encumbrance_pda(mint: Pubkey) -> Pubkey {
@@ -41,21 +40,6 @@ pub fn config_ok(config: &AccountInfo, program_id: &Pubkey) -> bool {
       && config.try_borrow_data().map(|d| d[0] == MM_ACCOUNT_CONFIG_DISCRIMINATOR).unwrap_or(false)
 }
 
-#[inline(always)]
-pub fn quote_buffer_ok(buf: &AccountInfo, program_id: &Pubkey) -> bool {
-   keys_eq(buf.key, &QUOTE_BUFFER_PDA)
-      && keys_eq(buf.owner, program_id)
-      && buf.data_len() == MM_QUOTE_BUFFER_LEN
-      && buf.try_borrow_data().map(|d| d[0] == MM_QUOTE_BUFFER_DISCRIMINATOR).unwrap_or(false)
-}
-
-#[inline(always)]
-pub fn parlay_buffer_ok(buf: &AccountInfo, program_id: &Pubkey) -> bool {
-   keys_eq(buf.key, &PARLAY_QUOTE_BUFFER_PDA)
-      && keys_eq(buf.owner, program_id)
-      && buf.data_len() == MM_PARLAY_QUOTE_BUFFER_LEN
-      && buf.try_borrow_data().map(|d| d[0] == MM_PARLAY_QUOTE_BUFFER_DISCRIMINATOR).unwrap_or(false)
-}
 
 #[inline(always)]
 pub fn market_ok(market: &AccountInfo, program_id: &Pubkey, market_id: &MarketId) -> bool {

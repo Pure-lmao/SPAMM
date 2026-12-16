@@ -7,33 +7,33 @@ import {
    decodeMmAccountConfig,
    decodeMmEncumbranceAccountData,
    decodeMmMarketDataAccountData,
-   decodeMmParlayQuoteBuffer,
-   decodeMmQuoteBuffer,
    decodeNettingAccountData,
+   getActiveBookLegsData,
+   getActiveBookRowsData,
    getEventStatePda,
    getMmEncumbrancePda,
    getMmMarketDataPda,
    getNettingPda,
+   getProofSessionData,
    readAccountDataRaw,
 } from 'spamm-aggregator-sdk';
 
 import {
    PINOCCHIO_TEMPLATE_MM_CONFIG_PDA,
-   PINOCCHIO_TEMPLATE_MM_PARLAY_QUOTE_BUFFER_PDA,
    PINOCCHIO_TEMPLATE_MM_PROGRAM_ID,
-   PINOCCHIO_TEMPLATE_MM_QUOTE_BUFFER_PDA,
 } from './constants.js';
 import { collateralAta, liabilityAta } from './instructions.js';
 import type {
+   ActiveBookLegsAccountData,
+   ActiveBookRowsAccountData,
    EventId,
    EventStateData,
    MarketId,
    MMConfigAccountData,
    MmEncumbranceAccountData,
    MmMarketDataAccountData,
-   MmParlayQuoteBuffer,
-   MmQuoteBuffer,
    NettingAccountData,
+   ProofSessionAccountData,
 } from './types.js';
 
 const PROGRAM = PINOCCHIO_TEMPLATE_MM_PROGRAM_ID;
@@ -60,16 +60,6 @@ export async function readMarket(rpc: Rpc<SolanaRpcApi>, marketId: MarketId): Pr
    return decodeMmMarketDataAccountData(await read(rpc, pda, 'market'));
 }
 
-export async function readQuoteBuffer(rpc: Rpc<SolanaRpcApi>): Promise<MmQuoteBuffer> {
-   return decodeMmQuoteBuffer(await read(rpc, PINOCCHIO_TEMPLATE_MM_QUOTE_BUFFER_PDA, 'quote buffer'));
-}
-
-export async function readParlayQuoteBuffer(rpc: Rpc<SolanaRpcApi>): Promise<MmParlayQuoteBuffer> {
-   return decodeMmParlayQuoteBuffer(
-      await read(rpc, PINOCCHIO_TEMPLATE_MM_PARLAY_QUOTE_BUFFER_PDA, 'parlay quote buffer'),
-   );
-}
-
 export async function readEncumbrance(rpc: Rpc<SolanaRpcApi>, mint: Address): Promise<MmEncumbranceAccountData> {
    const [pda] = await getMmEncumbrancePda(PROGRAM, mint);
    return decodeMmEncumbranceAccountData(await read(rpc, pda, 'encumbrance'));
@@ -78,11 +68,34 @@ export async function readEncumbrance(rpc: Rpc<SolanaRpcApi>, mint: Address): Pr
 export async function readNetting(
    rpc: Rpc<SolanaRpcApi>,
    eventId: EventId,
+   period: number,
    operator: Address,
    mint: Address,
 ): Promise<NettingAccountData> {
-   const [pda] = await getNettingPda(PROGRAM, eventId, operator, mint);
+   const [pda] = await getNettingPda(PROGRAM, eventId, period, operator, mint);
    return decodeNettingAccountData(await read(rpc, pda, 'netting'));
+}
+
+export async function readActiveBookRows(
+   rpc: Rpc<SolanaRpcApi>,
+   mint: Address,
+): Promise<ActiveBookRowsAccountData | null> {
+   return getActiveBookRowsData(rpc, PROGRAM, mint);
+}
+
+export async function readActiveBookLegs(
+   rpc: Rpc<SolanaRpcApi>,
+   mint: Address,
+   legPoolLen?: number,
+): Promise<ActiveBookLegsAccountData | null> {
+   return getActiveBookLegsData(rpc, PROGRAM, mint, legPoolLen);
+}
+
+export async function readProofSession(
+   rpc: Rpc<SolanaRpcApi>,
+   mint: Address,
+): Promise<ProofSessionAccountData | null> {
+   return getProofSessionData(rpc, PROGRAM, mint);
 }
 
 export async function readTokenBalance(rpc: Rpc<SolanaRpcApi>, ata: Address): Promise<bigint> {

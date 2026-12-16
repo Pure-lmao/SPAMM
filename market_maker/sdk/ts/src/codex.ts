@@ -52,12 +52,7 @@ import {
    MARKET_ID_WIRE_SIZE,
    MM_CONFIG_PDA_HEADER_LEN,
    MM_ORACLE_ACCOUNT_LEN,
-   MM_PARLAY_QUOTE_BUFFER_HEADER_LEN,
-   MM_PARLAY_QUOTE_BUFFER_LEN,
-   MM_QUOTE_BUFFER_LEN,
-   PARLAY_LEG_QUOTED_LEN,
    PARLAY_LEG_SEL_LEN,
-   PARLAY_LEG_TABLE_LEN,
    FILL_RFQ_IX_WIRE_LEN,
    UPDATE_ORACLE_IX_PAYLOAD_LEN,
    UPDATE_EVENT_STATE_IX_PAYLOAD_LEN,
@@ -77,8 +72,6 @@ import {
    type InitProgramIxData,
    type MmAccountConfig,
    type MmOracleMarketData,
-   type MmParlayQuoteBuffer,
-   type MmQuoteBuffer,
    type ParlayLegQuoted,
    type ParlayLegSel,
    type ParlayLegWire,
@@ -274,32 +267,6 @@ export function decodeGetParlayQuoteReturnWire(data: ReadonlyUint8Array): GetPar
    return { maxAmount, oddsScaled, numLegs, legOdds };
 }
 
-export const getMmQuoteBufferEncoder = (): Encoder<MmQuoteBuffer> =>
-   getStructEncoder([
-      ['discriminator', getU8Encoder()],
-      ['isUsed', getU8Encoder()],
-      ['userAddress', getAddressEncoder()],
-      ['marketId', getMarketIdEncoder()],
-      ['side', getU8Encoder()],
-      ['maxAmount', getU64Encoder()],
-      ['oddsScaled', getU32BigintEncoder('oddsScaled')],
-      ['eventGameState', getEventGameStateEncoder()],
-      ['eventStateSequence', getU16Encoder()],
-   ]);
-
-export const getMmQuoteBufferDecoder = (): Decoder<MmQuoteBuffer> =>
-   getStructDecoder([
-      ['discriminator', getU8Decoder()],
-      ['isUsed', getU8Decoder()],
-      ['userAddress', getAddressDecoder()],
-      ['marketId', getMarketIdDecoder()],
-      ['side', getU8Decoder()],
-      ['maxAmount', getU64Decoder()],
-      ['oddsScaled', getU32BigintDecoder()],
-      ['eventGameState', getEventGameStateDecoder()],
-      ['eventStateSequence', getU16Decoder()],
-   ]);
-
 export const getEventStateDataEncoder = (): Encoder<EventStateData> =>
    getStructEncoder([
       ['discriminator', getU8Encoder()],
@@ -494,21 +461,6 @@ export const getParlayLegWireDecoder = (): Decoder<ParlayLegWire> =>
       ['result', getU8Decoder()],
    ]);
 
-/** Pad `ParlayLegTable` wire to `MAX_PARLAY_LEGS` quoted slots; unused slots are zero. MM quote buffer only. */
-export function padParlayLegTableBytes(legs: readonly ParlayLegQuoted[], numLegs: number): Uint8Array {
-   if (numLegs < 1 || numLegs > MAX_PARLAY_LEGS || legs.length < numLegs) {
-      throw new RangeError('padParlayLegTableBytes: invalid legs / numLegs');
-   }
-   const enc = getParlayLegQuotedEncoder();
-   const out = new Uint8Array(PARLAY_LEG_TABLE_LEN);
-   for (let i = 0; i < MAX_PARLAY_LEGS; i++) {
-      if (i < numLegs) {
-         out.set(enc.encode(legs[i]!), i * PARLAY_LEG_QUOTED_LEN);
-      }
-   }
-   return out;
-}
-
 /** Encode only `numLegs` live get_quote_parlay selection legs (no padding). */
 export function encodeLiveParlayLegsBytes(legs: readonly ParlayLegSel[], numLegs: number): Uint8Array {
    if (numLegs < 1 || legs.length < numLegs) {
@@ -533,19 +485,6 @@ export function decodeLiveParlayLegsBytes(bytes: ReadonlyUint8Array, numLegs: nu
    for (let i = 0; i < numLegs; i++) {
       const off = i * PARLAY_LEG_SEL_LEN;
       legs.push(dec.decode(bytes.subarray(off, off + PARLAY_LEG_SEL_LEN)));
-   }
-   return legs;
-}
-
-function decodeParlayLegTableBytes(table: Uint8Array): ParlayLegQuoted[] {
-   if (table.length !== PARLAY_LEG_TABLE_LEN) {
-      throw new RangeError(`parlay leg table len ${table.length}`);
-   }
-   const dec = getParlayLegQuotedDecoder();
-   const legs: ParlayLegQuoted[] = [];
-   for (let i = 0; i < MAX_PARLAY_LEGS; i++) {
-      const slice = table.subarray(i * PARLAY_LEG_QUOTED_LEN, (i + 1) * PARLAY_LEG_QUOTED_LEN);
-      legs.push(dec.decode(slice));
    }
    return legs;
 }
@@ -738,36 +677,6 @@ export function decodeFillCashoutParlayQuoteIxData(data: ReadonlyUint8Array): Fi
       throw new RangeError(`fill_cashout_parlay_quote wire len ${data.length}`);
    }
    return getFillCashoutParlayQuoteIxDataDecoder().decode(new Uint8Array(data));
-}
-
-export function decodeMmParlayQuoteBuffer(data: ReadonlyUint8Array): MmParlayQuoteBuffer {
-   if (data.length !== MM_PARLAY_QUOTE_BUFFER_LEN) {
-      throw new RangeError(`mm parlay quote buffer len ${data.length}`);
-   }
-   const u8 = new Uint8Array(data);
-   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-   const discriminator = u8[0]!;
-   const isUsed = u8[1]!;
-   const userSlice = u8.subarray(2, 34);
-   const userAddress = getAddressDecoder().decode(userSlice);
-   const maxAmount = dv.getBigUint64(34, true);
-   const oddsScaled = BigInt(dv.getUint32(42, true) >>> 0);
-   const numLegs = u8[46]!;
-   const allLegs = decodeParlayLegTableBytes(
-      u8.subarray(
-         MM_PARLAY_QUOTE_BUFFER_HEADER_LEN,
-         MM_PARLAY_QUOTE_BUFFER_HEADER_LEN + PARLAY_LEG_TABLE_LEN,
-      ),
-   );
-   return {
-      discriminator,
-      isUsed,
-      userAddress,
-      maxAmount,
-      oddsScaled,
-      numLegs,
-      legs: allLegs.slice(0, Math.min(numLegs, MAX_PARLAY_LEGS)),
-   };
 }
 
 const getInitProgramIxDataEncoder = (): Encoder<InitProgramIxData> =>
@@ -1188,13 +1097,6 @@ export function decodeGetQuoteIxData(data: ReadonlyUint8Array): GetQuoteIxData {
    }
    return getGetQuoteIxDataDecoder().decode(new Uint8Array(data));
 }
-
-export const decodeMmQuoteBuffer = (data: ReadonlyUint8Array): MmQuoteBuffer => {
-   if (data.length !== MM_QUOTE_BUFFER_LEN) {
-      throw new RangeError(`mm quote buffer len ${data.length}`);
-   }
-   return getMmQuoteBufferDecoder().decode(new Uint8Array(data));
-};
 
 export const decodeEventStateData = (data: ReadonlyUint8Array): EventStateData => {
    if (data.length < EVENT_STATE_HEADER_LEN) {

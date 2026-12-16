@@ -5,7 +5,7 @@ use spamm_aggregator::instructions::FillBetIxData;
 use spamm_aggregator::state::{EventGameState, PromoState};
 
 use crate::common::{
-   admin, assert_ok_record_cu, assert_spamm_err, bet_pda_for, bet_token_ata, bootstrap_issued_freebet,
+   admin, assert_ok_record_cu, assert_spamm_err, bet_pda_for, bootstrap_issued_freebet,
    decode_bet, decode_freebet, event_id_soccer, fill_bet_netting_placeholder, fill_cashout_instruction,
    freebet_fill_bet_instruction, market_spread_pregame, mm_program_id, read_token_balance,
    system_owned_empty, user, user_collateral_ata, cashout_escrow_placeholder, cashout_pda_for,
@@ -38,16 +38,13 @@ fn freebet_fill_bet_success() {
    let bet_id = 501u64;
    let (data, mid) = fill_data(bet_id, STAKE);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let pre_user = read_token_balance(&env, &user_collateral_ata());
    let pre_iss = read_token_balance(&env, &crate::common::issuer_ata());
    let r = env.run_ix(freebet_fill_bet_instruction(
       FREEBET_ID_BASIC,
       &data,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
@@ -68,14 +65,11 @@ fn freebet_fill_bet_amount_mismatch() {
    bootstrap_issued_freebet(&mut env, FREEBET_ID_BASIC, STAKE, 10_000, 50_000, 1, &[], &[]);
    let (data, mid) = fill_data(502, STAKE / 2);
    let bet = bet_pda_for(&user(), 502);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let r = env.run_ix(freebet_fill_bet_instruction(
       FREEBET_ID_BASIC,
       &data,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
@@ -90,14 +84,11 @@ fn freebet_fill_bet_expired() {
    env.set_clock_unix_timestamp(2_000_000);
    let (data, mid) = fill_data(503, STAKE);
    let bet = bet_pda_for(&user(), 503);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let r = env.run_ix(freebet_fill_bet_instruction(
       FREEBET_ID_BASIC,
       &data,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
@@ -112,14 +103,11 @@ fn freebet_fill_bet_mm_whitelist_skip() {
    bootstrap_issued_freebet(&mut env, FREEBET_ID_BASIC, STAKE, 10_000, 50_000, 1, &[other], &[]);
    let (data, mid) = fill_data(504, STAKE);
    let bet = bet_pda_for(&user(), 504);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let r = env.run_ix(freebet_fill_bet_instruction(
       FREEBET_ID_BASIC,
       &data,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
@@ -134,14 +122,11 @@ fn freebet_fill_bet_operator_whitelist_reject() {
    bootstrap_issued_freebet(&mut env, FREEBET_ID_BASIC, STAKE, 10_000, 50_000, 1, &[], &[other]);
    let (data, mid) = fill_data(506, STAKE);
    let bet = bet_pda_for(&user(), 506);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let r = env.run_ix(freebet_fill_bet_instruction(
       FREEBET_ID_BASIC,
       &data,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
@@ -164,14 +149,11 @@ fn freebet_fill_bet_operator_whitelist_ok() {
    );
    let (data, mid) = fill_data(507, STAKE);
    let bet = bet_pda_for(&user(), 507);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let r = env.run_ix(freebet_fill_bet_instruction(
       FREEBET_ID_BASIC,
       &data,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
@@ -187,21 +169,17 @@ fn freebet_fill_bet_cashout_rejected() {
    let bet_id = 505u64;
    let (data, mid) = fill_data(bet_id, STAKE);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let r = env.run_ix(freebet_fill_bet_instruction(
       FREEBET_ID_BASIC,
       &data,
       bet,
-      bat,
       &mid,
       fill_bet_netting_placeholder(),
    ));
    assert!(r.program_result.is_ok(), "{:?}", r);
    let cashout_id = 9101u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let co_ata = bet_token_ata(&co);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
    let cdata = spamm_aggregator::instructions::FillCashoutIxData {
       orig_bet_id: bet_id,
@@ -214,9 +192,7 @@ fn freebet_fill_bet_cashout_rejected() {
    let r = env.run_ix(fill_cashout_instruction(
       &cdata,
       bet,
-      bat,
       co,
-      co_ata,
       cashout_escrow_placeholder(),
       cashout_escrow_placeholder(),
       &mid,

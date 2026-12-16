@@ -4,8 +4,6 @@ pub mod instructions;
 pub mod price;
 pub mod state;
 pub mod wire;
-
-mod addr;
 mod checks;
 
 use anchor_lang::prelude::*;

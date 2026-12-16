@@ -2,7 +2,11 @@
 
 ## Sport (u8 - max 255)
 
-These ids are suggested but ultimately controlled by the market operator. Only 0 and 1 are enforced by the aggregator program. 0 is used as a null placeholder, and 1 is used for soccer, creating a 3-way event netting header (home, away, draw).
+Sport IDs map to aggregator-enforced `SportFamily` grading and netting rules:
+- **ScorelineLow** (`1` Soccer, `3` Baseball, `5` Ice Hockey, `6` Tennis sets `period != 30..=39`, `101..=104` Esports): `EventResultPda`, `FixedScorelineGrid`, `Dynamic2DStaircase`, `Separate1DStaircases`, `LeafEventGrid`, `LeafEventStaircase`, and margin/total `SplitMarket` implications.
+- **ScorelineHigh** (`2` American Football, `4` Basketball, `6` Tennis games `period 30..=39`): `EventResultPda`, `Dynamic2DStaircase`, `Separate1DStaircases`, `LeafEventStaircase`, and margin/total `SplitMarket` implications.
+- **Combat** (`10` MMA, `11` Boxing, `period = 0`): `EventResultPda` (packed `(winner, method, round, half)`), `FightGrid`, `LeafFightGrid`.
+- **Generic** (`0`, `7` Golf, `8` Motorsports, `9` Cricket, and any other sport ID): `MarketResultPda` and basic per-market netting (`SplitMarket` same-market + `LeafCliques`) only.
 
 0 - Invalid
 1 - Soccer
@@ -15,6 +19,7 @@ These ids are suggested but ultimately controlled by the market operator. Only 0
 8 - Motorsports
 9 - Cricket
 10 - MMA
+11 - Boxing
 101 - Counter-Strike 2
 102 - Dota 2
 103 - League of Legends
@@ -101,6 +106,11 @@ mkt start | mkt end | market | sides count | logic | sides meaning (in index ord
 | 51 | 99 | ou (x.25) | 2 | 50+4*L | over, under
 | 100 | 299 | ah (x.5) | 2 | 200+2*L | home, away
 | 300 | 499 | ah (x.25) | 2 | 400+4*L | home, away
+| 600 |-| goes the distance (combat) | 2 | fixed | yes, no
+| 601 |-| method of victory (combat) | 4 | fixed | ko/tko, submission, decision, dq/tech
+| 602 |-| fighter + method (combat) | 9 | fixed | a-ko, a-sub, a-dec, a-dq, b-ko, b-sub, b-dec, b-dq, draw
+| 603 |-| winning round (combat) | 13 | fixed | r1..r12 stoppage (0..11), decision (12)
+| 604 |-| fighter + round (combat) | 27 | fixed | a r1..r12 (0..11), b r1..r12 (12..23), a-dec (24), b-dec (25), draw (26)
 | 1000 | 1999 | ou (x.5) | 2 | 1000+2*L | over, under
 | 2000 | 2999 | hou | 2 | 2000+2*L | over, under
 | 3000 | 3999 | aou | 2 | 3000+2*L | over, under

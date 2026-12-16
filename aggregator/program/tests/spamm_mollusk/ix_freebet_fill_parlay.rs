@@ -7,7 +7,7 @@ use spamm_aggregator::instructions::FillParlayIxData;
 use spamm_aggregator::state::{EventGameState, MarketId};
 
 use crate::common::{
-   assert_ok_record_cu, assert_spamm_err, bet_token_ata, bootstrap_issued_freebet, decode_parlay_bet,
+   assert_ok_record_cu, assert_spamm_err, bootstrap_issued_freebet, decode_parlay_bet,
    event_id_soccer, event_id_soccer_b, freebet_fill_parlay_instruction, market_soccer_ft_pregame,
    market_spread_pregame, oracle_body_three_outcome, oracle_body_two_outcome, parlay_bet_pda_for,
    parlay_leg, parlay_legs_fill, rich_signer_account, system_owned_empty, user, wrong_signer, Env,
@@ -32,9 +32,7 @@ fn freebet_fill_parlay_success() {
    bootstrap_issued_freebet(&mut env, FREEBET_ID_BASIC, STAKE, 10_000, 200_000, 2, &[], &[]);
    let bet_id = 601u64;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -48,7 +46,6 @@ fn freebet_fill_parlay_success() {
       FREEBET_ID_BASIC,
       &payload,
       bet,
-      bat,
       &[m1, m2],
    ));
    assert_ok_record_cu("freebet_fill_parlay/success", &r);
@@ -65,9 +62,7 @@ fn freebet_fill_parlay_wrong_user() {
    env.upsert(wrong_signer(), rich_signer_account());
    let bet_id = 896u64;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -77,7 +72,7 @@ fn freebet_fill_parlay_wrong_user() {
       num_legs: 2,
       legs: parlay_legs_fill(&[l0, l1]),
    };
-   let mut ix = freebet_fill_parlay_instruction(FREEBET_ID_BASIC, &payload, bet, bat, &[m1, m2]);
+   let mut ix = freebet_fill_parlay_instruction(FREEBET_ID_BASIC, &payload, bet, &[m1, m2]);
    ix.accounts[2] = AccountMeta::new_readonly(wrong_signer(), true);
    let r = env.run_ix(ix);
    crate::common::assert_spamm_err(&r, spamm_aggregator::errors::SpammError::InvalidFreebet);
@@ -90,9 +85,7 @@ fn freebet_fill_parlay_operator_whitelist_reject() {
    bootstrap_issued_freebet(&mut env, FREEBET_ID_BASIC, STAKE, 10_000, 200_000, 2, &[], &[other]);
    let bet_id = 602u64;
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
@@ -106,7 +99,6 @@ fn freebet_fill_parlay_operator_whitelist_reject() {
       FREEBET_ID_BASIC,
       &payload,
       bet,
-      bat,
       &[m1, m2],
    ));
    assert_spamm_err(&r, SpammError::FreebetOperatorNotAllowed);

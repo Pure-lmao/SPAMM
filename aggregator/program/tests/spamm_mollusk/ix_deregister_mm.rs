@@ -5,10 +5,11 @@ use solana_program_pack::Pack;
 use spl_token_interface::state::Account as TokenAccount;
 
 use crate::common::{
-   admin, assert_encumbrance_discriminator, assert_program_err, clock_sysvar_pubkey, config_pda,
-   encumbrance_pda, liability_token_ata, mint_pubkey, mm_admin, mm_collateral_ata, mm_config_pda,
-   mm_info_pda, mm_list_pda, mm_list_peer_program, mm_program_id, patch_mm_list_entries,
-   read_encumbrance, read_mm_list_tail, record_cu_success, rent_sysvar_pubkey, wrong_signer, Env,
+   admin, assert_encumbrance_discriminator, assert_ok_record_cu, assert_program_err,
+   clock_sysvar_pubkey, config_pda, encumbrance_pda, liability_token_ata, mint_pubkey, mm_admin,
+   mm_collateral_ata, mm_config_pda, mm_info_pda, mm_list_pda, mm_list_peer_program,
+   mm_program_id, patch_mm_list_entries, read_encumbrance, read_mm_list_tail,
+   record_cu_success, rent_sysvar_pubkey, wrong_signer, Env,
 };
 use mollusk_svm_programs_token::{associated_token, token};
 
@@ -55,7 +56,7 @@ fn close_default_mint_vault(env: &mut Env) {
       ],
    );
    let r = env.run_ix(ix);
-   assert!(r.program_result.is_ok(), "close_mm_mint_vault {:?}", r);
+   assert_ok_record_cu("close_mm_mint_vault", &r);
 }
 
 /// Run `register_mm` on-chain, then assert encumbrance PDA + liability ATA match production layout.

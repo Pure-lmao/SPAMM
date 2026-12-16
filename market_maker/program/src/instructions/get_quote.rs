@@ -1,15 +1,14 @@
 //! CPI entry used by the aggregator (and RPC) to read a quote for one MM.
-//! Validates PDAs, event state, market-data layout, writes the quote buffer, sets return data (matches
+//! Validates PDAs, event state, market-data layout, and sets return data (matches
 //! [`spamm_aggregator::state::GetQuoteIxData`] wire after the router byte).
 //!
-//! Accounts **(7)** — must match aggregator CPI account order:
+//! Accounts **(6)** — must match aggregator CPI account order:
 //! 0. `user`
-//! 1. `signal_signer` (readonly)
+//! 1. `frontend` (readonly)
 //! 2. `clock_sysvar`
 //! 3. `mm_market_data_pda` — [`crate::mm_helpers::mm_market_data_pda_ok`]; layout `[disc u8][bump u8][u32 seq LE][u32 odds…]` (`init_market`)
 //! 4. `event_state_pda` — [`crate::mm_helpers::verify_event_state`]
 //! 5. `mm_config_pda` — MM `["config"]` PDA
-//! 6. `mm_quote_buffer` — single program PDA [`crate::constants::MM_QUOTE_BUFFER_SEED`]
 //!
 //! Instruction `data` (bytes after the router discriminator): [`crate::state::GetQuoteIxPayload`]
 //! (`amount` u64, `odds_scaled` u32 min-odds hint, `MarketId`, `side` u8, `EventGameState`, `event_state_sequence` u16).
@@ -23,26 +22,19 @@ use zeropod::ZeroPod;
 use crate::{
    constants::MAX_QUOTE_STAKE_UNITS,
    instructions::quote_helpers::{odds_from_market_data_body, validate_quote_leg_context},
-   mm_helpers::{mm_config_address_ok, mm_market_data_pda_ok, quote_buffer_address_ok, verify_event_state},
+   mm_helpers::{mm_config_address_ok, mm_market_data_pda_ok, verify_event_state},
    state::{GetQuoteIxPayload, GetQuoteReturnWire},
 };
-use spamm_aggregator::{
-   QuoteResult,
-   state::{
-      MMQuoteBuffer, MM_QUOTE_BUFFER_LEN,
-      mm_quote::MM_QUOTE_BUFFER_DISCRIMINATOR,
-   },
-};
+use spamm_aggregator::QuoteResult;
 
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
-      user,
-      _signal_signer,
+      _user,
+      _frontend,
       _clock_sysvar,
       mm_market_data_pda,
       event_state_pda,
       mm_config_pda,
-      mm_quote_buffer,
    ] = accounts else {
       log!("get_quote: mm accounts mismatch");
       set_get_quote_return_data(0, 0)?;
@@ -76,12 +68,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
 
    let event_state_sequence = parsed_data.event_state_sequence;
    let event_game_state = parsed_data.event_game_state;
-
-   if unlikely(!quote_buffer_address_ok(mm_quote_buffer, program_id)) {
-      log!("get_quote: quote buffer invalid");
-      set_get_quote_return_data(0, 0)?;
-      return Ok(());
-   }
 
    if unlikely(!mm_config_address_ok(mm_config_pda, program_id)) {
       log!("get_quote: mm config pda invalid");
@@ -137,32 +123,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    let max_amount = core::cmp::min(parsed_data.amount, MAX_QUOTE_STAKE_UNITS);
    log!("get_quote: max_amount: {}, odds_scaled: {} (min_odds_scaled {})", 
       max_amount, odds_scaled, parsed_data.odds_scaled);
-
-   let quote = MMQuoteBuffer {
-      discriminator: MM_QUOTE_BUFFER_DISCRIMINATOR,
-      is_used: 0,
-      user_address: *user.address(),
-      market_id,
-      side,
-      max_amount,
-      odds_scaled,
-      event_game_state,
-      event_state_sequence,
-   };
-
-   let mut buf = match mm_quote_buffer.try_borrow_mut() {
-      Ok(b) if b.len() == MM_QUOTE_BUFFER_LEN => b,
-      _ => {
-         log!("get_quote: quote buffer borrow failed or len mismatch");
-         set_get_quote_return_data(0, 0)?;
-         return Ok(());
-      }
-   };
-   if unlikely(quote.write_wire(&mut buf).is_err()) {
-      log!("get_quote: quote write failed");
-      set_get_quote_return_data(0, 0)?;
-      return Ok(());
-   }
 
    set_get_quote_return_data(max_amount, odds_scaled)?;
    Ok(())

@@ -7,7 +7,8 @@ use spamm_aggregator::state::PromoState;
 
 use crate::common::{
    admin, assert_account_closed_or_system_empty, assert_ok_record_cu, assert_program_err,
-   bootstrap_issued_freebet, create_promo_issuer_ata_instruction, decode_freebet, decode_issuer, freebet_pda, init_freebet_issuer_instruction,
+   bootstrap_issued_freebet, close_promo_issuer_ata_instruction, create_promo_issuer_ata_instruction,
+   decode_freebet, decode_issuer, freebet_pda, init_freebet_issuer_instruction,
    issue_freebet_instruction, issuer_ata, issuer_auth, issuer_auth_ata, issuer_pda, mint_pubkey,
    mm_program_id, read_token_balance, remove_freebet_issuer_instruction, revoke_freebet_instruction,
    rich_signer_account, system_owned_empty, withdraw_freebet_funds_instruction, wrong_signer, Env,
@@ -41,7 +42,7 @@ fn init_issue_revoke_success() {
    env.upsert(crate::common::freebet_pda(FREEBET_ID_BASIC), system_owned_empty());
    env.set_clock_unix_timestamp(1);
    let r = env.run_ix(init_freebet_issuer_instruction());
-   assert_ok_record_cu("init_freebet_issuer", &r);
+   assert_ok_record_cu("init_promo_issuer", &r);
    assert_eq!(decode_issuer(&env).open_count, 0);
 
    let r = env.run_ix(issue_freebet_instruction(
@@ -77,7 +78,8 @@ fn withdraw_and_remove_success() {
    env.upsert(issuer_ata(), system_owned_empty());
    let r = env.run_ix(init_freebet_issuer_instruction());
    assert!(r.program_result.is_ok(), "{:?}", r);
-   assert!(env.run_ix(create_promo_issuer_ata_instruction()).program_result.is_ok());
+   let r = env.run_ix(create_promo_issuer_ata_instruction());
+   assert_ok_record_cu("create_promo_issuer_ata", &r);
    env.patch_spl_token_balance(issuer_ata(), USER_COLLATERAL_TOKENS);
    upsert_issuer_auth_ata(&mut env, 0);
    let out = 1_000_000u64;
@@ -87,7 +89,7 @@ fn withdraw_and_remove_success() {
    assert_eq!(read_token_balance(&env, &issuer_auth_ata()), out);
 
    let r = env.run_ix(remove_freebet_issuer_instruction());
-   assert_ok_record_cu("remove_freebet_issuer", &r);
+   assert_ok_record_cu("remove_promo_issuer", &r);
    assert_account_closed_or_system_empty(&env, &issuer_pda());
 }
 
@@ -157,6 +159,27 @@ fn issue_freebet_wrong_signer() {
    ix.accounts[0] = AccountMeta::new(wrong_signer(), true);
    let r = env.run_ix(ix);
    crate::common::assert_program_err(&r, solana_program_error::ProgramError::InvalidAccountData);
+}
+
+#[test]
+fn close_promo_issuer_ata_success() {
+   let mut env = Env::new();
+   env.bootstrap_agg_only();
+   env.upsert(issuer_auth(), rich_signer_account());
+   env.upsert(issuer_pda(), system_owned_empty());
+   env.upsert(issuer_ata(), system_owned_empty());
+   assert!(env.run_ix(init_freebet_issuer_instruction()).program_result.is_ok());
+   assert!(env
+      .run_ix(create_promo_issuer_ata_instruction())
+      .program_result
+      .is_ok());
+   let balance = 3_000_000u64;
+   env.patch_spl_token_balance(issuer_ata(), balance);
+   upsert_issuer_auth_ata(&mut env, 0);
+   let r = env.run_ix(close_promo_issuer_ata_instruction());
+   assert_ok_record_cu("close_promo_issuer_ata", &r);
+   assert_eq!(read_token_balance(&env, &issuer_auth_ata()), balance);
+   assert_account_closed_or_system_empty(&env, &issuer_ata());
 }
 
 #[test]

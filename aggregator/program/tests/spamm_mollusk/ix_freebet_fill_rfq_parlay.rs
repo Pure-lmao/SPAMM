@@ -7,7 +7,7 @@ use spamm_aggregator::instructions::FillRfqParlayIxData;
 use spamm_aggregator::state::{EventGameState, MarketId, ParlayLegQuoted};
 
 use crate::common::{
-   assert_ok_record_cu, bet_token_ata, bootstrap_issued_freebet, decode_parlay_bet, event_id_soccer,
+   assert_ok_record_cu, bootstrap_issued_freebet, decode_parlay_bet, event_id_soccer,
    event_id_soccer_b, freebet_fill_rfq_parlay_instruction, market_soccer_ft_pregame,
    market_spread_pregame, oracle_body_three_outcome, oracle_body_two_outcome, parlay_bet_pda_for,
    parlay_leg, parlay_legs_rfq, rich_signer_account, sign_rfq_parlay_quote, system_owned_empty,
@@ -57,15 +57,12 @@ fn freebet_fill_rfq_parlay_success() {
       legs: Box::new(table),
    };
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let r = env.run_ix(freebet_fill_rfq_parlay_instruction(
       FREEBET_ID_BASIC,
       &payload,
       &sig,
       bet,
-      bat,
    ));
    assert_ok_record_cu("freebet_fill_rfq_parlay/success", &r);
    assert_eq!(decode_parlay_bet(&env, &bet).promo_type, spamm_aggregator::state::PromoType::Freebet);
@@ -97,10 +94,8 @@ fn freebet_fill_rfq_parlay_wrong_user() {
       legs: Box::new(table),
    };
    let bet = parlay_bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
-   let mut ix = freebet_fill_rfq_parlay_instruction(FREEBET_ID_BASIC, &payload, &sig, bet, bat);
+   let mut ix = freebet_fill_rfq_parlay_instruction(FREEBET_ID_BASIC, &payload, &sig, bet);
    ix.accounts[2] = AccountMeta::new_readonly(wrong_signer(), true);
    let r = env.run_ix(ix);
    crate::common::assert_spamm_err(&r, spamm_aggregator::errors::SpammError::InvalidFreebet);

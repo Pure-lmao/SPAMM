@@ -15,6 +15,12 @@ pub unsafe fn read_u16_le_unchecked(ptr: *const u8, offset: usize) -> u16 {
 }
 
 #[inline(always)]
+pub unsafe fn read_i16_le_unchecked(ptr: *const u8, offset: usize) -> i16 {
+   // SAFETY: caller guarantees `offset..offset+size_of::<i16>()` is in-bounds.
+   unsafe { read_unaligned(ptr.add(offset) as *const i16) }
+}
+
+#[inline(always)]
 pub unsafe fn read_u32_le_unchecked(ptr: *const u8, offset: usize) -> u32 {
    // SAFETY: caller guarantees `offset..offset+size_of::<u32>()` is in-bounds.
    unsafe { read_unaligned(ptr.add(offset) as *const u32) }

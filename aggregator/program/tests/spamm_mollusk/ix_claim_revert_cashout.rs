@@ -1,24 +1,24 @@
 //! `claim_cashout_escrow` + `revert_cashout` Mollusk coverage.
 //! Also: cashout → grade_bets → settle_bet pays the filling MM.
 
-use solana_instruction::{AccountMeta, Instruction};
+use solana_instruction::AccountMeta;
 use solana_sdk_ids::system_program;
 
 use spamm_aggregator::errors::SpammError;
 use spamm_aggregator::instructions::{
-   FillBetIxData, FillCashoutIxData, GRADE_BETS_IX_DISCRIMINATOR,
-   SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+   FillBetIxData, FillCashoutIxData, SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
 };
 use spamm_aggregator::state::account_bet::BetResult;
 use spamm_aggregator::state::EventGameState;
 
 use crate::common::{
-   admin, agg_program_id, assert_account_closed_or_system_empty, assert_ok_record_cu,
-   assert_spamm_err, bet_pda_for, bet_token_ata, cashout_escrow_pda_for, cashout_pda_for,
-   claim_cashout_escrow_instruction, config_pda, decode_bet,
-   event_id_soccer, fill_bet_instruction, fill_bet_netting_placeholder, fill_cashout_instruction,
-   liability_token_ata, market_spread_pregame, mm_collateral_ata, mm_program_id, oracle_body_two_outcome,
-   read_token_balance, revert_cashout_instruction, settle_cashout_instruction, system_owned_empty,
+   admin, assert_account_closed_or_system_empty, assert_ok_record_cu, assert_spamm_err,
+   bet_pda_for, bet_token_ata, cashout_escrow_pda_for, cashout_pda_for,
+   claim_cashout_escrow_instruction, config_pda, decode_bet, event_id_soccer,
+   fill_bet_instruction, fill_bet_netting_placeholder, fill_cashout_instruction,
+   liability_token_ata, market_spread_pregame, mm_collateral_ata, mm_program_id,
+   oracle_body_two_outcome, post_result_for_market, read_token_balance, revert_cashout_instruction,
+   rollback_bet_instruction, settle_cashout_instruction_with_result, system_owned_empty,
    upsert_cashout_accounts, user, Env,
 };
 
@@ -42,9 +42,7 @@ fn fill_live_full_cashout(env: &mut Env, bet_id: u64, cashout_id: u64, stake: u6
    env.patch_event_state_sequence(&event_id_soccer(), 2);
 
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let fill = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -58,7 +56,6 @@ fn fill_live_full_cashout(env: &mut Env, bet_id: u64, cashout_id: u64, stake: u6
       .run_ix(fill_bet_instruction(
          &fill,
          bet,
-         bat,
          &mid,
          fill_bet_netting_placeholder(),
       ))
@@ -80,9 +77,7 @@ fn fill_live_full_cashout(env: &mut Env, bet_id: u64, cashout_id: u64, stake: u6
    let r = env.run_ix(fill_cashout_instruction(
       &data,
       bet,
-      bat,
       co,
-      bet_token_ata(&co),
       escrow,
       bet_token_ata(&escrow),
       &mid,
@@ -93,16 +88,13 @@ fn fill_live_full_cashout(env: &mut Env, bet_id: u64, cashout_id: u64, stake: u6
    assert_eq!(after.amount, 0, "delayed full cashout must zero remaining stake");
 }
 
-fn grade_cashout(env: &mut Env, cashout_pda: solana_pubkey::Pubkey, result: u8) {
-   let metas = vec![
-      AccountMeta::new(admin(), true),
-      AccountMeta::new_readonly(config_pda(), false),
-      AccountMeta::new(cashout_pda, false),
-   ];
-   let mut buf = vec![GRADE_BETS_IX_DISCRIMINATOR];
-   buf.push(result);
-   let ix = Instruction::new_with_bytes(agg_program_id(), &buf, metas);
-   assert!(env.run_ix(ix).program_result.is_ok(), "grade cashout");
+fn rollback_ticket(env: &mut Env, ticket_pda: solana_pubkey::Pubkey) {
+   assert!(
+      env.run_ix(rollback_bet_instruction(admin(), ticket_pda, &[]))
+         .program_result
+         .is_ok(),
+      "rollback ticket"
+   );
 }
 
 #[test]
@@ -115,18 +107,15 @@ fn claim_cashout_escrow_after_delay_closes_original() {
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
    env.set_clock_unix_timestamp((1_000 + TEST_LIVE_CASHOUT_DELAY + 1) as i64);
-   let bat = bet_token_ata(&bet);
    let r = env.run_ix(claim_cashout_escrow_instruction(
       escrow,
       bet_token_ata(&escrow),
       bet,
-      bat,
       co,
    ));
    assert_ok_record_cu("claim_cashout_escrow/after_delay", &r);
    assert_account_closed_or_system_empty(&env, &escrow);
    assert_account_closed_or_system_empty(&env, &bet);
-   assert_account_closed_or_system_empty(&env, &bat);
 }
 
 #[test]
@@ -144,7 +133,6 @@ fn claim_cashout_escrow_delay_not_elapsed() {
       escrow,
       bet_token_ata(&escrow),
       bet,
-      bet_token_ata(&bet),
       co,
    ));
    assert_spamm_err(&r, SpammError::CashoutDelayNotElapsed);
@@ -158,24 +146,22 @@ fn claim_blocked_when_rolled_back_then_revert_restores() {
    let stake = 4_000_000u64;
    fill_live_full_cashout(&mut env, bet_id, cashout_id, stake);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let co_ata = bet_token_ata(&co);
    let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
    let escrow_ata = bet_token_ata(&escrow);
 
-   grade_cashout(&mut env, co, BetResult::RolledBack as u8);
+   rollback_ticket(&mut env, co);
    env.set_clock_unix_timestamp((1_000 + TEST_LIVE_CASHOUT_DELAY + 1) as i64);
-   let claim = env.run_ix(claim_cashout_escrow_instruction(escrow, escrow_ata, bet, bat, co));
+   let claim = env.run_ix(claim_cashout_escrow_instruction(escrow, escrow_ata, bet, co));
    assert_spamm_err(&claim, SpammError::CashoutMustRevert);
 
    let escrowed = read_token_balance(&env, &escrow_ata);
    let pre_liab = read_token_balance(&env, &liability_token_ata());
    let pre_mm = read_token_balance(&env, &mm_collateral_ata());
-   let r = env.run_ix(revert_cashout_instruction(bet, bat, co, co_ata, escrow, escrow_ata));
+   let r = env.run_ix(revert_cashout_instruction(bet, co, escrow, escrow_ata));
    assert_ok_record_cu("revert_cashout/rolled_back", &r);
    let rem = decode_bet(&env, &bet);
-   assert!(matches!(rem.result, BetResult::Pending));
+   assert!(matches!(rem.result, BetResult::RolledBack));
    assert_eq!(rem.amount, stake);
    assert_account_closed_or_system_empty(&env, &co);
    assert_account_closed_or_system_empty(&env, &escrow);
@@ -187,33 +173,31 @@ fn claim_blocked_when_rolled_back_then_revert_restores() {
 }
 
 #[test]
-fn revert_full_delay_after_orig_rolled_back_restores_once() {
+fn rollback_rejected_on_cashed_out_orig_must_rollback_cashout_first() {
    let mut env = Env::new();
    let bet_id = 1805u64;
    let cashout_id = 9405u64;
    let stake = 4_000_000u64;
    fill_live_full_cashout(&mut env, bet_id, cashout_id, stake);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let co_ata = bet_token_ata(&co);
    let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
    let escrow_ata = bet_token_ata(&escrow);
 
-   let metas = vec![
-      AccountMeta::new(admin(), true),
-      AccountMeta::new_readonly(config_pda(), false),
-      AccountMeta::new(bet, false),
-   ];
-   let buf = vec![GRADE_BETS_IX_DISCRIMINATOR, BetResult::RolledBack as u8];
-   let ix = Instruction::new_with_bytes(agg_program_id(), &buf, metas);
-   assert!(env.run_ix(ix).program_result.is_ok(), "grade orig RolledBack");
+   let bad = env.run_ix(rollback_bet_instruction(admin(), bet, &[]));
+   assert_spamm_err(&bad, SpammError::InvalidCashout);
 
-   let r = env.run_ix(revert_cashout_instruction(bet, bat, co, co_ata, escrow, escrow_ata));
+   rollback_ticket(&mut env, co);
+   let r = env.run_ix(revert_cashout_instruction(bet, co, escrow, escrow_ata));
    assert_ok_record_cu("revert_cashout/orig_rolled_back", &r);
    let rem = decode_bet(&env, &bet);
    assert!(matches!(rem.result, BetResult::RolledBack));
    assert_eq!(rem.amount, stake);
+
+   rollback_ticket(&mut env, bet);
+   let after = decode_bet(&env, &bet);
+   assert!(matches!(after.result, BetResult::RolledBack));
+   assert_eq!(after.amount, stake);
 }
 
 #[test]
@@ -224,9 +208,7 @@ fn cashout_grade_settle_pays_filling_mm() {
    let stake = 6_000_000u64;
    let mid = market_spread_pregame(event_id_soccer());
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let fill = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -240,7 +222,6 @@ fn cashout_grade_settle_pays_filling_mm() {
       .run_ix(fill_bet_instruction(
          &fill,
          bet,
-         bat,
          &mid,
          fill_bet_netting_placeholder(),
       ))
@@ -249,7 +230,6 @@ fn cashout_grade_settle_pays_filling_mm() {
 
    let cashout_id = 9404u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   let co_ata = bet_token_ata(&co);
    upsert_cashout_accounts(&mut env, co, crate::common::cashout_escrow_placeholder());
    let data = FillCashoutIxData {
       orig_bet_id: bet_id,
@@ -263,9 +243,7 @@ fn cashout_grade_settle_pays_filling_mm() {
       .run_ix(fill_cashout_instruction(
          &data,
          bet,
-         bat,
          co,
-         co_ata,
          crate::common::cashout_escrow_placeholder(),
          crate::common::cashout_escrow_placeholder(),
          &mid,
@@ -273,12 +251,16 @@ fn cashout_grade_settle_pays_filling_mm() {
       .program_result
       .is_ok());
 
-   grade_cashout(&mut env, co, BetResult::Won as u8);
+   let rpda = post_result_for_market(&mut env, &mid, 0, BetResult::Won);
    let pre_liab = read_token_balance(&env, &liability_token_ata());
-   let r = env.run_ix(settle_cashout_instruction(co, co_ata, bet_id));
+   let pre_enc = crate::common::read_encumbrance(&env, &crate::common::encumbrance_pda());
+   let r = env.run_ix(settle_cashout_instruction_with_result(co, bet_id, rpda));
    assert_ok_record_cu("settle_bet/cashout_won", &r);
    assert_account_closed_or_system_empty(&env, &co);
-   assert!(read_token_balance(&env, &liability_token_ata()) > pre_liab);
+   // The filling MM is also the payout destination here, and the pooled stake already sits in its
+   // liability ATA, so settle moves no tokens; it only releases the cashout ticket's reservation.
+   assert_eq!(read_token_balance(&env, &liability_token_ata()), pre_liab);
+   assert!(crate::common::read_encumbrance(&env, &crate::common::encumbrance_pda()) < pre_enc);
 }
 
 #[test]
@@ -288,7 +270,6 @@ fn claim_cashout_escrow_respects_updated_config_delay() {
    let cashout_id = 9405u64;
    fill_live_full_cashout(&mut env, bet_id, cashout_id, 4_000_000);
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
    let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
 
@@ -310,7 +291,6 @@ fn claim_cashout_escrow_respects_updated_config_delay() {
       escrow,
       bet_token_ata(&escrow),
       bet,
-      bat,
       co,
    ));
    assert_spamm_err(&early, SpammError::CashoutDelayNotElapsed);
@@ -321,7 +301,6 @@ fn claim_cashout_escrow_respects_updated_config_delay() {
       escrow,
       bet_token_ata(&escrow),
       bet,
-      bat,
       co,
    ));
    assert!(ok.program_result.is_ok(), "{:?}", ok);

@@ -13,6 +13,7 @@
 
 #![cfg(feature = "test-sbf")]
 
+#[allow(dead_code)]
 mod common;
 #[cfg(feature = "devnet")]
 mod ix_admin;
@@ -36,11 +37,14 @@ mod ix_get_market_quotes_proxy;
 mod ix_get_parlay_cashout_quote_proxy;
 mod ix_get_parlay_quote_proxy;
 mod ix_get_quote_proxy;
-mod ix_grade_bets;
-mod ix_grade_parlay;
 mod ix_init_program;
-mod ix_netting;
+mod ix_netting_grids;
+mod ix_live_rollback_netting;
+mod ix_portfolio_netting;
+mod ix_portfolio_realistic_weekend;
+mod ix_portfolio_weekend_sim;
 mod ix_register_mm;
+mod ix_result_pdas;
 mod ix_deregister_mm;
 mod ix_router;
 mod ix_scenarios;

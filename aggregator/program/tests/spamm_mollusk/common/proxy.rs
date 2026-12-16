@@ -24,11 +24,11 @@ pub fn get_quote_proxy_metas(market: &MarketId) -> Vec<AccountMeta> {
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(mm_program_id(), false),
       AccountMeta::new_readonly(mm_config_pda(), false),
       AccountMeta::new_readonly(event_state_pda(&eid), false),
       AccountMeta::new_readonly(market_data_pda(market), false),
-      AccountMeta::new(mm_quote_buffer_pda(), false),
    ]
 }
 
@@ -45,6 +45,7 @@ pub fn get_quote_proxy_metas_for(market: &MarketId, mms: &[MmKeys]) -> Vec<Accou
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
    ];
    for keys in mms {
       m.extend(keys.quote_proxy_group(market));
@@ -69,9 +70,9 @@ pub fn get_parlay_quote_proxy_metas(markets: &[MarketId]) -> Vec<AccountMeta> {
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(mm_program_id(), false),
       AccountMeta::new_readonly(mm_config_pda(), false),
-      AccountMeta::new(mm_parlay_quote_buffer_pda(), false),
    ];
    for mid in markets {
       m.push(AccountMeta::new_readonly(market_data_pda(mid), false));
@@ -88,6 +89,7 @@ pub fn get_parlay_quote_proxy_metas_for(
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new_readonly(mollusk_svm::program::keyed_account_for_system_program().0, false),
    ];
    for keys in mms {
       m.extend(keys.parlay_proxy_prefix());

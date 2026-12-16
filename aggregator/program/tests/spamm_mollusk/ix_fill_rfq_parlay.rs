@@ -14,7 +14,8 @@ use crate::common::{
    admin, agg_program_id, assert_account_closed_or_system_empty, assert_parlay_after_fill,
    assert_program_err, assert_spamm_err, bet_token_ata, config_pda, decode_parlay_bet, encumbrance_pda,
    fill_rfq_parlay_instruction, fill_rfq_parlay_metas, FILL_MM_GROUP_OFFSET,
-   event_id_soccer, event_id_soccer_b, grade_parlay_instruction, grade_parlay_leg_mask, market_soccer_ft_pregame, market_spread_pregame,
+   event_id_soccer, event_id_soccer_b, grade_parlay_via_results, market_soccer_ft_pregame,
+   market_spread_pregame,
    mm_collateral_ata, oracle_body_three_outcome, oracle_body_two_outcome,
    parlay_bet_pda_for, parlay_leg, parlay_legs_rfq, read_encumbrance, read_token_balance,
    record_cu_success, rfq_max_leg_markets, rfq_parlay_legs_from_markets, settle_parlay_instruction,
@@ -43,7 +44,6 @@ fn upsert_parlay_bet_accounts(env: &mut Env, bet_id: u64) -> (Pubkey, Pubkey) {
    let bet = parlay_bet_pda_for(&user(), bet_id);
    let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    (bet, bat)
 }
 
@@ -81,7 +81,7 @@ fn fill_rfq_parlay_two_legs_success() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let enc_pre = read_encumbrance(&env, &encumbrance_pda());
    let data = FillRfqParlayIxData {
       bet_id,
@@ -93,7 +93,7 @@ fn fill_rfq_parlay_two_legs_success() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "fill_rfq_parlay {:?}", r);
    assert_parlay_after_fill(&env, &bet, &encumbrance_pda(), enc_pre, amount, 2, combined);
@@ -117,7 +117,7 @@ fn fill_rfq_parlay_bad_signature_rejected() {
       RFQ_OFFER_EXPIRY,
    );
    sig[1] ^= 0xaa;
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -128,7 +128,7 @@ fn fill_rfq_parlay_bad_signature_rejected() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::InvalidRfqSignature);
 }
@@ -148,7 +148,7 @@ fn fill_rfq_parlay_odds_below_scale_rejected() {
       bad_odds,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -159,7 +159,7 @@ fn fill_rfq_parlay_odds_below_scale_rejected() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidInstructionData);
 }
@@ -181,7 +181,7 @@ fn fill_rfq_parlay_leg_odds_product_mismatch_rejected() {
       signed_combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -192,7 +192,7 @@ fn fill_rfq_parlay_leg_odds_product_mismatch_rejected() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::ParlayOddsMismatch);
 }
@@ -214,7 +214,7 @@ fn fill_rfq_parlay_expired_quote() {
       combined,
       0,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -225,7 +225,7 @@ fn fill_rfq_parlay_expired_quote() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::QuoteExpired);
 }
@@ -247,7 +247,7 @@ fn fill_rfq_parlay_amount_exceeds_max_stake() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -258,7 +258,7 @@ fn fill_rfq_parlay_amount_exceeds_max_stake() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::StakeExceedsMaxStake);
 }
@@ -281,7 +281,7 @@ fn fill_rfq_parlay_replay_bet_id() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount,
@@ -292,7 +292,7 @@ fn fill_rfq_parlay_replay_bet_id() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let r1 = env.run_ix(fill_rfq_parlay_instruction(&data, &sig, bet, bat));
+   let r1 = env.run_ix(fill_rfq_parlay_instruction(&data, &sig, bet));
    assert!(r1.program_result.is_ok(), "first fill {:?}", r1);
    let sig2 = sign_rfq_parlay_quote(
       &user(),
@@ -303,7 +303,7 @@ fn fill_rfq_parlay_replay_bet_id() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let r2 = env.run_ix(fill_rfq_parlay_instruction(&data, &sig2, bet, bat));
+   let r2 = env.run_ix(fill_rfq_parlay_instruction(&data, &sig2, bet));
    assert_spamm_err(&r2, SpammError::AccountAlreadyExists);
 }
 
@@ -323,7 +323,7 @@ fn fill_rfq_parlay_wrong_user_in_signed_message() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -334,7 +334,7 @@ fn fill_rfq_parlay_wrong_user_in_signed_message() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::InvalidRfqSignature);
 }
@@ -348,6 +348,7 @@ fn fill_rfq_parlay_paused() {
       vec![
          AccountMeta::new(admin(), true),
          AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
       ],
    );
    assert!(env.run_ix(pause).program_result.is_ok());
@@ -364,7 +365,7 @@ fn fill_rfq_parlay_paused() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -375,7 +376,7 @@ fn fill_rfq_parlay_paused() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::ProgramPaused);
 }
@@ -396,7 +397,7 @@ fn fill_rfq_parlay_bad_mm_config() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -407,7 +408,7 @@ fn fill_rfq_parlay_bad_mm_config() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let mut metas = fill_rfq_parlay_metas(bet, bat);
+   let mut metas = fill_rfq_parlay_metas(bet);
    let bad_cfg = Pubkey::new_unique();
    env.upsert(bad_cfg, system_owned_empty());
    metas[FILL_MM_GROUP_OFFSET + 1] = AccountMeta::new(bad_cfg, false);
@@ -441,7 +442,7 @@ fn fill_rfq_parlay_max_legs_success() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let enc_pre = read_encumbrance(&env, &encumbrance_pda());
    let data = FillRfqParlayIxData {
       bet_id,
@@ -453,7 +454,7 @@ fn fill_rfq_parlay_max_legs_success() {
       num_legs: n,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert!(r.program_result.is_ok(), "fill_rfq_parlay max legs {:?}", r);
    assert_parlay_after_fill(
@@ -519,7 +520,7 @@ fn fill_rfq_parlay_num_legs_invalid() {
          combined,
          RFQ_OFFER_EXPIRY,
       );
-      let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+      let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
       let wire = craft_rfq_parlay_wire_with_num_legs(
          bet_id,
          10_000_000,
@@ -532,7 +533,7 @@ fn fill_rfq_parlay_num_legs_invalid() {
       );
       let mut buf = vec![FILL_RFQ_PARLAY_IX_DISCRIMINATOR];
       buf.extend_from_slice(&wire);
-      let ix = Instruction::new_with_bytes(agg_program_id(), &buf, fill_rfq_parlay_metas(bet, bat));
+      let ix = Instruction::new_with_bytes(agg_program_id(), &buf, fill_rfq_parlay_metas(bet));
       let r = env.run_ix(ix);
       assert_spamm_err(&r, SpammError::InvalidParlayLegCount);
    }
@@ -563,7 +564,7 @@ fn fill_rfq_parlay_event_rule_violation() {
       odds_scaled,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -574,7 +575,7 @@ fn fill_rfq_parlay_event_rule_violation() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::ParlayEventRuleViolation);
 }
@@ -596,7 +597,7 @@ fn fill_rfq_parlay_insufficient_liquidity() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
       bet_id,
       amount: 10_000_000,
@@ -607,7 +608,7 @@ fn fill_rfq_parlay_insufficient_liquidity() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let ix = fill_rfq_parlay_instruction(&data, &sig, bet, bat);
+   let ix = fill_rfq_parlay_instruction(&data, &sig, bet);
    let r = env.run_ix(ix);
    // Zero MM ATA: RFQ fill CPI propagates SPL Token InsufficientFunds (`Custom(1)`).
    assert_program_err(&r, ProgramError::Custom(1));
@@ -631,7 +632,7 @@ fn fill_rfq_parlay_grade_settle_e2e() {
       combined,
       RFQ_OFFER_EXPIRY,
    );
-   let (bet, bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let enc_before = read_encumbrance(&env, &encumbrance_pda());
    let data = FillRfqParlayIxData {
       bet_id,
@@ -643,7 +644,7 @@ fn fill_rfq_parlay_grade_settle_e2e() {
       num_legs: 2,
       legs: Box::new(table),
    };
-   let fill = env.run_ix(fill_rfq_parlay_instruction(&data, &sig, bet, bat));
+   let fill = env.run_ix(fill_rfq_parlay_instruction(&data, &sig, bet));
    assert!(fill.program_result.is_ok(), "{:?}", fill);
    assert_parlay_after_fill(
       &env,
@@ -655,27 +656,25 @@ fn fill_rfq_parlay_grade_settle_e2e() {
       combined,
    );
 
-   let gr = env.run_ix(grade_parlay_instruction(
-      &grade_parlay_leg_mask(&[BetResult::Won as u8, BetResult::Won as u8]),
+   grade_parlay_via_results(
+      &mut env,
       bet,
-      admin(),
-   ));
-   assert!(gr.program_result.is_ok(), "{:?}", gr);
+      &[(m1, 0, BetResult::Won), (m2, 1, BetResult::Won)],
+   );
 
    let pd = decode_parlay_bet(&env, &bet);
-   let profit = pd.payout.saturating_sub(pd.amount);
    let pre_u = read_token_balance(&env, &user_collateral_ata());
    let pre_e = read_encumbrance(&env, &encumbrance_pda());
-   let st = env.run_ix(settle_parlay_instruction(bet, bat, bet_id));
+   let st = env.run_ix(settle_parlay_instruction(bet, bet_id));
    assert!(st.program_result.is_ok(), "{:?}", st);
    assert_account_closed_or_system_empty(&env, &bet);
-   assert_account_closed_or_system_empty(&env, &bat);
    assert_eq!(
       read_token_balance(&env, &user_collateral_ata()),
       pre_u.saturating_add(pd.payout)
    );
    assert_eq!(
       read_encumbrance(&env, &encumbrance_pda()),
-      pre_e - profit as i64
+      pre_e - pd.payout as i64,
+      "settle unwinds the full reserved payout (stake + profit)"
    );
 }

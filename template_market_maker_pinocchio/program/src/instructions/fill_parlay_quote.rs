@@ -1,11 +1,10 @@
-use pinocchio::{account::AccountView, address::address_eq, error::ProgramError, hint::unlikely, Address, ProgramResult};
+use pinocchio::{account::AccountView, error::ProgramError, Address, ProgramResult};
 use pinocchio_log::log;
 
 use crate::instructions::token::transfer_from_config;
 use spamm_aggregator::{
-   constants::MAX_PARLAY_LEGS,
    helpers::verify_invoked_via_aggregator,
-   state::{FillParlayQuoteIxData, MMParlayQuoteBuffer},
+   state::{FillParlayQuoteIxData},
 };
 
 pub fn process(
@@ -14,10 +13,9 @@ pub fn process(
    full_data: &[u8],
 ) -> ProgramResult {
    let [
-      user,           // matched to the parlay quote buffer
-      agg_config,     // aggregator config PDA signer
+      _user,          //
+      mm_info_pda,     // aggregator ["mm_info", mm_program] PDA signer
       config,         // aggregator `verify_mm_config_pda`; `transfer_from_config`
-      parlay_buffer,  // aggregator `verify_parlay_quote_buffer`; `MMParlayQuoteBuffer::decode`
       source,         // aggregator `verify_token_account` (owner = config)
       liability,      // aggregator `verify_token_account` (owner = encumbrance)
       _mint,          // aggregator `verify_mint`
@@ -26,21 +24,8 @@ pub fn process(
       log!("fill_parlay_quote: accounts");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
-   verify_invoked_via_aggregator(agg_config, program_id)?;
+   verify_invoked_via_aggregator(mm_info_pda, program_id)?;
    let ix = FillParlayQuoteIxData::decode(full_data)?;
-   let mut buf = parlay_buffer.try_borrow_mut()?;
-   let quote = MMParlayQuoteBuffer::view_mut(buf.as_mut())?;
-   let n = quote.num_legs() as usize;
-   if unlikely(quote.is_used() != 0 || !address_eq(quote.user_address(), user.address())) {
-      return Err(ProgramError::InvalidAccountData);
-   }
-   if unlikely(n < 2 || n > MAX_PARLAY_LEGS) {
-      return Err(ProgramError::InvalidAccountData);
-   }
-   if unlikely(ix.amount_to_fill > quote.max_amount() || quote.odds_scaled() != ix.odds_scaled) {
-      return Err(ProgramError::InvalidInstructionData);
-   }
    transfer_from_config(program_id, config, source, liability, ix.amount_to_send)?;
-   quote.set_is_used(1)?;
    Ok(())
 }

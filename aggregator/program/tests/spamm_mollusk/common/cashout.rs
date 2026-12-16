@@ -25,9 +25,9 @@ use super::fill::bet_token_ata;
 use super::fixtures::*;
 
 /// Fixed accounts before the first MM group on `fill_cashout` (through `clock_sysvar`).
-pub const FILL_CASHOUT_MM_GROUP_OFFSET: usize = 18;
+pub const FILL_CASHOUT_MM_GROUP_OFFSET: usize = 16;
 /// `fill_cashout` accounts per MM after the fixed prefix.
-pub const FILL_CASHOUT_MM_ACCOUNTS: usize = 9;
+pub const FILL_CASHOUT_MM_ACCOUNTS: usize = 8;
 
 fn system_program_id() -> Pubkey {
    mollusk_svm::program::keyed_account_for_system_program().0
@@ -40,9 +40,7 @@ pub fn cashout_escrow_placeholder() -> Pubkey {
 
 pub fn fill_cashout_metas_one_mm(
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    market: &MarketId,
@@ -66,9 +64,7 @@ pub fn fill_cashout_metas_one_mm(
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
-      AccountMeta::new(bet_ata, false),
       AccountMeta::new(cashout_pda, false),
-      AccountMeta::new(cashout_ata, false),
       escrow_pda_meta,
       escrow_ata_meta,
       AccountMeta::new_readonly(config_pda(), false),
@@ -82,7 +78,6 @@ pub fn fill_cashout_metas_one_mm(
       AccountMeta::new(mm_config_pda(), false),
       AccountMeta::new(event_state_pda(&eid), false),
       AccountMeta::new(market_data_pda(market), false),
-      AccountMeta::new(mm_quote_buffer_pda(), false),
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
@@ -93,9 +88,7 @@ pub fn fill_cashout_metas_one_mm(
 pub fn fill_cashout_instruction(
    data: &FillCashoutIxData,
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    market: &MarketId,
@@ -106,15 +99,13 @@ pub fn fill_cashout_instruction(
    buf.extend_from_slice(&payload);
    let mut metas = fill_cashout_metas_one_mm(
       bet_pda,
-      bet_ata,
       cashout_pda,
-      cashout_ata,
       escrow_pda,
       escrow_ata,
       market,
    );
    if escrow_pda == system_program_id() {
-      metas[9] = AccountMeta::new_readonly(
+      metas[7] = AccountMeta::new_readonly(
          cashout_escrow_pda_for(&user(), data.orig_bet_id, false),
          false,
       );
@@ -124,9 +115,7 @@ pub fn fill_cashout_instruction(
 
 pub fn fill_parlay_cashout_metas(
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    markets: &[MarketId],
@@ -149,9 +138,7 @@ pub fn fill_parlay_cashout_metas(
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
-      AccountMeta::new(bet_ata, false),
       AccountMeta::new(cashout_pda, false),
-      AccountMeta::new(cashout_ata, false),
       escrow_pda_meta,
       escrow_ata_meta,
       AccountMeta::new_readonly(config_pda(), false),
@@ -163,7 +150,6 @@ pub fn fill_parlay_cashout_metas(
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       AccountMeta::new_readonly(mm_program_id(), false),
       AccountMeta::new(mm_config_pda(), false),
-      AccountMeta::new(mm_parlay_quote_buffer_pda(), false),
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
@@ -179,9 +165,7 @@ pub fn fill_parlay_cashout_metas(
 pub fn fill_parlay_cashout_instruction(
    payload: &FillParlayCashoutIxData,
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    markets: &[MarketId],
@@ -194,15 +178,13 @@ pub fn fill_parlay_cashout_instruction(
    buf.extend_from_slice(&wire);
    let mut metas = fill_parlay_cashout_metas(
       bet_pda,
-      bet_ata,
       cashout_pda,
-      cashout_ata,
       escrow_pda,
       escrow_ata,
       markets,
    );
    if escrow_pda == system_program_id() {
-      metas[9] = AccountMeta::new_readonly(
+      metas[7] = AccountMeta::new_readonly(
          cashout_escrow_pda_for(&user(), payload.orig_bet_id, true),
          false,
       );
@@ -212,9 +194,7 @@ pub fn fill_parlay_cashout_instruction(
 
 pub fn fill_rfq_cashout_metas(
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    market: &MarketId,
@@ -238,9 +218,7 @@ pub fn fill_rfq_cashout_metas(
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
-      AccountMeta::new(bet_ata, false),
       AccountMeta::new(cashout_pda, false),
-      AccountMeta::new(cashout_ata, false),
       escrow_pda_meta,
       escrow_ata_meta,
       AccountMeta::new_readonly(config_pda(), false),
@@ -265,9 +243,7 @@ pub fn fill_rfq_cashout_instruction(
    data: &FillRfqCashoutIxData,
    signature: &[u8; 64],
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    market: &MarketId,
@@ -279,15 +255,13 @@ pub fn fill_rfq_cashout_instruction(
    buf.extend_from_slice(&payload);
    let mut metas = fill_rfq_cashout_metas(
       bet_pda,
-      bet_ata,
       cashout_pda,
-      cashout_ata,
       escrow_pda,
       escrow_ata,
       market,
    );
    if escrow_pda == system_program_id() {
-      metas[9] = AccountMeta::new_readonly(
+      metas[7] = AccountMeta::new_readonly(
          cashout_escrow_pda_for(&user(), data.orig_bet_id, false),
          false,
       );
@@ -297,9 +271,7 @@ pub fn fill_rfq_cashout_instruction(
 
 pub fn fill_rfq_parlay_cashout_metas(
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    markets: &[MarketId],
@@ -322,9 +294,7 @@ pub fn fill_rfq_parlay_cashout_metas(
       AccountMeta::new_readonly(user(), true),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
-      AccountMeta::new(bet_ata, false),
       AccountMeta::new(cashout_pda, false),
-      AccountMeta::new(cashout_ata, false),
       escrow_pda_meta,
       escrow_ata_meta,
       AccountMeta::new_readonly(config_pda(), false),
@@ -349,9 +319,7 @@ pub fn fill_rfq_parlay_cashout_instruction(
    data: &FillRfqParlayCashoutIxData,
    signature: &[u8; 64],
    bet_pda: Pubkey,
-   bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    markets: &[MarketId],
@@ -364,15 +332,13 @@ pub fn fill_rfq_parlay_cashout_instruction(
    buf.extend_from_slice(&payload);
    let mut metas = fill_rfq_parlay_cashout_metas(
       bet_pda,
-      bet_ata,
       cashout_pda,
-      cashout_ata,
       escrow_pda,
       escrow_ata,
       markets,
    );
    if escrow_pda == system_program_id() {
-      metas[9] = AccountMeta::new_readonly(
+      metas[7] = AccountMeta::new_readonly(
          cashout_escrow_pda_for(&user(), data.orig_bet_id, true),
          false,
       );
@@ -384,7 +350,6 @@ pub fn claim_cashout_escrow_metas(
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    original_bet_pda: Pubkey,
-   original_bet_ata: Pubkey,
    cashout_pda: Pubkey,
 ) -> Vec<AccountMeta> {
    let sys = system_program_id();
@@ -397,7 +362,6 @@ pub fn claim_cashout_escrow_metas(
       AccountMeta::new(escrow_pda, false),
       AccountMeta::new(escrow_ata, false),
       AccountMeta::new(original_bet_pda, false),
-      AccountMeta::new(original_bet_ata, false),
       AccountMeta::new_readonly(cashout_pda, false),
       AccountMeta::new_readonly(config_pda(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
@@ -411,7 +375,6 @@ pub fn claim_cashout_escrow_instruction(
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
    original_bet_pda: Pubkey,
-   original_bet_ata: Pubkey,
    cashout_pda: Pubkey,
 ) -> Instruction {
    Instruction::new_with_bytes(
@@ -421,7 +384,6 @@ pub fn claim_cashout_escrow_instruction(
          escrow_pda,
          escrow_ata,
          original_bet_pda,
-         original_bet_ata,
          cashout_pda,
       ),
    )
@@ -429,9 +391,7 @@ pub fn claim_cashout_escrow_instruction(
 
 pub fn revert_cashout_metas(
    original_bet_pda: Pubkey,
-   original_bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
 ) -> Vec<AccountMeta> {
@@ -442,9 +402,7 @@ pub fn revert_cashout_metas(
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(original_bet_pda, false),
-      AccountMeta::new(original_bet_ata, false),
       AccountMeta::new(cashout_pda, false),
-      AccountMeta::new(cashout_ata, false),
       AccountMeta::new(escrow_pda, false),
       AccountMeta::new(escrow_ata, false),
       AccountMeta::new_readonly(mm_program_id(), false),
@@ -460,9 +418,7 @@ pub fn revert_cashout_metas(
 
 pub fn revert_cashout_instruction(
    original_bet_pda: Pubkey,
-   original_bet_ata: Pubkey,
    cashout_pda: Pubkey,
-   cashout_ata: Pubkey,
    escrow_pda: Pubkey,
    escrow_ata: Pubkey,
 ) -> Instruction {
@@ -471,9 +427,7 @@ pub fn revert_cashout_instruction(
       &[REVERT_CASHOUT_IX_DISCRIMINATOR],
       revert_cashout_metas(
          original_bet_pda,
-         original_bet_ata,
          cashout_pda,
-         cashout_ata,
          escrow_pda,
          escrow_ata,
       ),
@@ -486,12 +440,12 @@ pub fn get_cashout_quote_proxy_metas(bet_pda: Pubkey, market: &MarketId) -> Vec<
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new_readonly(bet_pda, false),
       AccountMeta::new_readonly(mm_program_id(), false),
       AccountMeta::new_readonly(mm_config_pda(), false),
       AccountMeta::new_readonly(event_state_pda(&eid), false),
       AccountMeta::new_readonly(market_data_pda(market), false),
-      AccountMeta::new(mm_quote_buffer_pda(), false),
    ]
 }
 
@@ -520,6 +474,7 @@ pub fn get_cashout_quote_proxy_metas_for(
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new_readonly(bet_pda, false),
    ];
    for keys in mms {
@@ -553,10 +508,10 @@ pub fn get_parlay_cashout_quote_proxy_metas(
       AccountMeta::new_readonly(user(), false),
       AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new_readonly(system_program_id(), false),
       AccountMeta::new_readonly(bet_pda, false),
       AccountMeta::new_readonly(mm_program_id(), false),
       AccountMeta::new_readonly(mm_config_pda(), false),
-      AccountMeta::new(mm_parlay_quote_buffer_pda(), false),
    ];
    for mid in markets {
       m.push(AccountMeta::new_readonly(market_data_pda(mid), false));
@@ -603,7 +558,7 @@ pub fn decode_proxy_cashout_quote_return(data: &[u8]) -> Vec<(Pubkey, u64)> {
 }
 
 /// Fair cash ≈ `payout * ODDS_SCALE / odds` capped at `payout - 1` (matches example MM).
-pub fn expected_cashout_payment(amount: u64, payout: u64, odds_scaled: u32) -> u64 {
+pub fn expected_cashout_payment(_amount: u64, payout: u64, odds_scaled: u32) -> u64 {
    use spamm_aggregator::constants::ODDS_SCALE;
    let fair = ((payout as u128)
       .saturating_mul(ODDS_SCALE)
@@ -659,22 +614,4 @@ pub fn credit_liability_free(env: &mut super::env::Env, extra: u64) {
    let ata = liability_token_ata();
    let before = super::read_token_balance(env, &ata);
    env.patch_spl_token_balance(ata, before.saturating_add(extra));
-}
-
-pub fn mm_quote_buffer_is_used(env: &super::env::Env) -> u8 {
-   use spamm_aggregator::state::MMQuoteBuffer;
-   let acct = env.get_account(&mm_quote_buffer_pda()).expect("quote buffer");
-   MMQuoteBuffer::decode(&acct.data)
-      .map(|q| q.is_used)
-      .unwrap_or(acct.data.get(1).copied().unwrap_or(0))
-}
-
-pub fn mm_parlay_quote_buffer_is_used(env: &super::env::Env) -> u8 {
-   use spamm_aggregator::state::MMParlayQuoteBuffer;
-   let acct = env
-      .get_account(&mm_parlay_quote_buffer_pda())
-      .expect("parlay quote buffer");
-   MMParlayQuoteBuffer::decode(&acct.data)
-      .map(|q| q.is_used)
-      .unwrap_or(acct.data.get(1).copied().unwrap_or(0))
 }

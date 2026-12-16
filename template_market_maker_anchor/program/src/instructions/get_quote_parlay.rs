@@ -2,16 +2,15 @@ use anchor_lang::prelude::*;
 use zeropod::{Layout, ZeroPod};
 
 use crate::GetQuoteParlay;
-use crate::addr::to_pinocchio;
-use crate::checks::{config_ok, event_ok, market_ok, parlay_buffer_ok};
+use crate::checks::{config_ok, event_ok, market_ok};
 use crate::instructions::returns::set_parlay;
 use crate::price;
 use crate::wire::WireRest;
 use spamm_aggregator::{
    constants::MAX_PARLAY_LEGS,
    state::{
-      mm_parlay_quote::GetQuoteParlayIxHeader, MMParlayQuoteBuffer, ParlayLegQuoted, ParlayLegSel,
-      GET_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_QUOTE_PARLAY_IX_HEADER_LEN, MM_PARLAY_QUOTE_BUFFER_LEN,
+      mm_parlay_quote::GetQuoteParlayIxHeader, ParlayLegQuoted, ParlayLegSel,
+      GET_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_QUOTE_PARLAY_IX_HEADER_LEN,
       PARLAY_LEG_SEL_LEN,
    },
 };
@@ -45,7 +44,6 @@ pub fn handler(ctx: Context<GetQuoteParlay>, rest: WireRest) -> Result<()> {
       return Ok(());
    }
    if !config_ok(ctx.accounts.config.as_ref(), program_id)
-      || !parlay_buffer_ok(ctx.accounts.parlay_buffer.as_ref(), program_id)
    {
       msg!("get_quote_parlay: account check");
       set_parlay(0, 0, 0, &[]);
@@ -78,27 +76,6 @@ pub fn handler(ctx: Context<GetQuoteParlay>, rest: WireRest) -> Result<()> {
       legs[i] = leg.with_odds(offer.leg_odds[i]);
    }
 
-   let mut buf = match ctx.accounts.parlay_buffer.try_borrow_mut_data() {
-      Ok(b) if b.len() == MM_PARLAY_QUOTE_BUFFER_LEN => b,
-      _ => {
-         set_parlay(0, 0, 0, &[]);
-         return Ok(());
-      }
-   };
-   if MMParlayQuoteBuffer::write_fresh_quote(
-      &mut buf,
-      to_pinocchio(ctx.accounts.user.key),
-      num_legs,
-      offer.max_amount,
-      offer.odds_scaled,
-      &legs[..n],
-   )
-   .is_err()
-   {
-      set_parlay(0, 0, 0, &[]);
-      return Ok(());
-   }
-   drop(buf);
    set_parlay(offer.max_amount, offer.odds_scaled, num_legs, &offer.leg_odds);
    Ok(())
 }

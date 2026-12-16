@@ -8,7 +8,7 @@ use spamm_aggregator::instructions::{FillBetIxData, FillCashoutIxData};
 use spamm_aggregator::state::EventGameState;
 
 use crate::common::{
-   assert_spamm_err, bet_pda_for, bet_token_ata, decode_proxy_cashout_quote_return, event_id_soccer,
+   assert_spamm_err, bet_pda_for, decode_proxy_cashout_quote_return, event_id_soccer,
    fill_bet_instruction, fill_bet_netting_placeholder, get_cashout_quote_proxy_instruction,
    get_cashout_quote_proxy_metas, market_spread_pregame, mm_program_id, record_cu_success,
    system_owned_empty, user, Env,
@@ -17,9 +17,7 @@ use crate::common::{
 fn open_bet(env: &mut Env, bet_id: u64) -> (Pubkey, spamm_aggregator::state::MarketId) {
    let mid = market_spread_pregame(event_id_soccer());
    let bet = bet_pda_for(&user(), bet_id);
-   let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   env.upsert(bat, system_owned_empty());
    let data = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -33,7 +31,6 @@ fn open_bet(env: &mut Env, bet_id: u64) -> (Pubkey, spamm_aggregator::state::Mar
       .run_ix(fill_bet_instruction(
          &data,
          bet,
-         bat,
          &mid,
          fill_bet_netting_placeholder(),
       ))
@@ -81,7 +78,7 @@ fn get_cashout_quote_proxy_skips_dead_mm_then_no_quotes() {
    let bad = Pubkey::new_unique();
    env.upsert(bad, system_owned_empty());
    // Replace mm_config so verify_mm_config_pda fails → soft-skip → NoQuotesAvailable.
-   metas[5] = AccountMeta::new_readonly(bad, false);
+   metas[6] = AccountMeta::new_readonly(bad, false);
    let mut buf = vec![spamm_aggregator::instructions::GET_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR];
    let mut payload = [0u8; spamm_aggregator::instructions::FILL_CASHOUT_IX_DATA_LEN];
    data.write_wire(&mut payload).unwrap();
@@ -117,7 +114,6 @@ fn get_cashout_quote_proxy_skips_dead_mm_keeps_valid() {
       AccountMeta::new_readonly(bad, false),
       AccountMeta::new_readonly(bad, false),
       AccountMeta::new_readonly(bad, false),
-      AccountMeta::new(bad, false),
    ]);
    let mut buf = vec![spamm_aggregator::instructions::GET_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR];
    let mut payload = [0u8; spamm_aggregator::instructions::FILL_CASHOUT_IX_DATA_LEN];

@@ -6,6 +6,10 @@ license = "CC-BY-NC-4.0"
 description = ""
 autotests = false
 
+[package.metadata.rust-analyzer]
+# linkedProjects often skips default features; pin devnet for this crate only.
+cargo.features = ["devnet", "bpf-entrypoint"]
+
 [lib]
 crate-type = ["cdylib", "lib"]
 
@@ -18,14 +22,13 @@ log = []
 # Cluster-specific constants (`MINT`, `RFQ_NETWORK_DOMAIN`, …) and dev-only ix 254/255.
 # Default includes `devnet` for IDE/`cargo check`. Mainnet SBF builds:
 #   --no-default-features --features bpf-entrypoint,mainnet
+# Staging SBF builds (includes `devnet`, overrides `ID` and hardcoded PDAs/bumps):
+#   --no-default-features --features bpf-entrypoint,staging
 mainnet = []
 devnet = []
+staging = ["devnet"]
 # Mollusk SBF tests load `target/deploy/spamm_aggregator.so` (and MM deploy copy).
 test-sbf = ["log", "devnet"]
-
-[package.metadata.rust-analyzer]
-# linkedProjects often skips default features; pin devnet for this crate only.
-cargo.features = ["devnet", "bpf-entrypoint"]
 
 [dependencies]
 pinocchio = { version = "0.12", default-features = false, features = ["cpi", "copy", "account-resize"] }
@@ -43,17 +46,26 @@ zeropod = { version = "0.4.0", default-features = false, features = ["solana-add
 unexpected_cfgs = { level = "warn", check-cfg = [
    'cfg(target_os, values("solana"))',
    'cfg(target_arch, values("bpf", "sbf"))',
-   'cfg(feature, values("mainnet", "devnet", "bpf-entrypoint", "log", "test-sbf"))',
+   'cfg(feature, values("mainnet", "devnet", "staging", "bpf-entrypoint", "log", "test-sbf"))',
 ] }
+non_snake_case = "allow"
+
 [[test]]
 name = "spamm_mollusk"
 path = "tests/spamm_mollusk/main.rs"
 required-features = ["test-sbf"]
 
+[[test]]
+name = "fuzz_solvency"
+path = "tests/fuzz_solvency.rs"
+
 [dev-dependencies]
+portfolio_prover = { path = "../../portfolio_prover", default-features = false, features = ["devnet"] }
+proptest = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 mollusk-svm = "0.18"
 mollusk-svm-programs-token = "0.18"
+solana-svm-log-collector = "4.4"
 solana-account = "5.0"
 solana-instruction = "4.0"
 solana-instructions-sysvar = "5.0"

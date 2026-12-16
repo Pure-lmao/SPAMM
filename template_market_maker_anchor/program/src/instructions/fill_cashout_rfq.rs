@@ -7,7 +7,7 @@ use crate::wire::WireRest;
 use spamm_aggregator::state::{FillRfqIxData, FILL_CASHOUT_RFQ_IX_DISCRIMINATOR};
 
 pub fn handler(ctx: Context<FillCashoutRfq>, rest: WireRest) -> Result<()> {
-   invoked_via_aggregator(ctx.accounts.agg_config.as_ref())?;
+   invoked_via_aggregator(ctx.accounts.mm_info_pda.as_ref())?;
    let full = rest.with_disc(FILL_CASHOUT_RFQ_IX_DISCRIMINATOR);
    let ix = FillRfqIxData::decode(&full).map_err(|_| ProgramError::InvalidInstructionData)?;
    if ix.instruction_discriminator != FILL_CASHOUT_RFQ_IX_DISCRIMINATOR {

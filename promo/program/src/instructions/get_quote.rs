@@ -13,23 +13,21 @@ use crate::state::account_oracle::{
 };
 
 use crate::constants::find_config_pda;
-use crate::constants::find_quote_buffer_pda;
 use crate::constants::{PROMO_MKT, PROMO_SIDE};
 use crate::state::GetQuoteReturnWire;
 use zeropod::ZeroPod;
-use spamm_aggregator::state::mm_quote::MM_QUOTE_BUFFER_DISCRIMINATOR;
-use spamm_aggregator::state::{GetQuoteIxData, MM_QUOTE_BUFFER_LEN, MMQuoteBuffer};
+use spamm_aggregator::state::GetQuoteIxData;
 pub use spamm_aggregator::state::GET_QUOTE_IX_DISCRIMINATOR;
 
 #[inline(never)]
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       user,
+      _signal_signer,
       clock_program,
       mm_market_data_pda,
       event_state_pda,
       mm_config_pda,
-      mm_quote_buffer,
    ] = accounts else {
       log!("get_quote: mm accounts mismatch");
       return zero_quote_return();
@@ -70,12 +68,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    let event_game_state = parsed_data.event_game_state;
-
-   let (expected_quote_buffer, _) = find_quote_buffer_pda(program_id);
-   if unlikely(!address_eq(mm_quote_buffer.address(), &expected_quote_buffer)) {
-      log!("get_quote: quote buffer invalid");
-      return zero_quote_return();
-   }
 
    let (expected_config, _) = find_config_pda(program_id);
    if unlikely(!address_eq(mm_config_pda.address(), &expected_config)) {
@@ -209,33 +201,6 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    set_get_quote_return_data(quote_max_amount, odds_scaled)?;
-
-   let quote = MMQuoteBuffer {
-      discriminator: MM_QUOTE_BUFFER_DISCRIMINATOR,
-      is_used: 0,
-      user_address: *user.address(),
-      market_id,
-      side,
-      max_amount: quote_max_amount,
-      odds_scaled,
-      event_game_state,
-      event_state_sequence,
-   };
-
-   let buf = mm_quote_buffer.try_borrow_mut();
-   if unlikely(buf.is_err()) {
-      log!("get_quote: quote buffer borrow failed");
-      return zero_quote_return();
-   }
-   let mut buf = buf.unwrap();
-   if unlikely(buf.len() != MM_QUOTE_BUFFER_LEN) {
-      log!("get_quote: quote buffer len mismatch");
-      return zero_quote_return();
-   }
-   if unlikely(quote.write_wire(&mut buf).is_err()) {
-      log!("get_quote: quote write failed");
-      return zero_quote_return();
-   }
 
    Ok(())
 }

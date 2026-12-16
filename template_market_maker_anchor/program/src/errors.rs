@@ -6,6 +6,4 @@ pub enum TemplateError {
    NotAdmin,
    #[msg("token vault is empty")]
    EmptyVault,
-   #[msg("quote buffer does not match the fill")]
-   QuoteMismatch,
 }

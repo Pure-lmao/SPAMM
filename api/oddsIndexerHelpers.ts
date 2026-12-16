@@ -29,13 +29,10 @@ import {
    getEventGameState,
    getGetMarketQuotesProxyIx,
    getMmConfigPda,
-   getMmQuoteBufferPda,
    maxProxyMmsForMarketQuotes,
    MAX_NUMBER_OF_MMS_PROXY,
    memcmp,
    MM_MARKET_DATA_PDA_DISCRIMINATOR,
-   MM_QUOTE_BUFFER_DISCRIMINATOR,
-   MM_QUOTE_BUFFER_LEN,
    numSidesForMkt,
    ODDS_SCALE,
    type MarketId,
@@ -174,20 +171,6 @@ async function loadProgramElf(rpc: Rpc<SolanaRpcApi>, programId: Address): Promi
    return programDataBytes.subarray(PROGRAMDATA_METADATA_LEN);
 }
 
-function setDummyQuoteBuffer(svm: LiteSVM, mmProgram: Address, quoteBufferPda: Address): void {
-   const data = new Uint8Array(MM_QUOTE_BUFFER_LEN);
-   data[0] = MM_QUOTE_BUFFER_DISCRIMINATOR;
-   const rent = svm.minimumBalanceForRentExemption(BigInt(MM_QUOTE_BUFFER_LEN));
-   svm.setAccount({
-      address: quoteBufferPda,
-      data,
-      executable: false,
-      lamports: lamports(rent),
-      programAddress: mmProgram,
-      space: BigInt(MM_QUOTE_BUFFER_LEN),
-   });
-}
-
 export async function createOddsSvm(
    rpc: Rpc<SolanaRpcApi>,
    mmPrograms: readonly Address[],
@@ -225,8 +208,6 @@ export async function createOddsSvm(
       }
       const [configPda] = await getMmConfigPda(mmProgram);
       configAddresses.push(configPda);
-      const [quoteBufferPda] = await getMmQuoteBufferPda(mmProgram);
-      setDummyQuoteBuffer(svm, mmProgram, quoteBufferPda);
    }
 
    const configs = await fetchAccountsByAddress(rpc, configAddresses);

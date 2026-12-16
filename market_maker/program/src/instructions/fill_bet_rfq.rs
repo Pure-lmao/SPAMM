@@ -3,7 +3,7 @@
 //!
 //! Accounts **(10)**:
 //! 0. `user`
-//! 1. `signal_signer` (readonly)
+//! 1. `frontend` (readonly)
 //! 2. `config_pda` — aggregator config (readonly signer)
 //! 3. `mm_market_data_pda` (writable; reserved for MM market updates)
 //! 4. `mm_event_state_pda` (writable; reserved for MM event updates)
@@ -23,7 +23,7 @@ use spamm_aggregator::helpers::verify_invoked_via_aggregator;
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       _user,
-      _signal_signer,
+      _frontend,
       config_pda,
       _mm_market_data,
       _mm_event_state,

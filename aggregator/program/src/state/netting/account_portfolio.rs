@@ -1,0 +1,1138 @@
+//! Mode 1 whole-portfolio netting account layouts, ZeroPod views, and rolling log commitments.
+//!
+//! Accounts:
+//! - `ActiveBookRowsPda` (`["active_book_rows", mm, mint]`, disc `17`)
+//! - `ActiveBookLegsPda` (`["active_book_legs", mm, mint]`, disc `18`)
+//! - `ProofSessionPda` (`["proof_session", mm, mint]`, disc `19`)
+
+use pinocchio::{
+   AccountView, Address, ProgramResult, address::address_eq, error::ProgramError, hint::unlikely,
+};
+#[cfg(target_os = "solana")]
+use solana_define_syscall::definitions::sol_log_data;
+use zeropod::{Layout, ZeroPod};
+
+use crate::{
+   assert_wire_fields,
+   constants::{ADDRESS_LEN, MAX_RFQ_PARLAY_LEGS},
+   helpers::sha256_parts,
+   readers::{read_address_ref_unchecked, read_u16_le_unchecked, read_u64_le_unchecked},
+   state::{
+      core::account_encumbrance::{MmEncumbrancePdaData, PORTFOLIO_MODE_STREAMING},
+      ids::{EventId, MarketId},
+   },
+   writers::{write_u16_le_unchecked, write_u64_le_unchecked},
+};
+
+pub const ACTIVE_BOOK_ROWS_SEED: &[u8] = b"active_book_rows";
+pub const ACTIVE_BOOK_LEGS_SEED: &[u8] = b"active_book_legs";
+pub const PROOF_SESSION_SEED: &[u8] = b"proof_session";
+pub const DELTA_STAGE_SEED: &[u8] = b"delta_stage";
+
+pub const ACTIVE_BOOK_ROWS_DISCRIMINATOR: u8 = 17;
+pub const ACTIVE_BOOK_LEGS_DISCRIMINATOR: u8 = 18;
+pub const PROOF_SESSION_DISCRIMINATOR: u8 = 19;
+pub const DELTA_STAGE_DISCRIMINATOR: u8 = 20;
+
+pub const BOOK_LOCK_UNLOCKED: u8 = 0;
+pub const BOOK_LOCK_PROOF_SESSION: u8 = 1;
+pub const BOOK_LOCK_DELTA_COMMIT: u8 = 2;
+
+pub const MAX_BOOK_OPERATORS: usize = 8;
+pub const MAX_BOOK_ROWS: usize = 4096;
+pub const MAX_ISLAND_ROWS: usize = 256;
+pub const MAX_STACK_DEPTH: usize = 24;
+pub const MAX_CLIQUE_GROUPS: usize = 8;
+pub const MAX_SINGLE_REALLOC_BYTES: usize = 10_240;
+
+pub const LOG_OP_ADD: u8 = 1;
+pub const LOG_OP_REMOVE: u8 = 2;
+
+pub const MODE1_LOG_MAGIC: [u8; 4] = *b"NV1L";
+pub const MODE1_LOG_VERSION: u8 = 2;
+pub const MODE1_LOG_HEADER_LEN: usize = 94;
+pub const MODE1_LOG_ADD_PREFIX_LEN: usize = 96;
+
+pub const TICKET_KIND_SINGLE: u8 = 0;
+pub const TICKET_KIND_PARLAY: u8 = 1;
+
+pub const BOOK_ROW_FLAG_IS_PARLAY: u8 = 1 << 0;
+pub const BOOK_ROW_FLAG_IS_MULTI_EVENT: u8 = 1 << 1;
+
+/// Canonical per-leg wire size inside `ticket_type_hash`:
+/// `event_id (11) + player (8) + mkt (2) + period (1) + operator (32) + side (1) + rollback_deadline (4) + odds_scaled (4)`.
+pub const CANONICAL_LEG_HASH_LEN: usize = 63;
+
+#[derive(Copy, Clone, ZeroPod)]
+#[repr(C)]
+pub struct ActiveBookHeader {
+   pub discriminator: u8,
+   pub bump: u8,
+   pub synced_seq: u64,
+   pub synced_log_hash: [u8; 32],
+   pub session_locked: u8,
+   pub num_operators: u8,
+   pub operators: [Address; MAX_BOOK_OPERATORS],
+   pub num_rows: u16,
+   pub live_rows: u16,
+   pub leg_pool_len: u32,
+}
+
+assert_wire_fields!(ActiveBookHeader;
+   discriminator: 1,
+   bump: 1,
+   synced_seq: 8,
+   synced_log_hash: 32,
+   session_locked: 1,
+   num_operators: 1,
+   operators: MAX_BOOK_OPERATORS * ADDRESS_LEN,
+   num_rows: 2,
+   live_rows: 2,
+   leg_pool_len: 4,
+);
+
+pub const ACTIVE_BOOK_HEADER_LEN: usize = match ActiveBookHeader::SIZE {
+   Some(n) => n,
+   None => panic!("ActiveBookHeader must be fixed-size"),
+};
+
+const BOOK_NUM_OPERATORS_OFFSET: usize = 1 + 1 + 8 + 32 + 1;
+const BOOK_OPERATORS_OFFSET: usize = BOOK_NUM_OPERATORS_OFFSET + 1;
+
+#[derive(Copy, Clone, ZeroPod)]
+#[repr(C)]
+pub struct ActiveBookLegsHeader {
+   pub discriminator: u8,
+   pub bump: u8,
+}
+
+assert_wire_fields!(ActiveBookLegsHeader;
+   discriminator: 1,
+   bump: 1,
+);
+
+pub const ACTIVE_BOOK_LEGS_HEADER_LEN: usize = match ActiveBookLegsHeader::SIZE {
+   Some(n) => n,
+   None => panic!("ActiveBookLegsHeader must be fixed-size"),
+};
+
+#[derive(Copy, Clone, ZeroPod)]
+#[repr(C)]
+pub struct BookRow {
+   pub ticket_type_hash: [u8; 32],
+   pub stake: u64,
+   pub reserved_profit: u64,
+   pub modified_win_max_profit: u64,
+   pub leg_start: u32,
+   pub num_legs: u8,
+   pub flags: u8,
+   pub _pad: [u8; 2],
+}
+
+assert_wire_fields!(BookRow;
+   ticket_type_hash: 32,
+   stake: 8,
+   reserved_profit: 8,
+   modified_win_max_profit: 8,
+   leg_start: 4,
+   num_legs: 1,
+   flags: 1,
+   _pad: 2,
+);
+
+pub const BOOK_ROW_LEN: usize = match BookRow::SIZE {
+   Some(n) => n,
+   None => panic!("BookRow must be fixed-size"),
+};
+
+#[derive(Copy, Clone, ZeroPod)]
+#[repr(C)]
+pub struct BookLeg {
+   pub event_id: EventId,
+   pub player: u64,
+   pub mkt: u16,
+   pub period: u8,
+   pub operator_idx: u8,
+   pub side: u8,
+   /// `0` for pregame, bucketed deadline for live legs, `u32::MAX` after late rollback.
+   pub rollback_deadline: u32,
+   pub odds_scaled: u32,
+}
+
+assert_wire_fields!(BookLeg;
+   event_id: EventId::WIRE_SIZE,
+   player: 8,
+   mkt: 2,
+   period: 1,
+   operator_idx: 1,
+   side: 1,
+   rollback_deadline: 4,
+   odds_scaled: 4,
+);
+
+/// True if `leg` may still be rolled back at `session_ts`.
+#[inline(always)]
+pub const fn leg_is_rollbackable(leg: &BookLeg, session_ts: u32) -> bool {
+   leg.rollback_deadline != 0 && session_ts <= leg.rollback_deadline
+}
+
+pub const BOOK_LEG_LEN: usize = match BookLeg::SIZE {
+   Some(n) => n,
+   None => panic!("BookLeg must be fixed-size"),
+};
+
+impl BookLeg {
+   pub const ZERO: Self = Self {
+      event_id: EventId {
+         event: 0,
+         league: 0,
+         sport: 0,
+      },
+      player: 0,
+      mkt: 0,
+      period: 0,
+      operator_idx: 0,
+      side: 0,
+      rollback_deadline: 0,
+      odds_scaled: 0,
+   };
+}
+
+pub const MAX_FRAME_DROPS: usize = 8;
+
+pub const DROP_KIND_EVENT_CANCEL: u8 = 1;
+pub const DROP_KIND_MARKET_PUSH: u8 = 2;
+pub const DROP_KIND_MARKET_HALF_LOST: u8 = 3;
+pub const DROP_KIND_LIVE_ROLLBACK: u8 = 4;
+
+#[inline(always)]
+pub const fn pack_drop_meta(kind: u8, win_side: u8) -> u8 {
+   (kind << 5) | (win_side & 0x1F)
+}
+
+#[inline(always)]
+pub const fn unpack_drop_kind(meta: u8) -> u8 {
+   meta >> 5
+}
+
+#[inline(always)]
+pub const fn unpack_drop_win_side(meta: u8) -> u8 {
+   meta & 0x1F
+}
+
+#[derive(Copy, Clone, ZeroPod, Default, Eq, PartialEq, Debug)]
+#[repr(C)]
+pub struct StackFrame {
+   pub full_mask: [u64; MAX_ISLAND_ROWS / 64],
+   pub mod_mask: [u64; MAX_ISLAND_ROWS / 64],
+   /// Rows guaranteed not to win profit, only returning `stake` (pushed/cancelled/rollbackable-live singles).
+   pub stake_only_mask: [u64; MAX_ISLAND_ROWS / 64],
+   pub drop_legs: [u32; MAX_FRAME_DROPS],
+   pub drop_meta: [u8; MAX_FRAME_DROPS],
+   pub num_drops: u8,
+   pub _pad: [u8; 7],
+}
+
+assert_wire_fields!(StackFrame;
+   full_mask: 32,
+   mod_mask: 32,
+   stake_only_mask: 32,
+   drop_legs: MAX_FRAME_DROPS * 4,
+   drop_meta: MAX_FRAME_DROPS,
+   num_drops: 1,
+   _pad: 7,
+);
+
+pub const STACK_FRAME_LEN: usize = match StackFrame::SIZE {
+   Some(n) => n,
+   None => panic!("StackFrame must be fixed-size"),
+};
+
+/// Fixed prefix of a ProofSessionPda. The DFS stack (MAX_STACK_DEPTH StackFrames) follows it
+/// directly at PS_STACK_OFF and is accessed in place via read_stack_frame / write_stack_frame,
+/// so no code path ever materialises the whole ~4.5 KB account on the SBF stack.
+#[derive(Copy, Clone, ZeroPod)]
+#[repr(C)]
+pub struct ProofSessionPdaData {
+   pub discriminator: u8,
+   pub bump: u8,
+   pub payer: Address,
+   pub started_at: u32,
+   pub snap_ts: u32,
+   pub snap_seq: u64,
+   pub running_total_c: u64,
+   pub covered_mask: [u64; MAX_BOOK_ROWS / 64],
+   pub island_active: u8,
+   pub island_cap_c: u64,
+   pub island_len: u16,
+   pub island_rows: [u16; MAX_ISLAND_ROWS],
+   pub stack_len: u8,
+}
+
+assert_wire_fields!(ProofSessionPdaData;
+   discriminator: 1,
+   bump: 1,
+   payer: ADDRESS_LEN,
+   started_at: 4,
+   snap_ts: 4,
+   snap_seq: 8,
+   running_total_c: 8,
+   covered_mask: (MAX_BOOK_ROWS / 64) * 8,
+   island_active: 1,
+   island_cap_c: 8,
+   island_len: 2,
+   island_rows: MAX_ISLAND_ROWS * 2,
+   stack_len: 1,
+);
+
+/// Length of the fixed ProofSessionPdaData prefix (everything before the DFS stack).
+pub const PROOF_SESSION_PREFIX_LEN: usize = match ProofSessionPdaData::SIZE {
+   Some(n) => n,
+   None => panic!("ProofSessionPdaData must be fixed-size"),
+};
+
+/// Full ProofSessionPda account length: prefix + MAX_STACK_DEPTH stack frames.
+pub const PROOF_SESSION_LEN: usize = PROOF_SESSION_PREFIX_LEN + MAX_STACK_DEPTH * STACK_FRAME_LEN;
+
+const PS_COVERED_MASK_OFF: usize = 1 + 1 + ADDRESS_LEN + 4 + 4 + 8 + 8;
+const PS_ISLAND_ROWS_OFF: usize = PS_COVERED_MASK_OFF + (MAX_BOOK_ROWS / 64) * 8 + 1 + 8 + 2;
+const PS_STACK_OFF: usize = PS_ISLAND_ROWS_OFF + MAX_ISLAND_ROWS * 2 + 1;
+const _: () = assert!(PS_STACK_OFF == PROOF_SESSION_PREFIX_LEN);
+
+impl ProofSessionPdaData {
+   #[inline(always)]
+   pub fn view_checked(data: &[u8]) -> Result<&ProofSessionPdaDataView, ProgramError> {
+      if unlikely(data.len() < PROOF_SESSION_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length checked; zero-copy borrow with zero stack allocation.
+      Ok(unsafe { Self::view_unchecked(&data[..PROOF_SESSION_PREFIX_LEN]) })
+   }
+
+   #[inline(always)]
+   pub fn view_checked_mut(data: &mut [u8]) -> Result<&mut ProofSessionPdaDataView, ProgramError> {
+      if unlikely(data.len() < PROOF_SESSION_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length checked; zero-copy borrow with zero stack allocation.
+      Ok(unsafe { Self::view_unchecked_mut(&mut data[..PROOF_SESSION_PREFIX_LEN]) })
+   }
+
+   /// Initialize a freshly allocated (zeroed) `ProofSessionPda` in place without stacking 3.8 KB.
+   #[inline(always)]
+   pub fn init_in_place(
+      data: &mut [u8],
+      bump: u8,
+      payer: &Address,
+      started_at: u32,
+      snap_ts: u32,
+      snap_seq: u64,
+   ) -> ProgramResult {
+      let view = Self::view_checked_mut(data)?;
+      view.set_discriminator(PROOF_SESSION_DISCRIMINATOR)?;
+      view.set_bump(bump)?;
+      view.set_payer(*payer)?;
+      view.set_started_at(started_at)?;
+      view.set_snap_ts(snap_ts)?;
+      view.set_snap_seq(snap_seq)?;
+      view.set_running_total_c(0)?;
+      Ok(())
+   }
+
+   /// True if global row `row_i` is marked covered in `covered_mask`.
+   #[inline(always)]
+   pub fn is_row_covered(data: &[u8], row_i: usize) -> bool {
+      let word_off = PS_COVERED_MASK_OFF + (row_i >> 6) * 8;
+      // SAFETY: caller validated `data.len() >= PROOF_SESSION_LEN` and `row_i < MAX_BOOK_ROWS`.
+      let word = unsafe { read_u64_le_unchecked(data.as_ptr(), word_off) };
+      (word & (1u64 << (row_i & 63))) != 0
+   }
+
+   /// Mark global row `row_i` as covered in `covered_mask`.
+   #[inline(always)]
+   pub fn mark_row_covered(data: &mut [u8], row_i: usize) {
+      let word_off = PS_COVERED_MASK_OFF + (row_i >> 6) * 8;
+      // SAFETY: caller validated `data.len() >= PROOF_SESSION_LEN` and `row_i < MAX_BOOK_ROWS`.
+      let word = unsafe { read_u64_le_unchecked(data.as_ptr(), word_off) }
+         | (1u64 << (row_i & 63));
+      unsafe { write_u64_le_unchecked(data.as_mut_ptr(), word_off, word) };
+   }
+
+   /// Read `island_rows[local_i]` as a global book row index.
+   #[inline(always)]
+   pub fn read_island_row(data: &[u8], local_i: usize) -> usize {
+      // SAFETY: caller validated `data.len() >= PROOF_SESSION_LEN` and `local_i < MAX_ISLAND_ROWS`.
+      unsafe { read_u16_le_unchecked(data.as_ptr(), PS_ISLAND_ROWS_OFF + local_i * 2) as usize }
+   }
+
+   /// Write `island_rows[local_i] = global_row_idx`.
+   #[inline(always)]
+   pub fn write_island_row(data: &mut [u8], local_i: usize, global_row_idx: u16) {
+      // SAFETY: caller validated `data.len() >= PROOF_SESSION_LEN` and `local_i < MAX_ISLAND_ROWS`.
+      unsafe {
+         write_u16_le_unchecked(data.as_mut_ptr(), PS_ISLAND_ROWS_OFF + local_i * 2, global_row_idx);
+      }
+   }
+
+   /// Read `stack[idx]` using ZeroPod without manual per-field copying.
+   #[inline(always)]
+   pub fn read_stack_frame(data: &[u8], idx: usize) -> StackFrame {
+      let off = PS_STACK_OFF + idx * STACK_FRAME_LEN;
+      // SAFETY: caller validated `data.len() >= PROOF_SESSION_LEN` and `idx < MAX_STACK_DEPTH`.
+      StackFrame::own(unsafe { StackFrame::view_unchecked(&data[off..off + STACK_FRAME_LEN]) })
+   }
+
+   /// Write `stack[idx]` using ZeroPod in place.
+   #[inline(always)]
+   pub fn write_stack_frame(data: &mut [u8], idx: usize, frame: &StackFrame) -> ProgramResult {
+      let off = PS_STACK_OFF + idx * STACK_FRAME_LEN;
+      zeropod::write(frame, &mut data[off..off + STACK_FRAME_LEN])?;
+      Ok(())
+   }
+}
+
+/// Fixed header of `DeltaStagePda` (`["delta_stage", mm, mint]`, disc `20`), followed by
+/// `ops_len` bytes of packed `DeltaOp`s.
+#[derive(Copy, Clone, ZeroPod)]
+#[repr(C)]
+pub struct DeltaStageHeader {
+   pub discriminator: u8,
+   pub bump: u8,
+   pub payer: Address,
+   pub base_seq: u64,
+   pub base_log_hash: [u8; 32],
+   pub base_num_rows: u16,
+   pub staged_seq: u64,
+   pub staged_log_hash: [u8; 32],
+   pub staged_num_rows: u16,
+   pub committed: u8,
+   pub apply_off: u32,
+   pub ops_len: u32,
+}
+
+assert_wire_fields!(DeltaStageHeader;
+   discriminator: 1,
+   bump: 1,
+   payer: ADDRESS_LEN,
+   base_seq: 8,
+   base_log_hash: 32,
+   base_num_rows: 2,
+   staged_seq: 8,
+   staged_log_hash: 32,
+   staged_num_rows: 2,
+   committed: 1,
+   apply_off: 4,
+   ops_len: 4,
+);
+
+pub const DELTA_STAGE_HEADER_LEN: usize = match DeltaStageHeader::SIZE {
+   Some(n) => n,
+   None => panic!("DeltaStageHeader must be fixed-size"),
+};
+
+impl DeltaStageHeader {
+   #[inline(always)]
+   pub fn view_checked(data: &[u8]) -> Result<&DeltaStageHeaderView, ProgramError> {
+      if unlikely(data.len() < DELTA_STAGE_HEADER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length checked.
+      Ok(unsafe { Self::view_unchecked(&data[..DELTA_STAGE_HEADER_LEN]) })
+   }
+
+   #[inline(always)]
+   pub fn view_checked_mut(data: &mut [u8]) -> Result<&mut DeltaStageHeaderView, ProgramError> {
+      if unlikely(data.len() < DELTA_STAGE_HEADER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: length checked.
+      Ok(unsafe { Self::view_unchecked_mut(&mut data[..DELTA_STAGE_HEADER_LEN]) })
+   }
+}
+
+// ============================================================================
+// Canonical Ticket Type Hash & Rolling Log Hash
+// ============================================================================
+
+/// Encode one leg into 63 canonical hash bytes.
+#[inline(always)]
+pub fn write_canonical_leg_hash_bytes(
+   out: &mut [u8; CANONICAL_LEG_HASH_LEN],
+   event_id: &EventId,
+   player: u64,
+   mkt: u16,
+   period: u8,
+   operator: &Address,
+   side: u8,
+   rollback_deadline: u32,
+   odds_scaled: u32,
+) {
+   out[0..11].copy_from_slice(&event_id.as_wire_bytes());
+   out[11..19].copy_from_slice(&player.to_le_bytes());
+   out[19..21].copy_from_slice(&mkt.to_le_bytes());
+   out[21] = period;
+   out[22..54].copy_from_slice(operator.as_ref());
+   out[54] = side;
+   out[55..59].copy_from_slice(&rollback_deadline.to_le_bytes());
+   out[59..63].copy_from_slice(&odds_scaled.to_le_bytes());
+}
+
+/// Compute canonical `ticket_type_hash` for a single bet.
+/// `odds_scaled` is canonicalized to `0` so singles on the same `(market, side, rollback_deadline)`
+/// collapse into one `BookRow` regardless of odds drift.
+#[inline(never)]
+pub fn compute_single_ticket_type_hash(
+   market_id: &MarketId,
+   side: u8,
+   rollback_deadline: u32,
+) -> [u8; 32] {
+   let prefix = [TICKET_KIND_SINGLE, 1u8];
+   let mut leg_buf = [0u8; CANONICAL_LEG_HASH_LEN];
+   write_canonical_leg_hash_bytes(
+      &mut leg_buf,
+      &market_id.event_id,
+      market_id.player,
+      market_id.mkt,
+      market_id.period,
+      &market_id.operator,
+      side,
+      rollback_deadline,
+      0,
+   );
+   sha256_parts(&[&prefix, &leg_buf])
+}
+
+/// Compute canonical `ticket_type_hash` for a parlay (2..=40 legs).
+/// Dedicated `#[inline(never)]` frame keeps the ~2.5 KB scratch buffer off callers' SBF stacks.
+#[inline(never)]
+pub fn compute_parlay_ticket_type_hash_with<F>(
+   num_legs: usize,
+   mut leg_at: F,
+) -> Result<[u8; 32], ProgramError>
+where
+   F: FnMut(usize) -> Result<(MarketId, u8, u32, u32), ProgramError>,
+{
+   if unlikely(num_legs < 2 || num_legs > MAX_RFQ_PARLAY_LEGS) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   let mut buf = [0u8; 2 + MAX_RFQ_PARLAY_LEGS * CANONICAL_LEG_HASH_LEN];
+   buf[0] = TICKET_KIND_PARLAY;
+   buf[1] = num_legs as u8;
+   for i in 0..num_legs {
+      let (mid, side, rollback_deadline, odds) = leg_at(i)?;
+      let off = 2 + i * CANONICAL_LEG_HASH_LEN;
+      let mut leg_bytes = [0u8; CANONICAL_LEG_HASH_LEN];
+      write_canonical_leg_hash_bytes(
+         &mut leg_bytes,
+         &mid.event_id,
+         mid.player,
+         mid.mkt,
+         mid.period,
+         &mid.operator,
+         side,
+         rollback_deadline,
+         odds,
+      );
+      buf[off..off + CANONICAL_LEG_HASH_LEN].copy_from_slice(&leg_bytes);
+   }
+   let total_len = 2 + num_legs * CANONICAL_LEG_HASH_LEN;
+   Ok(sha256_parts(&[&buf[..total_len]]))
+}
+
+/// Compute `ticket_type_hash` from stored `BookLeg`s using a zero-copy operator lookup closure.
+#[inline(never)]
+pub fn compute_book_row_ticket_type_hash_with<'a, F>(
+   kind: u8,
+   legs: &[BookLeg],
+   mut get_op: F,
+) -> Result<[u8; 32], ProgramError>
+where
+   F: FnMut(u8) -> Result<&'a Address, ProgramError>,
+{
+   let n = legs.len();
+   if unlikely(n == 0 || n > MAX_RFQ_PARLAY_LEGS) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   let mut buf = [0u8; 2 + MAX_RFQ_PARLAY_LEGS * CANONICAL_LEG_HASH_LEN];
+   buf[0] = kind;
+   buf[1] = n as u8;
+   for (i, leg) in legs.iter().enumerate() {
+      let op = get_op(leg.operator_idx)?;
+      let off = 2 + i * CANONICAL_LEG_HASH_LEN;
+      let mut leg_bytes = [0u8; CANONICAL_LEG_HASH_LEN];
+      write_canonical_leg_hash_bytes(
+         &mut leg_bytes,
+         &leg.event_id,
+         leg.player,
+         leg.mkt,
+         leg.period,
+         op,
+         leg.side,
+         leg.rollback_deadline,
+         leg.odds_scaled,
+      );
+      buf[off..off + CANONICAL_LEG_HASH_LEN].copy_from_slice(&leg_bytes);
+   }
+   let total_len = 2 + n * CANONICAL_LEG_HASH_LEN;
+   Ok(sha256_parts(&[&buf[..total_len]]))
+}
+
+/// Compute `ticket_type_hash` from stored `BookLeg`s and an operator slice.
+#[inline(always)]
+pub fn compute_book_row_ticket_type_hash(
+   kind: u8,
+   legs: &[BookLeg],
+   operators: &[Address],
+) -> Result<[u8; 32], ProgramError> {
+   compute_book_row_ticket_type_hash_with(kind, legs, |idx| {
+      operators
+         .get(idx as usize)
+         .ok_or(ProgramError::InvalidAccountData)
+   })
+}
+
+/// Fold one `ADD` or `REMOVE` event into the rolling `log_hash`.
+#[inline(always)]
+pub fn fold_log_hash(
+   prev_hash: &[u8; 32],
+   op_byte: u8,
+   ticket_type_hash: &[u8; 32],
+   stake: u64,
+   reserved_profit: u64,
+) -> [u8; 32] {
+   let op = [op_byte];
+   let stake_le = stake.to_le_bytes();
+   let profit_le = reserved_profit.to_le_bytes();
+   sha256_parts(&[prev_hash, &op, ticket_type_hash, &stake_le, &profit_le])
+}
+
+#[inline(always)]
+fn emit_sol_log_data(payload: &[u8]) {
+   #[cfg(target_os = "solana")]
+   {
+      let slices = [payload];
+      unsafe {
+         sol_log_data(slices.as_ptr() as *const u8, slices.len() as u64);
+      }
+   }
+   #[cfg(not(target_os = "solana"))]
+   {
+      let _ = payload;
+   }
+}
+
+/// Write the 94-byte `NV1L` common header shared by `ADD` and `REMOVE` `sol_log_data` records.
+#[inline(always)]
+pub fn write_mode1_log_header(
+   out: &mut [u8],
+   op: u8,
+   encumbrance_pda: &Address,
+   seq: u64,
+   stake: u64,
+   reserved_profit: u64,
+   ticket_type_hash: &[u8; 32],
+) {
+   out[0..4].copy_from_slice(&MODE1_LOG_MAGIC);
+   out[4] = MODE1_LOG_VERSION;
+   out[5] = op;
+   out[6..38].copy_from_slice(encumbrance_pda.as_ref());
+   out[38..46].copy_from_slice(&seq.to_le_bytes());
+   out[46..54].copy_from_slice(&stake.to_le_bytes());
+   out[54..62].copy_from_slice(&reserved_profit.to_le_bytes());
+   out[62..94].copy_from_slice(ticket_type_hash);
+}
+
+#[inline(never)]
+fn emit_mode1_remove_log(
+   encumbrance_pda: &Address,
+   seq: u64,
+   stake: u64,
+   reserved_profit: u64,
+   ticket_type_hash: &[u8; 32],
+) {
+   let mut buf = [0u8; MODE1_LOG_HEADER_LEN];
+   write_mode1_log_header(
+      &mut buf,
+      LOG_OP_REMOVE,
+      encumbrance_pda,
+      seq,
+      stake,
+      reserved_profit,
+      ticket_type_hash,
+   );
+   emit_sol_log_data(&buf);
+}
+
+fn apply_mode1_fill_state(
+   mm_encumbrance_pda: &mut AccountView,
+   new_encumbrance: u64,
+   ticket_type_hash: &[u8; 32],
+   stake: u64,
+   reserved_profit: u64,
+) -> Result<Option<u64>, ProgramError> {
+   let mut raw = mm_encumbrance_pda.try_borrow_mut()?;
+   let view = MmEncumbrancePdaData::view_checked_mut(raw.as_mut())?;
+   view.set_encumbrance(new_encumbrance)?;
+   if view.portfolio_mode() != PORTFOLIO_MODE_STREAMING {
+      return Ok(None);
+   }
+   let total_payout = stake
+      .checked_add(reserved_profit)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let next_open = view
+      .open_total_payout()
+      .checked_add(total_payout)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let next_added = view.cum_payout_added().wrapping_add(total_payout);
+   let next_seq = view
+      .seq()
+      .checked_add(1)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let prev_hash: [u8; 32] = ZeroPod::own(view.log_hash());
+   let next_hash = fold_log_hash(
+      &prev_hash,
+      LOG_OP_ADD,
+      ticket_type_hash,
+      stake,
+      reserved_profit,
+   );
+   view.set_open_total_payout(next_open)?;
+   view.set_cum_payout_added(next_added)?;
+   view.set_seq(next_seq)?;
+   view.set_log_hash(&next_hash)?;
+   Ok(Some(next_seq))
+}
+
+/// Update `mm_encumbrance_pda` and emit an unconditional `NV1L` `ADD` `sol_log_data` record
+/// for a Mode 1 single bet fill.
+#[inline(never)]
+pub fn record_mode1_fill_single(
+   mm_encumbrance_pda: &mut AccountView,
+   new_encumbrance: u64,
+   market_id: &MarketId,
+   side: u8,
+   rollback_deadline: u32,
+   stake: u64,
+   reserved_profit: u64,
+) -> ProgramResult {
+   let mut buf = [0u8; MODE1_LOG_ADD_PREFIX_LEN + CANONICAL_LEG_HASH_LEN];
+   buf[MODE1_LOG_HEADER_LEN] = TICKET_KIND_SINGLE;
+   buf[MODE1_LOG_HEADER_LEN + 1] = 1;
+   // SAFETY: `MODE1_LOG_ADD_PREFIX_LEN + CANONICAL_LEG_HASH_LEN == buf.len()`.
+   let leg_out = unsafe {
+      &mut *(buf.as_mut_ptr().add(MODE1_LOG_ADD_PREFIX_LEN) as *mut [u8; CANONICAL_LEG_HASH_LEN])
+   };
+   write_canonical_leg_hash_bytes(
+      leg_out,
+      &market_id.event_id,
+      market_id.player,
+      market_id.mkt,
+      market_id.period,
+      &market_id.operator,
+      side,
+      rollback_deadline,
+      0,
+   );
+   let tth = sha256_parts(&[&buf[MODE1_LOG_HEADER_LEN..]]);
+   let enc_addr = *mm_encumbrance_pda.address();
+   if let Some(next_seq) = apply_mode1_fill_state(
+      mm_encumbrance_pda,
+      new_encumbrance,
+      &tth,
+      stake,
+      reserved_profit,
+   )? {
+      write_mode1_log_header(
+         &mut buf,
+         LOG_OP_ADD,
+         &enc_addr,
+         next_seq,
+         stake,
+         reserved_profit,
+         &tth,
+      );
+      emit_sol_log_data(&buf);
+   }
+   Ok(())
+}
+
+/// Update `mm_encumbrance_pda` and emit an unconditional `NV1L` `ADD` `sol_log_data` record
+/// for a Mode 1 parlay fill (`2..=40` legs). Dedicated `#[inline(never)]` frame keeps the
+/// ~2.6 KB log buffer off caller SBF stacks.
+#[inline(never)]
+pub fn record_mode1_fill_parlay_with<F>(
+   mm_encumbrance_pda: &mut AccountView,
+   new_encumbrance: u64,
+   stake: u64,
+   reserved_profit: u64,
+   num_legs: usize,
+   mut leg_at: F,
+) -> ProgramResult
+where
+   F: FnMut(usize) -> Result<(MarketId, u8, u32, u32), ProgramError>,
+{
+   if unlikely(num_legs < 2 || num_legs > MAX_RFQ_PARLAY_LEGS) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   let mut buf = [0u8; MODE1_LOG_ADD_PREFIX_LEN + MAX_RFQ_PARLAY_LEGS * CANONICAL_LEG_HASH_LEN];
+   buf[MODE1_LOG_HEADER_LEN] = TICKET_KIND_PARLAY;
+   buf[MODE1_LOG_HEADER_LEN + 1] = num_legs as u8;
+   for i in 0..num_legs {
+      let (mid, side, rollback_deadline, odds) = leg_at(i)?;
+      let off = MODE1_LOG_ADD_PREFIX_LEN + i * CANONICAL_LEG_HASH_LEN;
+      // SAFETY: `i < num_legs <= MAX_RFQ_PARLAY_LEGS`, so `off + 63 <= buf.len()`.
+      let leg_out =
+         unsafe { &mut *(buf.as_mut_ptr().add(off) as *mut [u8; CANONICAL_LEG_HASH_LEN]) };
+      write_canonical_leg_hash_bytes(
+         leg_out,
+         &mid.event_id,
+         mid.player,
+         mid.mkt,
+         mid.period,
+         &mid.operator,
+         side,
+         rollback_deadline,
+         odds,
+      );
+   }
+   let total_len = MODE1_LOG_ADD_PREFIX_LEN + num_legs * CANONICAL_LEG_HASH_LEN;
+   let tth = sha256_parts(&[&buf[MODE1_LOG_HEADER_LEN..total_len]]);
+   let enc_addr = *mm_encumbrance_pda.address();
+   if let Some(next_seq) = apply_mode1_fill_state(
+      mm_encumbrance_pda,
+      new_encumbrance,
+      &tth,
+      stake,
+      reserved_profit,
+   )? {
+      write_mode1_log_header(
+         &mut buf,
+         LOG_OP_ADD,
+         &enc_addr,
+         next_seq,
+         stake,
+         reserved_profit,
+         &tth,
+      );
+      emit_sol_log_data(&buf[..total_len]);
+   }
+   Ok(())
+}
+
+/// Update `mm_encumbrance_pda` on a Mode 1 settle and emit an unconditional `NV1L` `REMOVE`
+/// `sol_log_data` record:
+/// - Decrements `encumbrance` ONLY by `actual_payout_paid_out` (`0` on loss or self-cashout).
+/// - Tracks `cum_payouts_paid`, decrements `open_total_payout`, increments `seq`, folds `REMOVE`.
+/// - Empty-book fast path: if `open_total_payout == 0`, resets `encumbrance = 0` and advances
+///   `verified_seq` / `verified_log_hash` to match.
+#[inline(never)]
+pub fn record_mode1_settle(
+   mm_encumbrance_pda: &mut AccountView,
+   ticket_type_hash: &[u8; 32],
+   stake: u64,
+   reserved_profit: u64,
+   actual_payout_paid_out: u64,
+) -> ProgramResult {
+   let enc_addr = *mm_encumbrance_pda.address();
+   let total_payout = stake
+      .checked_add(reserved_profit)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let next_seq = {
+      let mut raw = mm_encumbrance_pda.try_borrow_mut()?;
+      let view = MmEncumbrancePdaData::view_checked_mut(raw.as_mut())?;
+      let cur_enc = view.encumbrance();
+      let next_enc = cur_enc.saturating_sub(actual_payout_paid_out);
+      let next_paid = view.cum_payouts_paid().wrapping_add(actual_payout_paid_out);
+      let next_open = view
+         .open_total_payout()
+         .checked_sub(total_payout)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      let next_seq = view
+         .seq()
+         .checked_add(1)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      let prev_hash: [u8; 32] = ZeroPod::own(view.log_hash());
+      let next_hash = fold_log_hash(
+         &prev_hash,
+         LOG_OP_REMOVE,
+         ticket_type_hash,
+         stake,
+         reserved_profit,
+      );
+
+      view.set_cum_payouts_paid(next_paid)?;
+      view.set_open_total_payout(next_open)?;
+      view.set_seq(next_seq)?;
+      view.set_log_hash(&next_hash)?;
+      if next_open == 0 {
+         view.set_encumbrance(0)?;
+         view.set_verified_seq(next_seq)?;
+         view.set_verified_log_hash(&next_hash)?;
+      } else {
+         view.set_encumbrance(next_enc)?;
+      }
+      next_seq
+   };
+   emit_mode1_remove_log(
+      &enc_addr,
+      next_seq,
+      stake,
+      reserved_profit,
+      ticket_type_hash,
+   );
+   Ok(())
+}
+
+/// Apply a Mode 1 late-rollback bump + `REMOVE(old_tth)` + `ADD(new_tth)` state update.
+/// Returns `Some((remove_seq, add_seq, new_encumbrance))` if the vault is in Mode 1.
+fn apply_mode1_late_rollback_state(
+   mm_encumbrance_pda: &mut AccountView,
+   old_tth: &[u8; 32],
+   new_tth: &[u8; 32],
+   stake: u64,
+   reserved_profit: u64,
+   encumbrance_bump: u64,
+) -> Result<Option<(u64, u64, u64)>, ProgramError> {
+   let mut raw = mm_encumbrance_pda.try_borrow_mut()?;
+   let view = MmEncumbrancePdaData::view_checked_mut(raw.as_mut())?;
+   if view.portfolio_mode() != PORTFOLIO_MODE_STREAMING {
+      return Ok(None);
+   }
+   let open_cap = view.open_total_payout();
+   let bumped = view
+      .encumbrance()
+      .checked_add(encumbrance_bump)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let next_enc = core::cmp::min(open_cap, bumped);
+   let next_added = view.cum_payout_added().wrapping_add(encumbrance_bump);
+   let rem_seq = view
+      .seq()
+      .checked_add(1)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let add_seq = rem_seq
+      .checked_add(1)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let prev_hash: [u8; 32] = ZeroPod::own(view.log_hash());
+   let mid_hash = fold_log_hash(&prev_hash, LOG_OP_REMOVE, old_tth, stake, reserved_profit);
+   let next_hash = fold_log_hash(&mid_hash, LOG_OP_ADD, new_tth, stake, reserved_profit);
+
+   view.set_encumbrance(next_enc)?;
+   view.set_cum_payout_added(next_added)?;
+   view.set_seq(add_seq)?;
+   view.set_log_hash(&next_hash)?;
+   Ok(Some((rem_seq, add_seq, next_enc)))
+}
+
+/// Re-key a Mode 1 single bet from `old_rollback_deadline` -> `u32::MAX` on late rollback,
+/// bumping encumbrance by `encumbrance_bump`. Returns `Some(new_encumbrance)` for Mode 1 vaults.
+#[inline(never)]
+pub fn record_mode1_late_rollback_single(
+   mm_encumbrance_pda: &mut AccountView,
+   market_id: &MarketId,
+   side: u8,
+   old_rollback_deadline: u32,
+   stake: u64,
+   reserved_profit: u64,
+   encumbrance_bump: u64,
+) -> Result<Option<u64>, ProgramError> {
+   let old_tth = compute_single_ticket_type_hash(market_id, side, old_rollback_deadline);
+   let mut buf = [0u8; MODE1_LOG_ADD_PREFIX_LEN + CANONICAL_LEG_HASH_LEN];
+   buf[MODE1_LOG_HEADER_LEN] = TICKET_KIND_SINGLE;
+   buf[MODE1_LOG_HEADER_LEN + 1] = 1;
+   let leg_out = unsafe {
+      &mut *(buf.as_mut_ptr().add(MODE1_LOG_ADD_PREFIX_LEN) as *mut [u8; CANONICAL_LEG_HASH_LEN])
+   };
+   write_canonical_leg_hash_bytes(
+      leg_out,
+      &market_id.event_id,
+      market_id.player,
+      market_id.mkt,
+      market_id.period,
+      &market_id.operator,
+      side,
+      u32::MAX,
+      0,
+   );
+   let new_tth = sha256_parts(&[&buf[MODE1_LOG_HEADER_LEN..]]);
+   let enc_addr = *mm_encumbrance_pda.address();
+   if let Some((rem_seq, add_seq, next_enc)) = apply_mode1_late_rollback_state(
+      mm_encumbrance_pda,
+      &old_tth,
+      &new_tth,
+      stake,
+      reserved_profit,
+      encumbrance_bump,
+   )? {
+      emit_mode1_remove_log(&enc_addr, rem_seq, stake, reserved_profit, &old_tth);
+      write_mode1_log_header(
+         &mut buf,
+         LOG_OP_ADD,
+         &enc_addr,
+         add_seq,
+         stake,
+         reserved_profit,
+         &new_tth,
+      );
+      emit_sol_log_data(&buf);
+      return Ok(Some(next_enc));
+   }
+   Ok(None)
+}
+
+/// Re-key a Mode 1 parlay from `old_tth` to updated legs (with late-rolled-back deadlines set to
+/// `u32::MAX`), bumping encumbrance by `encumbrance_bump`. Returns `Some(new_encumbrance)` for Mode 1.
+#[inline(never)]
+pub fn record_mode1_late_rollback_parlay_with<F>(
+   mm_encumbrance_pda: &mut AccountView,
+   old_tth: &[u8; 32],
+   stake: u64,
+   reserved_profit: u64,
+   encumbrance_bump: u64,
+   num_legs: usize,
+   mut new_leg_at: F,
+) -> Result<Option<u64>, ProgramError>
+where
+   F: FnMut(usize) -> Result<(MarketId, u8, u32, u32), ProgramError>,
+{
+   if unlikely(num_legs < 2 || num_legs > MAX_RFQ_PARLAY_LEGS) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   let mut buf = [0u8; MODE1_LOG_ADD_PREFIX_LEN + MAX_RFQ_PARLAY_LEGS * CANONICAL_LEG_HASH_LEN];
+   buf[MODE1_LOG_HEADER_LEN] = TICKET_KIND_PARLAY;
+   buf[MODE1_LOG_HEADER_LEN + 1] = num_legs as u8;
+   for i in 0..num_legs {
+      let (mid, side, rollback_deadline, odds) = new_leg_at(i)?;
+      let off = MODE1_LOG_ADD_PREFIX_LEN + i * CANONICAL_LEG_HASH_LEN;
+      let leg_out =
+         unsafe { &mut *(buf.as_mut_ptr().add(off) as *mut [u8; CANONICAL_LEG_HASH_LEN]) };
+      write_canonical_leg_hash_bytes(
+         leg_out,
+         &mid.event_id,
+         mid.player,
+         mid.mkt,
+         mid.period,
+         &mid.operator,
+         side,
+         rollback_deadline,
+         odds,
+      );
+   }
+   let total_len = MODE1_LOG_ADD_PREFIX_LEN + num_legs * CANONICAL_LEG_HASH_LEN;
+   let new_tth = sha256_parts(&[&buf[MODE1_LOG_HEADER_LEN..total_len]]);
+   let enc_addr = *mm_encumbrance_pda.address();
+   if let Some((rem_seq, add_seq, next_enc)) = apply_mode1_late_rollback_state(
+      mm_encumbrance_pda,
+      old_tth,
+      &new_tth,
+      stake,
+      reserved_profit,
+      encumbrance_bump,
+   )? {
+      emit_mode1_remove_log(&enc_addr, rem_seq, stake, reserved_profit, old_tth);
+      write_mode1_log_header(
+         &mut buf,
+         LOG_OP_ADD,
+         &enc_addr,
+         add_seq,
+         stake,
+         reserved_profit,
+         &new_tth,
+      );
+      emit_sol_log_data(&buf[..total_len]);
+      return Ok(Some(next_enc));
+   }
+   Ok(None)
+}
+
+// ============================================================================
+// Active Book Row / Leg / Operator Accessors
+// ============================================================================
+
+/// Find or register `operator` in `ActiveBookHeader.operators[..num_operators]`.
+pub fn get_or_add_book_operator(
+   book_data: &mut [u8],
+   operator: &Address,
+) -> Result<u8, ProgramError> {
+   if unlikely(book_data.len() < ACTIVE_BOOK_HEADER_LEN) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   let count = book_data[BOOK_NUM_OPERATORS_OFFSET] as usize;
+   if unlikely(count > MAX_BOOK_OPERATORS) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   for i in 0..count {
+      let off = BOOK_OPERATORS_OFFSET + i * ADDRESS_LEN;
+      // SAFETY: `count <= MAX_BOOK_OPERATORS` and header length checked.
+      let stored = unsafe { read_address_ref_unchecked(book_data.as_ptr(), off) };
+      if address_eq(stored, operator) {
+         return Ok(i as u8);
+      }
+   }
+   if unlikely(count >= MAX_BOOK_OPERATORS) {
+      return Err(ProgramError::AccountDataTooSmall);
+   }
+   let off = BOOK_OPERATORS_OFFSET + count * ADDRESS_LEN;
+   book_data[off..off + ADDRESS_LEN].copy_from_slice(operator.as_ref());
+   book_data[BOOK_NUM_OPERATORS_OFFSET] = (count + 1) as u8;
+   Ok(count as u8)
+}
+
+/// Borrow operator address at `op_idx` from `ActiveBookRowsPda` bytes (zero copy).
+#[inline(always)]
+pub fn read_book_operator(book_data: &[u8], op_idx: u8) -> Result<&Address, ProgramError> {
+   let count = book_data[BOOK_NUM_OPERATORS_OFFSET] as usize;
+   if unlikely((op_idx as usize) >= count || count > MAX_BOOK_OPERATORS) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   let off = BOOK_OPERATORS_OFFSET + (op_idx as usize) * ADDRESS_LEN;
+   // SAFETY: `op_idx < count <= MAX_BOOK_OPERATORS` and caller validated header length.
+   Ok(unsafe { read_address_ref_unchecked(book_data.as_ptr(), off) })
+}
+
+/// Read `BookRow` at `row_idx` from `ActiveBookRowsPda` bytes.
+#[inline(always)]
+pub fn read_book_row(book_data: &[u8], row_idx: usize) -> Result<BookRow, ProgramError> {
+   let off = ACTIVE_BOOK_HEADER_LEN + row_idx * BOOK_ROW_LEN;
+   let end = off + BOOK_ROW_LEN;
+   if unlikely(end > book_data.len()) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   // SAFETY: bounds checked.
+   Ok(BookRow::own(unsafe { BookRow::view_unchecked(&book_data[off..end]) }))
+}
+
+/// Write `BookRow` at `row_idx` into `ActiveBookRowsPda` bytes.
+#[inline(always)]
+pub fn write_book_row(book_data: &mut [u8], row_idx: usize, row: &BookRow) -> ProgramResult {
+   let off = ACTIVE_BOOK_HEADER_LEN + row_idx * BOOK_ROW_LEN;
+   let end = off + BOOK_ROW_LEN;
+   if unlikely(end > book_data.len()) {
+      return Err(ProgramError::AccountDataTooSmall);
+   }
+   zeropod::write(row, &mut book_data[off..end])?;
+   Ok(())
+}
+
+/// Read `BookLeg` at `leg_idx` from `ActiveBookLegsPda` bytes.
+#[inline(always)]
+pub fn read_book_leg(legs_data: &[u8], leg_idx: u32) -> Result<BookLeg, ProgramError> {
+   let off = ACTIVE_BOOK_LEGS_HEADER_LEN + (leg_idx as usize) * BOOK_LEG_LEN;
+   let end = off + BOOK_LEG_LEN;
+   if unlikely(end > legs_data.len()) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   // SAFETY: bounds checked.
+   Ok(BookLeg::own(unsafe { BookLeg::view_unchecked(&legs_data[off..end]) }))
+}
+
+/// Write `BookLeg` at `leg_idx` into `ActiveBookLegsPda` bytes.
+#[inline(always)]
+pub fn write_book_leg(legs_data: &mut [u8], leg_idx: u32, leg: &BookLeg) -> ProgramResult {
+   let off = ACTIVE_BOOK_LEGS_HEADER_LEN + (leg_idx as usize) * BOOK_LEG_LEN;
+   let end = off + BOOK_LEG_LEN;
+   if unlikely(end > legs_data.len()) {
+      return Err(ProgramError::AccountDataTooSmall);
+   }
+   zeropod::write(leg, &mut legs_data[off..end])?;
+   Ok(())
+}

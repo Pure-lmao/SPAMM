@@ -10,7 +10,7 @@ use spamm_aggregator::state::EventGameState;
 
 use crate::common::{
    assert_program_err, assert_spamm_err, decode_proxy_quote_return, event_id_soccer, get_quote_proxy_instruction,
-   get_quote_proxy_metas, market_spread_pregame, mm_program_id, mm_quote_buffer_pda, record_cu_success,
+   get_quote_proxy_metas, market_spread_pregame, mm_program_id, record_cu_success,
    system_owned_empty, Env,
 };
 
@@ -39,9 +39,6 @@ fn get_quote_proxy_one_mm_success() {
    assert_eq!(quotes[0].0, mm_program_id());
    assert!(quotes[0].1 > 0, "max_amount");
    assert!(quotes[0].2 > 15_000, "odds_scaled");
-   let buf = env.get_account(&mm_quote_buffer_pda()).expect("quote buffer");
-   assert_eq!(buf.data[0], spamm_aggregator::state::MM_QUOTE_BUFFER_DISCRIMINATOR);
-   assert!(buf.data.len() > 1);
    record_cu_success("get_quote_proxy/1_mm", &r);
 }
 
@@ -55,7 +52,7 @@ fn get_quote_proxy_bad_mm_skipped_then_no_quotes() {
    let bad = Pubkey::new_unique();
    env.upsert(bad, system_owned_empty());
    // Replace mm_config so verify_mm_config_pda fails and the MM is skipped.
-   metas[4] = AccountMeta::new_readonly(bad, false);
+   metas[5] = AccountMeta::new_readonly(bad, false);
    let mut buf = vec![spamm_aggregator::instructions::GET_QUOTE_PROXY_IX_DISCRIMINATOR];
    let mut payload = [0u8; spamm_aggregator::instructions::FILL_BET_IX_DATA_LEN];
    data.write_wire(&mut payload).unwrap();
@@ -76,7 +73,7 @@ fn get_quote_proxy_duplicate_mm_rejected() {
    let market = market_spread_pregame(event_id_soccer());
    let data = quote_ix_data(market, 15_000);
    let mut metas = get_quote_proxy_metas(&market);
-   let tail = metas[3..].to_vec();
+   let tail = metas[4..].to_vec();
    metas.extend(tail);
    let mut buf = vec![spamm_aggregator::instructions::GET_QUOTE_PROXY_IX_DISCRIMINATOR];
    let mut payload = [0u8; spamm_aggregator::instructions::FILL_BET_IX_DATA_LEN];

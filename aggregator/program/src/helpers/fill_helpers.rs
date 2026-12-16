@@ -8,27 +8,30 @@ use pinocchio::{
    error::ProgramError, hint::unlikely,
    instruction::{InstructionAccount, InstructionView},
 };
-use pinocchio_associated_token_account::instructions::CreateIdempotent;
 use pinocchio_log::log;
+use pinocchio_system::ID as SYSTEM_ID;
 use pinocchio_token::instructions::Transfer;
 
 use super::derive_pdas::{find_bet_pda, find_parlay_pda};
-use super::freebet_helpers::transfer_stake;
-use super::{verify_event_state, verify_mm_market_data_pda};
+use super::{
+   get_portfolio_mode, verify_event_state, verify_mm_market_data_pda,
+   verify_netting_pda_or_placeholder,
+};
 use crate::{
    ID,
    constants::{MAX_PARLAY_LEGS, MAX_PARLAY_QUOTE_CPI_ACCOUNTS, MAX_RFQ_PARLAY_LEGS},
    errors::SpammError,
    helpers::{create_pda_account, get_rent, get_token_account_balance},
    state::{
-      account_bet::BetResult, bet_account_len, other::MM_ENCUMBRANCE_PDA_SEED, parlay_bet_account_len,
-      BET_ACCOUNT_SEED, BetAccountData, BetAccountHeader, BetFiller,
-      PARLAY_BET_ACCOUNT_DISCRIMINATOR, PARLAY_BET_ACCOUNT_SEED, PromoType,
-      ParlayBetAccountData, ParlayBetAccountHeader, ParlayLegWire,
-      GET_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_QUOTE_PARLAY_IX_HEADER_LEN,
-      GetQuoteParlayIxData, GetQuoteParlayIxHeader, ParlayLegSel,
-      mm_parlay_quote::decode_packed_leg, PARLAY_LEG_SEL_LEN,
+      BET_ACCOUNT_SEED, BetAccountData, BetAccountHeader, BetFiller, EventId,
+      GET_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_QUOTE_PARLAY_IX_HEADER_LEN, GetQuoteParlayIxData,
+      GetQuoteParlayIxHeader, GridLegSpec, MarketId, PARLAY_BET_ACCOUNT_DISCRIMINATOR,
+      PARLAY_BET_ACCOUNT_SEED, PARLAY_LEG_SEL_LEN, PORTFOLIO_MODE_GRIDS, ParlayBetAccountData,
+      ParlayBetAccountHeader, ParlayLegSel, ParlayLegWire, PromoType, account_bet::BetResult,
+      account_netting::{apply_fill_sgp_netting, preview_sgp_netting},
+      bet_account_len, mm_parlay_quote::decode_packed_leg,
       mm_quote::{GetParlayQuoteReturnWire, QuoteData},
+      MM_ENCUMBRANCE_PDA_SEED, parlay_bet_account_len, sgp_live_rollback_mod_profit,
    },
 };
 
@@ -68,13 +71,9 @@ pub fn parse_parlay_quote_return_for_mm(
    GetParlayQuoteReturnWire::decode_into(rd.as_slice(), leg_odds_out).ok()
 }
 
-/// Liability ATA vs encumbrance. `delta` is Δpeak (netted) or gross profit (unnetted):
-/// it drives both `amount_to_send` and the encumbrance PDA.
-///
-/// Free balance uses saturating sub: after a netted win settles before opposing losers,
-/// `liability_ata` can briefly sit below peak encumbrance (loser stakes still in bet ATAs).
-/// Treat that as zero free collateral so fills still work (full `delta` deposit) instead of
-/// underflowing. Withdrawals keep a strict checked sub.
+/// Liability ATA vs encumbrance. `delta` is Δpeak (netted) or full payout (unnetted).
+/// Free balance uses saturating sub so fills still deposit full `delta` instead of underflowing
+/// if liability sits below encumbrance; withdrawals enforce a strict checked sub.
 #[inline(always)]
 pub fn compute_liability_shortfall(
    liability_balance: u64,
@@ -158,13 +157,12 @@ pub fn invoke_parlay_quote_cpi(
    num_legs: usize,
    ix: &InstructionView,
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_config: &AccountView,
-   mm_buf: &AccountView,
    leg_accounts: &[AccountView],
 ) -> bool {
-   let n = 5 + 2 * num_legs;
+   let n = 4 + 2 * num_legs;
    if unlikely(
       leg_accounts.len() < 2 * num_legs
          || num_legs < 2
@@ -176,12 +174,11 @@ pub fn invoke_parlay_quote_cpi(
    let mut accounts =
       [const { MaybeUninit::<&AccountView>::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    accounts[0].write(user);
-   accounts[1].write(signal_signer);
+   accounts[1].write(frontend);
    accounts[2].write(clock_sysvar);
    accounts[3].write(mm_config);
-   accounts[4].write(mm_buf);
    for i in 0..(2 * num_legs) {
-      accounts[5 + i].write(&leg_accounts[i]);
+      accounts[4 + i].write(&leg_accounts[i]);
    }
    let accounts = unsafe {
       core::slice::from_raw_parts(accounts.as_ptr().cast::<&AccountView>(), n)
@@ -198,11 +195,10 @@ pub fn invoke_mm_get_quote_parlay(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
-   mm_parlay_quote_buffer: &AccountView,
    leg_accounts: &[AccountView],
 ) -> bool {
    let Some(legs_len) = num_legs.checked_mul(PARLAY_LEG_SEL_LEN) else {
@@ -234,16 +230,15 @@ pub fn invoke_mm_get_quote_parlay(
    let mut maybe_metas: [MaybeUninit<InstructionAccount>; MAX_PARLAY_QUOTE_CPI_ACCOUNTS] =
       [const { MaybeUninit::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    maybe_metas[0].write(InstructionAccount::new(user.address(), false, false));
-   maybe_metas[1].write(InstructionAccount::new(signal_signer.address(), false, false));
+   maybe_metas[1].write(InstructionAccount::new(frontend.address(), false, false));
    maybe_metas[2].write(InstructionAccount::new(clock_sysvar.address(), false, false));
    maybe_metas[3].write(InstructionAccount::new(mm_config_pda.address(), false, false));
-   maybe_metas[4].write(InstructionAccount::new(mm_parlay_quote_buffer.address(), true, false));
 
    for (leg_i, leg_pair) in leg_accounts.chunks_exact(2).enumerate().take(num_legs) {
       let market_data_pda = &leg_pair[0];
       let event_state_pda = &leg_pair[1];
-      let md_index = 5 + leg_i * 2;
-      let es_index = 6 + leg_i * 2;
+      let md_index = 4 + leg_i * 2;
+      let es_index = 5 + leg_i * 2;
       let Ok(leg) = decode_packed_leg::<ParlayLegSel>(leg_bytes, leg_i) else {
          return false;
       };
@@ -264,7 +259,7 @@ pub fn invoke_mm_get_quote_parlay(
       maybe_metas[es_index].write(InstructionAccount::new(event_state_pda.address(), false, false));
    }
 
-   let number_of_accounts: usize = 5 + 2 * num_legs;
+   let number_of_accounts: usize = 4 + 2 * num_legs;
    let metas_slice: &[InstructionAccount] = unsafe {
       core::slice::from_raw_parts(maybe_metas.as_ptr().cast::<InstructionAccount>(), number_of_accounts)
    };
@@ -278,10 +273,9 @@ pub fn invoke_mm_get_quote_parlay(
       num_legs,
       &ix,
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_config_pda,
-      mm_parlay_quote_buffer,
       leg_accounts,
    )
 }
@@ -318,30 +312,193 @@ pub fn refund_liability_deposit_mismatch(
    Ok(())
 }
 
-/// Create parlay bet PDA + ATA and pull stake from `stake_from` (`user` or issuer ATA).
+/// Mode 0 SGP netting plan computed before the MM fill CPI.
+pub struct ParlayMode0NettingPlan {
+   pub encumbrance_delta: u64,
+   pub netting_mode_flags: u8,
+   pub netted_grid_profit: u64,
+   pub cancel_payout: u64,
+   pub period: u8,
+   pub num_legs: usize,
+   pub legs: [GridLegSpec; MAX_RFQ_PARLAY_LEGS],
+}
+
+/// Validate `mm_netting_pda` vs vault `portfolio_mode` and preview Mode 0 SGP grid netting.
+/// Falls back cleanly to unnetted (`netting_mode_flags = 0`) if multi-event/period/operator or
+/// if no leg maps onto the netting grid.
+#[inline(never)]
+pub fn prepare_parlay_mode0_netting<F>(
+   mm_encumbrance_pda: &AccountView,
+   mm_netting_pda: &AccountView,
+   mm_program_account: &AccountView,
+   amount: u64,
+   gross_margin: u64,
+   num_legs: usize,
+   mut leg_at: F,
+) -> Result<ParlayMode0NettingPlan, ProgramError>
+where
+   F: FnMut(usize) -> Result<(MarketId, u8, u32), ProgramError>,
+{
+   let gross_payout = amount
+      .checked_add(gross_margin)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let empty_leg = GridLegSpec {
+      sport: 0,
+      period: 0,
+      player: 0,
+      mkt: 0,
+      side: 0,
+      is_pregame: true,
+      odds_scaled: 0,
+   };
+   let mut plan = ParlayMode0NettingPlan {
+      encumbrance_delta: gross_payout,
+      netting_mode_flags: 0,
+      netted_grid_profit: 0,
+      cancel_payout: 0,
+      period: 0,
+      num_legs,
+      legs: [empty_leg; MAX_RFQ_PARLAY_LEGS],
+   };
+
+   let portfolio_mode = get_portfolio_mode(mm_encumbrance_pda)?;
+   if address_eq(mm_netting_pda.address(), &SYSTEM_ID) {
+      return Ok(plan);
+   }
+   if unlikely(portfolio_mode != PORTFOLIO_MODE_GRIDS) {
+      log!("prepare_parlay_mode0_netting: Mode 1 vault cannot pass Mode 0 netting pda");
+      return Err(SpammError::PortfolioModeMismatch.into());
+   }
+   if unlikely(num_legs == 0 || num_legs > MAX_RFQ_PARLAY_LEGS) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+
+   let (first_mid, first_side, first_odds) = leg_at(0)?;
+   let first_event: EventId = first_mid.event_id;
+   let first_period = first_mid.period;
+   let first_op = first_mid.operator;
+   let first_mint = first_mid.mint;
+   let event_wire = first_event.as_wire_bytes();
+
+   if unlikely(!verify_netting_pda_or_placeholder(
+      mm_netting_pda,
+      mm_program_account,
+      &event_wire,
+      first_period,
+      &first_op,
+      &first_mint,
+   )) {
+      log!("prepare_parlay_mode0_netting: invalid netting pda");
+      return Err(ProgramError::InvalidAccountData);
+   }
+
+   plan.period = first_period;
+   plan.legs[0] = GridLegSpec {
+      sport: first_mid.event_id.sport,
+      period: first_mid.period,
+      player: first_mid.player,
+      mkt: first_mid.mkt,
+      side: first_side,
+      is_pregame: first_mid.is_pregame,
+      odds_scaled: first_odds,
+   };
+   let mut any_live = !first_mid.is_pregame;
+
+   for i in 1..num_legs {
+      let (mid, side, odds) = leg_at(i)?;
+      if !mid.event_id.eq(&first_event)
+         || mid.period != first_period
+         || !address_eq(&mid.operator, &first_op)
+         || !address_eq(&mid.mint, &first_mint)
+      {
+         return Ok(plan);
+      }
+      if !mid.is_pregame {
+         any_live = true;
+      }
+      plan.legs[i] = GridLegSpec {
+         sport: mid.event_id.sport,
+         period: mid.period,
+         player: mid.player,
+         mkt: mid.mkt,
+         side,
+         is_pregame: mid.is_pregame,
+         odds_scaled: odds,
+      };
+   }
+
+   let (unnetted, grid_payout, cancel_payout) = if !any_live {
+      (0u64, gross_payout, amount)
+   } else {
+      let p_mod = sgp_live_rollback_mod_profit(amount, gross_margin, &plan.legs[..num_legs])?;
+      let unnetted = amount
+         .checked_add(p_mod)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      let grid_payout = gross_margin
+         .checked_sub(p_mod)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      (unnetted, grid_payout, 0u64)
+   };
+
+   if let Some(grid_delta) = preview_sgp_netting(
+      mm_netting_pda,
+      first_period,
+      &plan.legs[..num_legs],
+      grid_payout,
+      cancel_payout,
+   ) {
+      plan.encumbrance_delta = unnetted
+         .checked_add(grid_delta)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      plan.netting_mode_flags = 1;
+      plan.netted_grid_profit = grid_payout;
+      plan.cancel_payout = cancel_payout;
+   }
+   Ok(plan)
+}
+
+/// Apply a planned Mode 0 SGP fill onto `mm_netting_pda` after the MM deposit is confirmed.
+#[inline(never)]
+pub fn commit_parlay_mode0_netting(
+   mm_netting_pda: &mut AccountView,
+   plan: &ParlayMode0NettingPlan,
+   feepayer: &AccountView,
+   rent_sysvar: &AccountView,
+) -> ProgramResult {
+   if plan.netting_mode_flags == 1 && (plan.netted_grid_profit > 0 || plan.cancel_payout > 0) {
+      apply_fill_sgp_netting(
+         mm_netting_pda,
+         plan.period,
+         &plan.legs[..plan.num_legs],
+         plan.netted_grid_profit,
+         plan.cancel_payout,
+         feepayer,
+         rent_sysvar,
+      )?;
+   }
+   Ok(())
+}
+
+/// Create parlay bet PDA (stake is already pooled into MM's `liability_ata`).
 #[inline(never)]
 pub fn create_parlay_bet_account<F>(
    feepayer: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    user: &AccountView,
-   stake_from: &AccountView,
-   stake_authority: &AccountView,
    bet_pda: &mut AccountView,
-   bet_ata: &AccountView,
-   mint: &AccountView,
-   token_program: &AccountView,
    rent_sysvar: &AccountView,
-   system_program: &AccountView,
    bet_id: u64,
    amount: u64,
    payout: u64,
    timestamp: u32,
+   rollback_deadline: u32,
    promo_type: PromoType,
    promo_account: &Address,
    num_legs: usize,
+   netting_mode_flags: u8,
+   netted_grid_profit: u64,
    leg_at: F,
    filler_address: &Address,
-   issuer_sign: Option<(u8, Address)>,
    log_label: &str,
 ) -> ProgramResult
 where
@@ -371,7 +528,7 @@ where
       discriminator: PARLAY_BET_ACCOUNT_DISCRIMINATOR,
       bump: bet_bump,
       owner: *user.address(),
-      signal_signer: *signal_signer.address(),
+      frontend: *frontend.address(),
       feepayer: *feepayer.address(),
       bet_id,
       amount,
@@ -382,6 +539,10 @@ where
       filler_address: *filler_address,
       result: BetResult::Pending,
       num_legs: num_legs as u8,
+      netting_mode_flags,
+      netted_grid_profit,
+      rollback_deadline,
+      late_rolled_back_mask: 0,
    };
 
    let space = parlay_bet_account_len(num_legs) as u64;
@@ -399,36 +560,18 @@ where
       ParlayBetAccountData::write_header_and_legs_with(&mut bet_pda_data, &header, leg_at)?;
    }
 
-   CreateIdempotent {
-      funding_account: feepayer,
-      account: bet_ata,
-      wallet: bet_pda,
-      mint,
-      system_program,
-      token_program,
-   }
-   .invoke()?;
-
-   transfer_stake(stake_from, bet_ata, stake_authority, amount, issuer_sign)?;
    Ok(())
 }
 
-/// Create single-bet PDA + ATA and pull stake from `stake_from`.
+/// Create single-bet PDA (stake is already pooled into each filler's `liability_ata`).
 #[inline(never)]
 pub fn create_single_bet_account(
    feepayer: &AccountView,
    user: &AccountView,
-   stake_from: &AccountView,
-   stake_authority: &AccountView,
    bet_pda: &mut AccountView,
-   bet_ata: &AccountView,
-   mint: &AccountView,
-   token_program: &AccountView,
    rent_sysvar: &AccountView,
-   system_program: &AccountView,
    header: &BetAccountHeader,
    fillers: &[BetFiller],
-   issuer_sign: Option<(u8, Address)>,
    log_label: &str,
 ) -> ProgramResult {
    let n = header.num_fillers as usize;
@@ -467,17 +610,6 @@ pub fn create_single_bet_account(
       BetAccountData::write_header_and_fillers(&mut bet_pda_data, &header, &fillers[..n])?;
    }
 
-   CreateIdempotent {
-      funding_account: feepayer,
-      account: bet_ata,
-      wallet: bet_pda,
-      mint,
-      system_program,
-      token_program,
-   }
-   .invoke()?;
-
-   transfer_stake(stake_from, bet_ata, stake_authority, header.amount, issuer_sign)?;
    Ok(())
 }
 

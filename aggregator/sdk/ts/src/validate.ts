@@ -3,14 +3,13 @@ import {
    MAX_RFQ_PARLAY_LEGS,
    DEFAULT_LIVE_CASHOUT_DELAY,
    MAX_LIVE_CASHOUT_DELAY,
+   MAX_LIVE_ROLLBACK_BUCKET_SECS,
    MAX_PROMO_ALLOWED_MMS,
    MAX_PROMO_ALLOWED_OPERATORS,
 } from './constants.js';
-import { numSidesForMkt } from './helpers.js';
+import { numSidesForMkt } from './helpers/index.js';
 import {
    MAX_PARLAY_LEGS,
-   BetResult,
-   GRADE_PARLAY_LEG_SKIP,
    type CashoutSnapshot,
    type EventGameState,
    type EventId,
@@ -472,35 +471,6 @@ export function validateFillRfqParlayIxData(
    }
 }
 
-export function validateBetResultGradeByte(b: number, label = 'betResult'): void {
-   validateU8(b, label);
-   if (b === 0 || b > BetResult.RolledBack) {
-      throw new RangeError(`${label} must be in [1, ${BetResult.RolledBack}] for grading`);
-   }
-}
-
-export function validateGradeBetResults(bytes: Uint8Array, label = 'betResults'): void {
-   if (bytes.length === 0) {
-      throw new RangeError(`${label} must be non-empty`);
-   }
-   for (let i = 0; i < bytes.length; i++) {
-      validateBetResultGradeByte(bytes[i]!, `${label}[${i}]`);
-   }
-}
-
-export function validateGradeParlayMask(mask: Uint8Array, label = 'legGradeMask'): void {
-   for (let byte of mask) {
-      if (byte === GRADE_PARLAY_LEG_SKIP) {
-         continue;
-      }
-      if (byte === 0 || byte > BetResult.RolledBack) {
-         throw new RangeError(`${label}, ${byte} must be ${GRADE_PARLAY_LEG_SKIP} (skip) or in [1, ${BetResult.RolledBack}]`);
-      }
-   }
-}
-
-
-
 export function validateChangeConfigStatus(status: 0 | 1): void {
    if (status !== 0 && status !== 1) {
       throw new RangeError('status must be 0 (paused) or 1 (unpaused)');
@@ -572,6 +542,16 @@ export function validateLiveCashoutDelay(
    validateU32Number(liveCashoutDelay, label);
    if (liveCashoutDelay > MAX_LIVE_CASHOUT_DELAY) {
       throw new RangeError(`${label} must be <= ${MAX_LIVE_CASHOUT_DELAY}`);
+   }
+}
+
+export function validateLiveRollbackBucketSecs(
+   liveRollbackBucketSecs: number,
+   label = 'setLiveRollbackBucketSecs.liveRollbackBucketSecs',
+): void {
+   validateU32Number(liveRollbackBucketSecs, label);
+   if (liveRollbackBucketSecs > MAX_LIVE_ROLLBACK_BUCKET_SECS) {
+      throw new RangeError(`${label} must be <= ${MAX_LIVE_ROLLBACK_BUCKET_SECS}`);
    }
 }
 

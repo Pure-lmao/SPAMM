@@ -1,7 +1,7 @@
 use core::mem::MaybeUninit;
 
 use pinocchio::{
-   AccountView, Address, ProgramResult, cpi::{CpiAccount, Signer}, error::ProgramError, hint::unlikely,
+   AccountView, Address, ProgramResult, Resize, cpi::{CpiAccount, Signer}, error::ProgramError, hint::unlikely,
    instruction::InstructionAccount,
 };
 use pinocchio_log::log;
@@ -16,30 +16,6 @@ use crate::{
 };
 
 use super::account_reads::get_token_account_balance;
-
-/// Push a bet-ATA transfer into a token batch and track remaining balance.
-#[inline(always)]
-pub fn push_bet_ata_out<'acc, 'buf>(
-   batch: &mut Batch<'acc, 'buf>,
-   bet_ata_remaining: &mut u64,
-   amount: u64,
-   bet_ata: &'acc AccountView,
-   to: &'acc AccountView,
-   bet_authority: &'acc AccountView,
-) -> ProgramResult
-where
-   'acc: 'buf,
-{
-   if amount == 0 {
-      return Ok(());
-   }
-   *bet_ata_remaining = bet_ata_remaining.checked_sub(amount).ok_or_else(|| {
-      log!("push_bet_ata_out: arithmetic overflow");
-      ProgramError::ArithmeticOverflow
-   })?;
-   TokenTransfer::new(bet_ata, to, bet_authority, amount).into_batch(batch)?;
-   Ok(())
-}
 
 /// Move all lamports from `pda` to `recipient`, then [`AccountView::close`].
 /// Pass `system_program` on the instruction so the runtime can credit the recipient.
@@ -98,6 +74,34 @@ pub fn create_pda_account(
       owner,
    }
    .invoke_signed(signers)
+}
+
+/// Top up rent from `payer` via System Transfer if needed, then `resize` `pda` to `new_len`.
+#[inline(never)]
+pub fn top_up_and_resize_pda(
+   pda: &mut AccountView,
+   payer: &AccountView,
+   rent_sysvar: &AccountView,
+   new_len: usize,
+) -> ProgramResult {
+   if pda.data_len() >= new_len {
+      return Ok(());
+   }
+   let new_rent = get_rent(rent_sysvar, new_len as u64)?;
+   let cur_lamports = pda.lamports();
+   if new_rent > cur_lamports {
+      let need = new_rent
+         .checked_sub(cur_lamports)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      SystemTransfer {
+         from: payer,
+         to: pda,
+         lamports: need,
+      }
+      .invoke()?;
+   }
+   pda.resize(new_len)?;
+   Ok(())
 }
 
 #[inline(always)]

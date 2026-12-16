@@ -10,16 +10,6 @@ export const PINOCCHIO_TEMPLATE_MM_CONFIG_PDA: Address = address(
    'Bg466MjsEm74FvwFWzH7rPNwaEGxCvkM5EVx7xr97igF',
 );
 
-/** `["mm_quote_buffer"]`. */
-export const PINOCCHIO_TEMPLATE_MM_QUOTE_BUFFER_PDA: Address = address(
-   'F5p8hXqmsG2hWt7giXejKiMWZTYsD4RpewKNvsHNLLYw',
-);
-
-/** `["mm_parlay_quote_buffer"]`. */
-export const PINOCCHIO_TEMPLATE_MM_PARLAY_QUOTE_BUFFER_PDA: Address = address(
-   'BaBjAxyMzCb1b2hzDNsysPZAH56XedDLQB1e5SngoBvg',
-);
-
 export const INIT_PROGRAM_IX_DISCRIMINATOR = 100;
 export const SET_RFQ_SIGNER_IX_DISCRIMINATOR = 101;
 export const INIT_EVENT_IX_DISCRIMINATOR = 110;

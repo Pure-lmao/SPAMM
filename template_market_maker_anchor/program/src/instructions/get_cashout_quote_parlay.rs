@@ -2,16 +2,15 @@ use anchor_lang::prelude::*;
 use zeropod::{Layout, ZeroPod};
 
 use crate::GetCashoutQuoteParlay;
-use crate::addr::to_pinocchio;
-use crate::checks::{config_ok, event_ok, market_ok, parlay_buffer_ok};
+use crate::checks::{config_ok, event_ok, market_ok};
 use crate::price;
 use crate::wire::WireRest;
 use spamm_aggregator::{
    constants::MAX_PARLAY_LEGS,
    state::{
-      GetCashoutQuoteParlayIxHeader, MMParlayQuoteBuffer, ParlayLegQuoted, ParlayLegSel,
+      GetCashoutQuoteParlayIxHeader, ParlayLegQuoted, ParlayLegSel,
       GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN,
-      MM_PARLAY_QUOTE_BUFFER_LEN, PARLAY_LEG_SEL_LEN,
+      PARLAY_LEG_SEL_LEN,
    },
 };
 
@@ -39,7 +38,6 @@ pub fn handler(ctx: Context<GetCashoutQuoteParlay>, rest: WireRest) -> Result<u6
       return Ok(0);
    }
    if !config_ok(ctx.accounts.config.as_ref(), program_id)
-      || !parlay_buffer_ok(ctx.accounts.parlay_buffer.as_ref(), program_id)
    {
       return Ok(0);
    }
@@ -66,23 +64,5 @@ pub fn handler(ctx: Context<GetCashoutQuoteParlay>, rest: WireRest) -> Result<u6
    }
 
    let max_payment = price::cashout_parlay::payment();
-   let mut buf = match ctx.accounts.parlay_buffer.try_borrow_mut_data() {
-      Ok(b) if b.len() == MM_PARLAY_QUOTE_BUFFER_LEN => b,
-      _ => {
-         return Ok(0);
-      }
-   };
-   if MMParlayQuoteBuffer::write_fresh_quote(
-      &mut buf,
-      to_pinocchio(ctx.accounts.user.key),
-      num_legs,
-      max_payment,
-      0,
-      &legs[..n],
-   )
-   .is_err()
-   {
-      return Ok(0);
-   }
    Ok(max_payment)
 }
