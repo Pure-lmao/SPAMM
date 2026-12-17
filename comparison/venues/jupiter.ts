@@ -314,8 +314,6 @@ async function fetchJupiterQuote(ctx: VenueFetchContext): Promise<VenueQuoteResu
       group: "solana",
       teamA: homeTarget?.label,
       teamB: awayTarget?.label,
-      logoAUrl: homeTarget?.logoUrl,
-      logoBUrl: awayTarget?.logoUrl,
    };
 }
 

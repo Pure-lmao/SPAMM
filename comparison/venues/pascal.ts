@@ -1,3 +1,4 @@
+import { createInterface } from "node:readline/promises";
 import { fetchImageAsDataUri } from "../lib/logos";
 import { proximityScoreMs, titleMatchesBothTeams } from "../lib/match";
 import type { VenueFetchContext, VenueFetcher, VenueQuoteResult, VenueSearchContext } from "../lib/types";
@@ -85,40 +86,82 @@ async function searchPascalEvent(ctx: VenueSearchContext): Promise<string | null
    return bestEventSymbol;
 }
 
-function parseTeamCodesFromEventSymbol(eventSymbol: string): [string, string] {
+function parseTeamCodesFromEventSymbol(eventSymbol: string): [string, string] | null {
    const parts = eventSymbol.split("_").filter(Boolean);
    const dateIdx = parts.findIndex((p) => /^\d{2}[A-Z]{3}\d{2}$/i.test(p));
    const pairToken = dateIdx !== -1 ? parts[dateIdx + 1] : parts[parts.length - 2];
 
    if (!pairToken || pairToken.length < 4 || pairToken.length % 2 !== 0) {
-      throw new Error(
-         `Could not derive team codes from Pascal event symbol "${eventSymbol}". Expected format like UCL_26DEC09_ARSRMA_ML.`,
-      );
+      return null;
    }
 
    const mid = pairToken.length / 2;
    return [pairToken.slice(0, mid), pairToken.slice(mid)];
 }
 
-function buildMarketSymbols(
+async function promptForTeamSymbols(eventSymbol: string): Promise<string[] | null> {
+   if (!process.stdin.isTTY) {
+      console.warn(`  [Pascal] Could not derive team codes from "${eventSymbol}" (skipping)`);
+      return null;
+   }
+   const rl = createInterface({ input: process.stdin, output: process.stdout });
+   try {
+      const answer = await rl.question(
+         `Pascal event "${eventSymbol}" — enter team symbols split by , (or Enter to skip): `,
+      );
+      const symbols = answer
+         .split(",")
+         .map((s: string) => s.trim())
+         .filter(Boolean);
+      return symbols.length > 0 ? symbols : null;
+   } finally {
+      rl.close();
+   }
+}
+
+async function buildMarketSymbols(
    rawId: string,
    threeWay: boolean | null,
-): { symbols: string[]; drawSymbol: string | null } {
+): Promise<{ symbols: string[]; drawSymbol: string | null } | null> {
    const trimmed = rawId.trim();
    if (trimmed.includes(",")) {
       const explicit = trimmed.split(",").map((s) => s.trim()).filter(Boolean);
       return { symbols: explicit, drawSymbol: null };
    }
 
-   const [codeA, codeB] = parseTeamCodesFromEventSymbol(trimmed);
-   const symA = `${trimmed}.${codeA}`;
-   const symB = `${trimmed}.${codeB}`;
-   const symDraw = `${trimmed}.DRAW`;
+   const parsed = parseTeamCodesFromEventSymbol(trimmed);
+   if (parsed) {
+      const [codeA, codeB] = parsed;
+      const symA = `${trimmed}.${codeA}`;
+      const symB = `${trimmed}.${codeB}`;
+      const symDraw = `${trimmed}.DRAW`;
 
-   if (threeWay === false) {
-      return { symbols: [symA, symB], drawSymbol: null };
+      if (threeWay === false) {
+         return { symbols: [symA], drawSymbol: null };
+      }
+      return { symbols: [symA, symDraw, symB], drawSymbol: symDraw };
    }
-   return { symbols: [symA, symDraw, symB], drawSymbol: symDraw };
+
+   const entered = await promptForTeamSymbols(trimmed);
+   if (!entered) {
+      return null;
+   }
+
+   const toMarketSymbol = (s: string): string => (s.includes(".") ? s : `${trimmed}.${s}`);
+   if (entered.length === 2) {
+      const symA = toMarketSymbol(entered[0]!);
+      const symB = toMarketSymbol(entered[1]!);
+      const symDraw = `${trimmed}.DRAW`;
+
+      if (threeWay === false) {
+         return { symbols: [symA], drawSymbol: null };
+      }
+      return { symbols: [symA, symDraw, symB], drawSymbol: symDraw };
+   }
+
+   const symbols = entered.map(toMarketSymbol);
+   const drawSymbol = symbols.find((s) => s.toUpperCase().endsWith(".DRAW")) ?? null;
+   return { symbols, drawSymbol };
 }
 
 /**
@@ -162,38 +205,111 @@ function calcPayoutFromAsks(
    return totalShares.toFixed(2);
 }
 
-async function fetchPascalQuote(ctx: VenueFetchContext): Promise<VenueQuoteResult> {
-   const { symbols, drawSymbol } = buildMarketSymbols(ctx.id, ctx.threeWay);
-   const qs = new URLSearchParams({ symbols: symbols.join(",") });
+function getTakerFeeRate(book: PascalBook | undefined): number {
+   const feeRate = book?.spec?.taker_fee_rate !== undefined
+      ? Number(book.spec.taker_fee_rate)
+      : DEFAULT_TAKER_FEE_RATE;
+   return Number.isFinite(feeRate) && feeRate >= 0 ? feeRate : DEFAULT_TAKER_FEE_RATE;
+}
+
+function calcPayoutFromBids(
+   bids: readonly [string, string][],
+   stake: number,
+   takerFeeRate: number,
+): string {
+   const syntheticAsks: Array<[string, string]> = bids
+      .map(([priceStr, sizeStr]): [number, string] => [1 - Number(priceStr), sizeStr])
+      .filter(([noPrice]) => Number.isFinite(noPrice) && noPrice > 0 && noPrice < 1)
+      .sort((a, b) => a[0] - b[0])
+      .map(([noPrice, sizeStr]) => [String(noPrice), sizeStr]);
+
+   return calcPayoutFromAsks(syntheticAsks, stake, takerFeeRate);
+}
+
+async function fetchPascalBook(symbol: string): Promise<PascalBook | null> {
+   const qs = new URLSearchParams({ symbols: symbol });
    const res = await fetch(`${PASCAL_BOOKS_API}?${qs.toString()}`);
+   if (res.status === 422 || res.status === 404) {
+      return null;
+   }
    if (!res.ok) {
       throw new Error(`Pascal books API returned ${res.status} ${res.statusText}`);
    }
-
    const body = (await res.json()) as PascalBooksResponse;
-   const books = body.data?.books ?? {};
+   return body.data?.books?.[symbol] ?? null;
+}
 
-   let activeSymbols = symbols;
-   let isThreeWay = symbols.length === 3;
-   if (ctx.threeWay === null && drawSymbol !== null) {
-      const drawBook = books[drawSymbol];
-      if (!drawBook || !drawBook.asks?.length) {
-         activeSymbols = symbols.filter((s) => s !== drawSymbol);
-         isThreeWay = false;
+async function fetchPascalQuote(ctx: VenueFetchContext): Promise<VenueQuoteResult | null> {
+   const built = await buildMarketSymbols(ctx.id, ctx.threeWay);
+   if (!built) {
+      return null;
+   }
+   const { symbols, drawSymbol } = built;
+
+   let isThreeWay = false;
+   let prices: string[];
+
+   if (ctx.threeWay === true || (ctx.threeWay === null && symbols.length === 3 && drawSymbol === null)) {
+      const books = await Promise.all(symbols.map(fetchPascalBook));
+      isThreeWay = symbols.length === 3;
+      prices = books.map((book) =>
+         book?.asks?.length ? calcPayoutFromAsks(book.asks, ctx.stake, getTakerFeeRate(book)) : "",
+      );
+   } else if (ctx.threeWay === null && drawSymbol !== null) {
+      const symA = symbols[0]!;
+      const symB = symbols[2] ?? symbols[1];
+      const [bookA, drawBook] = await Promise.all([
+         fetchPascalBook(symA),
+         fetchPascalBook(drawSymbol),
+      ]);
+
+      if (drawBook?.asks?.length) {
+         const bookB = symB ? await fetchPascalBook(symB) : null;
+         isThreeWay = true;
+         prices = [bookA, drawBook, bookB].map((book) =>
+            book?.asks?.length ? calcPayoutFromAsks(book.asks, ctx.stake, getTakerFeeRate(book)) : "",
+         );
+      } else if (!bookA && symB) {
+         const bookB = await fetchPascalBook(symB);
+         const feeB = getTakerFeeRate(bookB ?? undefined);
+         prices = [
+            bookB?.bids?.length ? calcPayoutFromBids(bookB.bids, ctx.stake, feeB) : "",
+            bookB?.asks?.length ? calcPayoutFromAsks(bookB.asks, ctx.stake, feeB) : "",
+         ];
+      } else {
+         const feeA = getTakerFeeRate(bookA ?? undefined);
+         prices = [
+            bookA?.asks?.length ? calcPayoutFromAsks(bookA.asks, ctx.stake, feeA) : "",
+            bookA?.bids?.length ? calcPayoutFromBids(bookA.bids, ctx.stake, feeA) : "",
+         ];
+      }
+   } else {
+      const symA = symbols[0]!;
+      const symB = symbols[1];
+      const [bookA, bookB] = await Promise.all([
+         fetchPascalBook(symA),
+         symB ? fetchPascalBook(symB) : Promise.resolve(null),
+      ]);
+
+      if (!bookA && bookB) {
+         const feeB = getTakerFeeRate(bookB);
+         prices = [
+            bookB.bids?.length ? calcPayoutFromBids(bookB.bids, ctx.stake, feeB) : "",
+            bookB.asks?.length ? calcPayoutFromAsks(bookB.asks, ctx.stake, feeB) : "",
+         ];
+      } else {
+         const feeA = getTakerFeeRate(bookA ?? undefined);
+         const priceA = bookA?.asks?.length
+            ? calcPayoutFromAsks(bookA.asks, ctx.stake, feeA)
+            : "";
+         const priceB = bookB?.asks?.length
+            ? calcPayoutFromAsks(bookB.asks, ctx.stake, getTakerFeeRate(bookB))
+            : bookA?.bids?.length
+               ? calcPayoutFromBids(bookA.bids, ctx.stake, feeA)
+               : "";
+         prices = [priceA, priceB];
       }
    }
-
-   const prices = activeSymbols.map((sym) => {
-      const book = books[sym];
-      if (!book?.asks?.length) {
-         return "";
-      }
-      const feeRate = book.spec?.taker_fee_rate !== undefined
-         ? Number(book.spec.taker_fee_rate)
-         : DEFAULT_TAKER_FEE_RATE;
-      const validFee = Number.isFinite(feeRate) && feeRate >= 0 ? feeRate : DEFAULT_TAKER_FEE_RATE;
-      return calcPayoutFromAsks(book.asks, ctx.stake, validFee);
-   });
 
    const logo = (await fetchImageAsDataUri(PASCAL_LOGO_URL)) ?? "";
 

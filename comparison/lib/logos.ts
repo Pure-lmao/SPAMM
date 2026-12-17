@@ -107,12 +107,8 @@ async function fetchFileThumbUrl(fileTitle: string): Promise<string | null> {
    return info?.thumburl ?? info?.url ?? null;
 }
 
-export async function fetchTeamLogoDataUri(teamName: string): Promise<string> {
+export async function fetchTeamLogoFromWikiTitle(title: string): Promise<string> {
    try {
-      const title = await findWikipediaPageTitle(teamName);
-      if (!title) {
-         return "";
-      }
       const data = await wikiFetchJson<WikiPageImagesResponse>({
          action: "query",
          titles: title,
@@ -142,6 +138,43 @@ export async function fetchTeamLogoDataUri(teamName: string): Promise<string> {
       return (await fetchImageAsDataUri(imageUrl)) ?? "";
    } catch {
       return "";
+   }
+}
+
+export async function fetchTeamLogoDataUri(teamName: string): Promise<string> {
+   try {
+      const title = await findWikipediaPageTitle(teamName);
+      if (!title) {
+         return "";
+      }
+      return await fetchTeamLogoFromWikiTitle(title);
+   } catch {
+      return "";
+   }
+}
+
+export async function fetchTeamLogoFromInput(input: string): Promise<string> {
+   const trimmed = input.trim();
+   if (!trimmed) {
+      return "";
+   }
+
+   try {
+      const url = new URL(trimmed);
+      if (url.hostname.endsWith("wikipedia.org")) {
+         const match = url.pathname.match(/^\/wiki\/(.+)$/);
+         if (match?.[1]) {
+            const title = decodeURIComponent(match[1]).replace(/_/g, " ");
+            if (/^File:/i.test(title)) {
+               const thumbUrl = await fetchFileThumbUrl(title);
+               return thumbUrl ? ((await fetchImageAsDataUri(thumbUrl)) ?? "") : "";
+            }
+            return await fetchTeamLogoFromWikiTitle(title);
+         }
+      }
+      return (await fetchImageAsDataUri(trimmed)) ?? "";
+   } catch {
+      return await fetchTeamLogoFromWikiTitle(trimmed);
    }
 }
 

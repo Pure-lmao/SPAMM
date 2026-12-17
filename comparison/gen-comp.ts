@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { formatUsage, parseCliArgs } from "./lib/args";
 import { readComparisonHtml, writeComparisonHtml } from "./lib/html";
-import { fetchImageAsDataUri, fetchTeamLogoDataUri } from "./lib/logos";
+import { fetchTeamLogoDataUri, fetchTeamLogoFromInput } from "./lib/logos";
 import type { ComparisonData, ComparisonRow, VenueFetcher, VenueQuoteResult } from "./lib/types";
 import { VENUE_FETCHERS, VENUE_ORDER } from "./venues";
 
@@ -51,6 +51,81 @@ async function promptForVenueId(label: string): Promise<string | null> {
       return trimmed.length > 0 ? trimmed : null;
    } finally {
       rl.close();
+   }
+}
+
+async function promptForTeamLogo(teamName: string): Promise<string> {
+   const rl = createInterface({ input: process.stdin, output: process.stdout });
+   try {
+      const answer = await rl.question(
+         `Cannot find logo for "${teamName}", paste Wikipedia page or image URL (or Enter to skip): `,
+      );
+      return await fetchTeamLogoFromInput(answer);
+   } finally {
+      rl.close();
+   }
+}
+
+function formatPriceList(prices: readonly string[]): string {
+   return prices.map((p) => (p ? `$${p}` : "—")).join(" | ");
+}
+
+async function promptForPriceFlip(
+   venueName: string,
+   venuePrices: readonly string[],
+   asmPrices: readonly string[],
+): Promise<boolean> {
+   const rl = createInterface({ input: process.stdin, output: process.stdout });
+   try {
+      const answer = await rl.question(
+         `[${venueName}] Prices (${formatPriceList(venuePrices)}) appear flipped vs ASM (${formatPriceList(asmPrices)}). Flip ${venueName} prices? [Y/n]: `,
+      );
+      const trimmed = answer.trim().toLowerCase();
+      return trimmed === "" || trimmed === "y" || trimmed === "yes";
+   } finally {
+      rl.close();
+   }
+}
+
+async function checkFlippedVenuesAgainstAsm(
+   venueResults: VenueQuoteResult[],
+   outcomeCount: number,
+   interactive: boolean,
+): Promise<void> {
+   const asmResult = venueResults.find((r) => r.name === "ASM");
+   if (!asmResult) {
+      return;
+   }
+   const asmPrices = normalizePriceCount(asmResult.prices, outcomeCount);
+   const asmA = Number(asmPrices[0]);
+   const asmB = Number(asmPrices[asmPrices.length - 1]);
+   if (!Number.isFinite(asmA) || asmA <= 0 || !Number.isFinite(asmB) || asmB <= 0 || asmA === asmB) {
+      return;
+   }
+
+   for (const res of venueResults) {
+      if (res === asmResult) {
+         continue;
+      }
+      const vPrices = normalizePriceCount(res.prices, outcomeCount);
+      const vA = Number(vPrices[0]);
+      const vB = Number(vPrices[vPrices.length - 1]);
+      if (!Number.isFinite(vA) || vA <= 0 || !Number.isFinite(vB) || vB <= 0 || vA === vB) {
+         continue;
+      }
+      if ((asmA - asmB) * (vA - vB) >= 0) {
+         continue;
+      }
+      if (interactive && process.stdin.isTTY) {
+         const shouldFlip = await promptForPriceFlip(res.name, vPrices, asmPrices);
+         if (shouldFlip) {
+            res.prices = [vPrices[vPrices.length - 1]!, ...vPrices.slice(1, -1), vPrices[0]!];
+         }
+      } else {
+         console.warn(
+            `  [${res.name}] Prices (${formatPriceList(vPrices)}) appear flipped vs ASM (${formatPriceList(asmPrices)})`,
+         );
+      }
    }
 }
 
@@ -162,6 +237,8 @@ async function main(): Promise<void> {
    const inferredThreeWay = opts.threeWay ?? venueResults.some((r) => r.threeWay);
    const outcomeCount = inferredThreeWay ? 3 : 2;
 
+   await checkFlippedVenuesAgainstAsm(venueResults, outcomeCount, opts.interactive);
+
    const fallbackTeamA = venueResults.find((r) => r.teamA)?.teamA;
    const fallbackTeamB = venueResults.find((r) => r.teamB)?.teamB;
    const teamA = opts.teamA ?? fallbackTeamA ?? existing.teamA;
@@ -170,17 +247,17 @@ async function main(): Promise<void> {
    let leftLogo = "";
    let rightLogo = "";
    if (opts.fetchLogos) {
-      const venueLogoA = venueResults.find((r) => r.logoAUrl)?.logoAUrl;
-      const venueLogoB = venueResults.find((r) => r.logoBUrl)?.logoBUrl;
       console.log(`Fetching team logos for "${teamA}" and "${teamB}"...`);
       [leftLogo, rightLogo] = await Promise.all([
-         (venueLogoA ? fetchImageAsDataUri(venueLogoA) : Promise.resolve(null)).then(
-            (uri) => uri ?? fetchTeamLogoDataUri(teamA),
-         ),
-         (venueLogoB ? fetchImageAsDataUri(venueLogoB) : Promise.resolve(null)).then(
-            (uri) => uri ?? fetchTeamLogoDataUri(teamB),
-         ),
+         fetchTeamLogoDataUri(teamA),
+         fetchTeamLogoDataUri(teamB),
       ]);
+      if (!leftLogo && opts.interactive && process.stdin.isTTY) {
+         leftLogo = await promptForTeamLogo(teamA);
+      }
+      if (!rightLogo && opts.interactive && process.stdin.isTTY) {
+         rightLogo = await promptForTeamLogo(teamB);
+      }
       if (!leftLogo) {
          console.warn(`Could not find logo for "${teamA}"`);
       }

@@ -57,8 +57,6 @@ export type VenueQuoteResult = {
    group: VenueGroup;
    teamA?: string;
    teamB?: string;
-   logoAUrl?: string;
-   logoBUrl?: string;
 };
 
 export type VenueFetcher = {
@@ -67,7 +65,7 @@ export type VenueFetcher = {
    combos: boolean;
    group: VenueGroup;
    search: (ctx: VenueSearchContext) => Promise<string | null>;
-   fetch: (ctx: VenueFetchContext) => Promise<VenueQuoteResult>;
+   fetch: (ctx: VenueFetchContext) => Promise<VenueQuoteResult | null>;
 };
 
 export type CliOptions = {
