@@ -1,33 +1,26 @@
 import {
    addSignersToTransactionMessage,
    appendTransactionMessageInstructions,
-   assertIsSendableTransaction,
    assertIsTransactionWithBlockhashLifetime,
-   assertIsTransactionWithinSizeLimit,
    compileTransaction,
    createNoopSigner,
    createTransactionMessage,
    estimateAndSetResourceLimitsFactory,
    estimateResourceLimitsFactory,
    fillTransactionMessageProvisoryResourceLimits,
-   getBase64Decoder,
    getBase64EncodedWireTransaction,
-   getBase64Encoder,
    getCompiledTransactionMessageDecoder,
    getSignatureFromTransaction,
-   getTransactionDecoder,
-   getTransactionLifetimeConstraintFromCompiledTransactionMessage,
-   isTransactionModifyingSigner,
-   isTransactionPartialSigner,
+   partiallySignTransactionMessageWithSigners,
    pipe,
    sendAndConfirmTransactionFactory,
    setTransactionMessageConfig,
    setTransactionMessageFeePayer,
    setTransactionMessageFeePayerSigner,
    setTransactionMessageLifetimeUsingBlockhash,
+   signature,
    signTransactionMessageWithSigners,
    type Address,
-   type Blockhash,
    type Instruction,
    type Rpc,
    type Signature,
@@ -37,7 +30,7 @@ import {
    type TransactionWithBlockhashLifetime,
 } from "@solana/kit";
 import { PUBLIC_SOLANA_RPC, SOLANA_RPC_URL } from "../network";
-import { ensureSolFreeAddress, requestSolFreeSignature, solBalanceNeedsSponsor } from "../wallet/solFreeSponsor";
+import { ensureSolFreeAddress, sendSolFreeTransaction, solBalanceNeedsSponsor } from "../wallet/solFreeSponsor";
 
 const PUBLIC_HTTP_RPC: Record<string, string> = {
    devnet: "https://api.devnet.solana.com",
@@ -207,6 +200,7 @@ export async function buildSignV1Transaction(
       feePayer: TransactionSigner;
       instructions: readonly Instruction[];
       signers: readonly TransactionSigner[];
+      partialSign?: boolean;
    }>,
 ): Promise<Transaction & TransactionWithBlockhashLifetime> {
    const { value: latestBlockhash } = await runPacedRpc(() =>
@@ -236,7 +230,9 @@ export async function buildSignV1Transaction(
 
    const txMessage = await estimateAndSet(txMessageBase, { commitment: "confirmed" });
    const txMessageWithSigners = addSignersToTransactionMessage([...params.signers], txMessage);
-   const signedTransaction = await signTransactionMessageWithSigners(txMessageWithSigners);
+   const signedTransaction = params.partialSign
+      ? await partiallySignTransactionMessageWithSigners(txMessageWithSigners)
+      : await signTransactionMessageWithSigners(txMessageWithSigners);
    assertIsTransactionWithBlockhashLifetime(signedTransaction);
    return signedTransaction;
 }
@@ -250,7 +246,8 @@ export async function resolveUserTxFeePayer(rpc: Rpc<SolanaRpcApi>, wallet: Addr
    return ensureSolFreeAddress();
 }
 
-const SPONSOR_PLACEHOLDER_BLOCKHASH = "11111111111111111111111111111111" as Blockhash;
+const SOLFREE_CONFIRM_TIMEOUT_MS = 60_000;
+const SOLFREE_CONFIRM_POLL_MS = 1_500;
 
 function hasRealSignature(sig: Uint8Array | null | undefined): boolean {
    if (sig == null || sig.length === 0) {
@@ -264,92 +261,49 @@ function hasRealSignature(sig: Uint8Array | null | undefined): boolean {
    return false;
 }
 
-function compiledSponsorMessageBase64(feePayer: Address, instructions: readonly Instruction[]): string {
-   const message = pipe(
-      createTransactionMessage({ version: 0 }),
-      (m) => setTransactionMessageFeePayer(feePayer, m),
-      (m) =>
-         setTransactionMessageLifetimeUsingBlockhash(
-            { blockhash: SPONSOR_PLACEHOLDER_BLOCKHASH, lastValidBlockHeight: 1n },
-            m,
-         ),
-      (m) => appendTransactionMessageInstructions([...instructions], m),
-   );
-   return getBase64Decoder().decode(compileTransaction(message).messageBytes);
-}
-
-async function addWalletSignature(
-   walletSigner: TransactionSigner,
-   transaction: Transaction & TransactionWithBlockhashLifetime,
-): Promise<Transaction & TransactionWithBlockhashLifetime> {
-   assertIsTransactionWithinSizeLimit(transaction);
-   const signerProbe = walletSigner as { [key: string]: unknown; address: Address };
-   if (isTransactionPartialSigner(signerProbe)) {
-      const [added] = await signerProbe.signTransactions([transaction]);
-      return {
-         ...transaction,
-         signatures: { ...transaction.signatures, ...added },
-      };
-   }
-   if (isTransactionModifyingSigner(signerProbe)) {
-      const [signed] = await signerProbe.modifyAndSignTransactions([transaction]);
-      const withLifetime = {
-         messageBytes: signed.messageBytes,
-         signatures: signed.signatures,
-         lifetimeConstraint:
-            "lifetimeConstraint" in signed && "blockhash" in signed.lifetimeConstraint
-               ? signed.lifetimeConstraint
-               : transaction.lifetimeConstraint,
-      };
-      assertIsTransactionWithBlockhashLifetime(withLifetime);
-      return withLifetime;
-   }
-   throw new Error("Wallet cannot sign transactions");
-}
-
-async function signSponsoredTransaction(
+async function confirmSolFreeSignature(
    rpc: Rpc<SolanaRpcApi>,
-   walletSigner: TransactionSigner,
-   wireB64: string,
-): Promise<Transaction & TransactionWithBlockhashLifetime> {
-   const decoded = getTransactionDecoder().decode(getBase64Encoder().encode(wireB64));
-   const compiled = getCompiledTransactionMessageDecoder().decode(decoded.messageBytes);
-   const lifetime = await getTransactionLifetimeConstraintFromCompiledTransactionMessage(compiled);
-   if (!("blockhash" in lifetime)) {
-      throw new Error("Sponsored transaction is missing a blockhash");
+   sig: Signature,
+): Promise<Signature> {
+   const deadline = Date.now() + SOLFREE_CONFIRM_TIMEOUT_MS;
+   while (Date.now() < deadline) {
+      const { value } = await runPacedRpc(() =>
+         rpc.getSignatureStatuses([sig], { searchTransactionHistory: true }).send(),
+      );
+      const status = value[0];
+      if (status != null) {
+         if (status.err != null) {
+            throw new Error(`Transaction failed: ${stringifyUnknown(status.err)}`);
+         }
+         if (
+            status.confirmationStatus === "confirmed" ||
+            status.confirmationStatus === "finalized"
+         ) {
+            return sig;
+         }
+      }
+      await sleepMs(SOLFREE_CONFIRM_POLL_MS);
    }
-   const { value: latest } = await runPacedRpc(() => rpc.getLatestBlockhash({ commitment: "confirmed" }).send());
-   const withLifetime = {
-      ...decoded,
-      lifetimeConstraint: {
-         blockhash: lifetime.blockhash,
-         lastValidBlockHeight: latest.lastValidBlockHeight,
-      },
-   };
-   assertIsTransactionWithBlockhashLifetime(withLifetime);
-   const userSig = withLifetime.signatures[walletSigner.address];
-   const needsUser = userSig !== undefined && !hasRealSignature(userSig);
-   const signed = needsUser ? await addWalletSignature(walletSigner, withLifetime) : withLifetime;
-   const sponsor = compiled.staticAccounts[0];
-   if (sponsor == null || !hasRealSignature(signed.signatures[sponsor])) {
-      throw new Error("Sponsored fee payer signature missing");
-   }
-   if (needsUser && !hasRealSignature(signed.signatures[walletSigner.address])) {
-      throw new Error("Wallet did not sign the transaction");
-   }
-   assertIsTransactionWithBlockhashLifetime(signed);
-   assertIsSendableTransaction(signed);
-   return signed;
+   throw new Error(`Transaction confirmation timed out: ${sig}`);
 }
 
 /**
  * Send a signed transaction and wait for confirmation.
+ * When the fee payer signature is missing (sol-free sponsored tx), POSTs the user-signed
+ * wire transaction to `/api/solfree/send` so the sponsor signs and submits it.
  */
 export async function broadcastUserTransaction(
    rpc: Rpc<SolanaRpcApi>,
    rpcSubscriptions: unknown,
    transaction: Transaction & TransactionWithBlockhashLifetime,
 ): Promise<Signature> {
+   const compiled = getCompiledTransactionMessageDecoder().decode(transaction.messageBytes);
+   const feePayer = compiled.staticAccounts[0];
+   if (feePayer != null && !hasRealSignature(transaction.signatures[feePayer])) {
+      const wireB64 = getBase64EncodedWireTransaction(transaction);
+      const sig = signature(await sendSolFreeTransaction(wireB64));
+      return confirmSolFreeSignature(rpc, sig);
+   }
    const sendAndConfirm = sendAndConfirmTransactionFactory({
       rpc,
       rpcSubscriptions,
@@ -361,8 +315,8 @@ export async function broadcastUserTransaction(
 /**
  * Sign aggregator user instructions.
  * The wallet only signs; `broadcastUserTransaction` sends the result.
- * When `feePayer` is the sol-free signer, the server replaces the blockhash and pays the fee, then
- * the wallet signs the returned transaction if it moves USDC.
+ * When `feePayer` is the sol-free signer, the tx is built with the sponsor as fee payer
+ * and signed by the user first; `broadcastUserTransaction` then sends it to `/api/solfree/send`.
  */
 export async function signUserInstructions(
    rpc: Rpc<SolanaRpcApi>,
@@ -379,10 +333,17 @@ export async function signUserInstructions(
          signers: [params.walletSigner],
       });
    }
-   const messageB64 = compiledSponsorMessageBase64(params.feePayer, params.instructions);
-   const wireB64 = await requestSolFreeSignature(messageB64);
-   const signed = await signSponsoredTransaction(rpc, params.walletSigner, wireB64);
-   return signed as unknown as Awaited<ReturnType<typeof buildSignV1Transaction>>;
+   const signed = await buildSignV1Transaction(rpc, {
+      feePayer: createNoopSigner(params.feePayer),
+      instructions: params.instructions,
+      signers: [params.walletSigner],
+      partialSign: true,
+   });
+   const userSig = signed.signatures[params.walletSigner.address];
+   if (userSig !== undefined && !hasRealSignature(userSig)) {
+      throw new Error("Wallet did not sign the transaction");
+   }
+   return signed;
 }
 
 export async function simulateInstructionReturnData(

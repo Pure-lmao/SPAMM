@@ -16,7 +16,7 @@ import {
 import { useOddsTableLabels } from "../markets/oddsTableLabels";
 import { fetchActivePromos } from "../markets/fetchPromos";
 import { PromoMarketsSection } from "../markets/PromoMarketsSection";
-import type { UiGroupedSport, UiPromotionalMarket } from "../markets/types";
+import type { UiGroupedEvent, UiGroupedLeague, UiGroupedSport, UiPromotionalMarket } from "../markets/types";
 import { useI18n } from "../i18n/useI18n";
 import { leagueJumpId, sportJumpId, SportsJumpNav, type SportsJumpSport } from "../layout/SportsJumpNav";
 import { API_DOMAIN } from "../network";
@@ -28,11 +28,80 @@ async function fetchGroupedTree(): Promise<UiGroupedSport[]> {
    if (!res.ok) {
       throw new Error(`${res.status} ${res.statusText}`);
    }
-   const data = (await res.json()) as unknown;
+   const data: unknown = await res.json();
    if (!Array.isArray(data)) {
       throw new Error("Expected array from /api/events?all=true");
    }
    return data as UiGroupedSport[];
+}
+
+function filterTreeByLeague(tree: readonly UiGroupedSport[], leagueId: number): UiGroupedSport[] {
+   return tree
+      .map((sport) => ({
+         ...sport,
+         leagues: sport.leagues.filter((league) => league.id === leagueId),
+      }))
+      .filter((sport) => sport.leagues.length > 0);
+}
+
+function wrapLeagueEventsAsTree(leagueId: number, events: UiGroupedEvent[]): UiGroupedSport[] {
+   if (events.length === 0) {
+      return [];
+   }
+   const sportId = events[0]!.sport_id;
+   const league: UiGroupedLeague = {
+      id: leagueId,
+      sport_id: sportId,
+      name: `League ${leagueId}`,
+      abbr: "",
+      country_name: "",
+      country_code: "",
+      country_rank: 0,
+      api_id: "",
+      events,
+   };
+   return [
+      {
+         id: sportId,
+         sport: `Sport ${sportId}`,
+         name: `Sport ${sportId}`,
+         api_id: "",
+         leagues: [league],
+      },
+   ];
+}
+
+async function fetchLeagueTree(leagueId: number): Promise<UiGroupedSport[]> {
+   const res = await fetch(`${apiDomain}/api/events?league=${encodeURIComponent(String(leagueId))}`);
+   if (res.ok) {
+      const data: unknown = await res.json();
+      if (Array.isArray(data)) {
+         if (data.length === 0 || (typeof data[0] === "object" && data[0] != null && "leagues" in data[0])) {
+            return filterTreeByLeague(data as UiGroupedSport[], leagueId);
+         }
+         return wrapLeagueEventsAsTree(leagueId, data as UiGroupedEvent[]);
+      }
+      if (data != null && typeof data === "object") {
+         if ("leagues" in data && Array.isArray((data as UiGroupedSport).leagues)) {
+            return filterTreeByLeague([data as UiGroupedSport], leagueId);
+         }
+         if ("events" in data && Array.isArray((data as UiGroupedLeague).events)) {
+            const league = data as UiGroupedLeague;
+            return [
+               {
+                  id: league.sport_id,
+                  sport: `Sport ${league.sport_id}`,
+                  name: `Sport ${league.sport_id}`,
+                  api_id: "",
+                  leagues: [league],
+               },
+            ];
+         }
+         return wrapLeagueEventsAsTree(leagueId, Object.values(data as Record<string, UiGroupedEvent>));
+      }
+   }
+   const fullTree = await fetchGroupedTree();
+   return filterTreeByLeague(fullTree, leagueId);
 }
 
 function leagueCollapseKey(sportId: number, leagueId: number): string {
@@ -126,7 +195,7 @@ function mainOddsColumnPx(scope: HTMLElement, sides: number): number {
    return sides * odd + Math.max(0, sides - 1) * gap + pad;
 }
 
-export function HomePage(): ReactElement {
+export function HomePage({ leagueId }: { leagueId?: number } = {}): ReactElement {
    const { toggleSelection, isSelected } = useBetSlip();
    const { t, sportName, leagueName, formatStart } = useI18n();
    const oddsTableLabels = useOddsTableLabels();
@@ -235,7 +304,12 @@ export function HomePage(): ReactElement {
 
    useEffect(() => {
       let cancelled = false;
-      fetchGroupedTree()
+      setTree(null);
+      setErr(null);
+      setCollapsedSports(new Set());
+      setCollapsedLeagues(new Set());
+      const loadTree = leagueId != null ? fetchLeagueTree(leagueId) : fetchGroupedTree();
+      loadTree
          .then((t) => {
             if (!cancelled) {
                setTree(t);
@@ -246,21 +320,25 @@ export function HomePage(): ReactElement {
                setErr(e instanceof Error ? e.message : String(e));
             }
          });
-      fetchActivePromos()
-         .then((rows) => {
-            if (!cancelled) {
-               setPromos(rows);
-            }
-         })
-         .catch(() => {
-            if (!cancelled) {
-               setPromos([]);
-            }
-         });
+      if (leagueId == null) {
+         fetchActivePromos()
+            .then((rows) => {
+               if (!cancelled) {
+                  setPromos(rows);
+               }
+            })
+            .catch(() => {
+               if (!cancelled) {
+                  setPromos([]);
+               }
+            });
+      } else {
+         setPromos([]);
+      }
       return () => {
          cancelled = true;
       };
-   }, []);
+   }, [leagueId]);
 
    return (
       <>
@@ -268,16 +346,16 @@ export function HomePage(): ReactElement {
          {tree === null && err == null && <p className="loading">{t("home.loading")}</p>}
          {tree != null && displayTree != null && (
             <div className="home-page">
-            {jumpSports.length > 0 && (
+            {leagueId == null && jumpSports.length > 0 && (
                <SportsJumpNav
                   sports={jumpSports}
                   onSport={(sportId) => {
                      revealSport(sportId);
                      queueScroll(sportJumpId(sportId));
                   }}
-                  onLeague={(sportId, leagueId) => {
+                  onLeague={(sportId, targetLeagueId) => {
                      revealSport(sportId);
-                     const key = leagueCollapseKey(sportId, leagueId);
+                     const key = leagueCollapseKey(sportId, targetLeagueId);
                      setCollapsedLeagues((prev) => {
                         if (!prev.has(key)) {
                            return prev;
@@ -286,12 +364,12 @@ export function HomePage(): ReactElement {
                         next.delete(key);
                         return next;
                      });
-                     queueScroll(leagueJumpId(sportId, leagueId));
+                     queueScroll(leagueJumpId(sportId, targetLeagueId));
                   }}
                />
             )}
             <div className="home-events-scope" ref={homeScopeRef}>
-               <PromoMarketsSection promos={promos} />
+               {leagueId == null && <PromoMarketsSection promos={promos} />}
                <div className="events-table-font-probe-host" aria-hidden>
                   <table className="events-table">
                      <tbody>
@@ -344,27 +422,52 @@ export function HomePage(): ReactElement {
                               league.events.some((ev) => getMainOddsDetail(ev.markets, sport.id)?.values.length === 3);
                            return (
                               <div key={lk} id={leagueJumpId(sport.id, league.id)} className="league-block">
-                                 <button
-                                    type="button"
-                                    className="league-row league-row--toggle"
-                                    aria-expanded={!leagueCollapsed}
-                                    onClick={() => {
-                                       setCollapsedLeagues((prev) => {
-                                          const next = new Set(prev);
-                                          if (next.has(lk)) {
-                                             next.delete(lk);
-                                          } else {
-                                             next.add(lk);
-                                          }
-                                          return next;
-                                       });
-                                    }}
-                                 >
-                                    <span className="collapse-chevron" aria-hidden>
-                                       {leagueCollapsed ? "▸" : "▾"}
-                                    </span>
-                                    {leagueName(league.name)}
-                                 </button>
+                                 <div className="league-row league-row--toggle">
+                                    <button
+                                       type="button"
+                                       className="league-row__toggle"
+                                       aria-expanded={!leagueCollapsed}
+                                       onClick={() => {
+                                          setCollapsedLeagues((prev) => {
+                                             const next = new Set(prev);
+                                             if (next.has(lk)) {
+                                                next.delete(lk);
+                                             } else {
+                                                next.add(lk);
+                                             }
+                                             return next;
+                                          });
+                                       }}
+                                    >
+                                       <span className="collapse-chevron" aria-hidden>
+                                          {leagueCollapsed ? "▸" : "▾"}
+                                       </span>
+                                       {leagueName(league.name)}
+                                    </button>
+                                    {leagueId == null && (
+                                       <Link
+                                          className="league-row__link"
+                                          to={`/league/${league.id}`}
+                                          aria-label={leagueName(league.name)}
+                                          title={leagueName(league.name)}
+                                       >
+                                          <svg
+                                             width="13"
+                                             height="13"
+                                             viewBox="0 0 24 24"
+                                             fill="none"
+                                             stroke="currentColor"
+                                             strokeWidth="2.2"
+                                             strokeLinecap="round"
+                                             strokeLinejoin="round"
+                                             aria-hidden="true"
+                                          >
+                                             <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                                             <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                                          </svg>
+                                       </Link>
+                                    )}
+                                 </div>
                                  {!leagueCollapsed && (
                                     <div className="league-table-scroll">
                                     <table

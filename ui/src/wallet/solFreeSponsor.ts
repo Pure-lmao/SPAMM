@@ -79,30 +79,30 @@ export function prefetchSolFreeAddressIfLow(lamports: bigint): void {
    });
 }
 
-/** POST the compiled message. The server sets the blockhash, signs, and returns a wire transaction. */
-export async function requestSolFreeSignature(messageB64: string): Promise<string> {
+/** POST the user-signed wire transaction. The server signs as fee payer, sends, and returns the signature. */
+export async function sendSolFreeTransaction(txB64: string): Promise<string> {
    if (LABS_DOMAIN === "") {
       throw new Error("Labs API is not configured");
    }
-   const res = await fetch(`${LABS_DOMAIN}/api/solfree`, {
+   const res = await fetch(`${LABS_DOMAIN}/api/solfree/send`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: messageB64 }),
+      body: JSON.stringify({ tx: txB64 }),
    });
    const raw: unknown = await res.json().catch(() => null);
    if (!res.ok) {
-      throw new Error(errorFromBody(raw, res.statusText || "Sol-free signing failed"));
+      throw new Error(errorFromBody(raw, res.statusText || "Sol-free send failed"));
    }
    if (
       raw == null ||
       typeof raw !== "object" ||
       !("success" in raw) ||
       (raw as { success: unknown }).success !== true ||
-      !("tx" in raw) ||
-      typeof (raw as { tx: unknown }).tx !== "string" ||
-      (raw as { tx: string }).tx === ""
+      !("signature" in raw) ||
+      typeof (raw as { signature: unknown }).signature !== "string" ||
+      (raw as { signature: string }).signature === ""
    ) {
-      throw new Error(errorFromBody(raw, "Sol-free signing failed"));
+      throw new Error(errorFromBody(raw, "Sol-free send failed"));
    }
-   return (raw as { tx: string }).tx;
+   return (raw as { signature: string }).signature;
 }
