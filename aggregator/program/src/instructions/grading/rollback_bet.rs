@@ -2,24 +2,25 @@
 //! Enforces `!market_id.is_pregame` and can only write `BetResult::RolledBack`.
 //!
 //! For Mode 1 vaults with finite `rollback_deadline`:
-//! - On-time (`now <= rollback_deadline`): updates `tth` to `rollback_deadline = u32::MAX` with
+//! - On-time (`now <= rollback_deadline`): updates `tth` to `rollback_deadline = u64::MAX` with
 //!   zero encumbrance bump so future proofs after `rollback_deadline` keep treating the ticket as
 //!   rollbackable until settle.
 //! - Late (`now > rollback_deadline`): bumps `encumbrance` & `cum_payout_added`, updates `tth` to
-//!   `rollback_deadline = u32::MAX`, and enforces `mm_liability_ata.balance >= new_encumbrance`
-//!   (`SpammError::LateRollbackInsufficientBuffer`).
+//!   `rollback_deadline = u64::MAX` via `LOG_OP_ROLLBACK`, and lets `finalize_proof_session`
+//!   (or concurrent fills) pull any resulting collateral shortfall from the MM collateral ATA.
 //!
-//! Accounts (4 fixed + optional `3 × F` trailing filler triples):
+//! Accounts (4 fixed + optional `3 × F` or `4 × F` trailing filler groups):
 //! 0. `authority` (signer) — `market_id.operator` or `config.authority`
 //! 1. `config_pda` (readonly)
 //! 2. `ticket_account` (writable) — `Bet`, `Cashout`, `Parlay`, or `CashoutParlay`
 //! 3. `clock_sysvar` (readonly)
 //!
 //! Trailing per active filler (`3` accounts each — required whenever `rollback_deadline` is finite,
-//! omitted when already `u32::MAX`):
+//! omitted when already `u64::MAX`; `4` accounts each when restoring a `mode0_live_cranked` ticket):
 //! 0. `mm_program` (readonly)
 //! 1. `mm_encumbrance_pda` (writable)
 //! 2. `mm_liability_token_account` (readonly)
+//! 3. `mm_netting_pda` (writable; optional 4th account required for cranked Mode 0 fillers, `SYSTEM_ID` for others)
 //!
 //! Data:
 //! - For `Bet` or `Cashout`: empty (`0` bytes).
@@ -31,6 +32,7 @@ use pinocchio::{
    AccountView, Address, ProgramResult, address::address_eq, error::ProgramError, hint::unlikely,
 };
 use pinocchio_log::log;
+use pinocchio_system::ID as SYSTEM_ID;
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
@@ -38,24 +40,27 @@ use crate::{
    constants::{MAX_NUMBER_OF_MMS, MAX_RFQ_PARLAY_LEGS},
    errors::SpammError,
    helpers::{
-      clock_unix_timestamp_u32, get_token_account_balance,
+      clock_unix_timestamp_u64, get_portfolio_mode, get_token_account_balance,
       parlay_helpers::{
-         fold_cashout_parlay_ticket_result_from_account, fold_parlay_ticket_result_from_account,
+         compute_parlay_tth_from_account, fold_cashout_parlay_ticket_result_from_account,
+         fold_parlay_ticket_result_from_account, read_parlay_leg_settle_meta,
+         read_parlay_leg_tuple,
       },
       verify_authority, verify_bet_pda_address, verify_canonical_ata_by_mint,
       verify_cashout_parlay_pda_address, verify_cashout_pda_address, verify_clock_sysvar,
-      verify_config_pda, verify_mm_encumbrance_pda, verify_parlay_pda_address, verify_signer,
+      verify_config_pda, verify_mm_encumbrance_pda, verify_netting_pda, verify_parlay_pda_address,
+      verify_signer,
    },
    state::{
       BET_ACCOUNT_DISCRIMINATOR, BetAccountData, BetFiller, BookLeg,
       CASHOUT_ACCOUNT_DISCRIMINATOR, CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR,
       CASHOUT_PARLAY_HEADER_LEN, CashoutAccountData, CashoutParlayAccountData, CashoutParlayHeader,
-      MarketId, PARLAY_BET_ACCOUNT_DISCRIMINATOR, PARLAY_BET_HEADER_LEN,
-      ParlayBetAccountData, ParlayBetAccountHeader,
+      MmEncumbrancePdaData, PARLAY_BET_ACCOUNT_DISCRIMINATOR, PARLAY_BET_HEADER_LEN,
+      PORTFOLIO_MODE_STREAMING, ParlayBetAccountData, ParlayBetAccountHeader,
       account_bet::BetResult,
+      account_netting::apply_restore_live_single_netting,
       account_portfolio::{
-         compute_parlay_ticket_type_hash_with, record_mode1_late_rollback_parlay_with,
-         record_mode1_late_rollback_single,
+         record_mode1_late_rollback_parlay_with, record_mode1_late_rollback_single,
       },
       compute_book_row_mod_max_profit, parlay_leg_rollback_deadline,
    },
@@ -80,7 +85,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::InvalidAccountOwner);
    }
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    let is_config_authority = verify_authority(authority, config_pda).is_ok();
    let ticket_addr = *ticket_account.address();
    let mut raw = ticket_account.try_borrow_mut()?;
@@ -140,7 +145,7 @@ fn process_single_rollback(
    ticket_addr: &Address,
    auth_addr: &Address,
    is_config_authority: bool,
-   now: u32,
+   now: u64,
    is_cashout: bool,
    data: &[u8],
    trailing: &mut [AccountView],
@@ -150,18 +155,18 @@ fn process_single_rollback(
    }
 
    let mut fillers_buf = [const { MaybeUninit::<BetFiller>::uninit() }; MAX_NUMBER_OF_MMS];
-   let (market_id, side, num_fillers, old_deadline, prev_result) = if is_cashout {
+   let (market_id, side, num_fillers, old_deadline, is_cranked_live, prev_result) = if is_cashout {
       let h = CashoutAccountData::decode_header(acc_data)?;
       verify_cashout_pda_address(ticket_addr, &h.mm, h.cashout_id, h.bump)?;
       let n = h.num_fillers as usize;
       CashoutAccountData::decode_fillers_into(acc_data, n, &mut fillers_buf)?;
-      (h.market_id, h.side, n, h.rollback_deadline, h.result)
+      (h.market_id, h.side, n, h.rollback_deadline, h.mode0_live_cranked, h.result)
    } else {
       let h = BetAccountData::decode_header(acc_data)?;
       verify_bet_pda_address(ticket_addr, &h.owner, h.bet_id, h.bump)?;
       let n = h.num_fillers as usize;
       BetAccountData::decode_fillers_into(acc_data, n, &mut fillers_buf)?;
-      (h.market_id, h.side, n, h.rollback_deadline, h.result)
+      (h.market_id, h.side, n, h.rollback_deadline, h.mode0_live_cranked, h.result)
    };
 
    if unlikely(market_id.is_pregame) {
@@ -188,34 +193,45 @@ fn process_single_rollback(
       }
    }
 
-   let is_late = old_deadline != u32::MAX && now > old_deadline;
-   let mut any_mode1_updated = false;
-   if old_deadline != u32::MAX && active_count > 0 {
-      if trailing.len() == active_count * FILLER_TRIPLE_LEN {
-         let mut t_idx = 0usize;
-         for f in fillers {
-            if f.amount == 0 {
-               continue;
-            }
-            let base = t_idx * FILLER_TRIPLE_LEN;
-            t_idx += 1;
-            let (mm_prog, rest) = trailing[base..base + FILLER_TRIPLE_LEN]
-               .split_first_mut()
-               .ok_or(ProgramError::NotEnoughAccountKeys)?;
-            let (mm_enc, rest) = rest
-               .split_first_mut()
-               .ok_or(ProgramError::NotEnoughAccountKeys)?;
-            let mm_liab = &rest[0];
-            if unlikely(!address_eq(mm_prog.address(), &f.mm_address)) {
-               return Err(ProgramError::InvalidAccountData);
-            }
-            if verify_mm_encumbrance_pda(mm_enc, mm_prog, &market_id.mint).is_none() {
-               return Err(ProgramError::InvalidAccountOwner);
-            }
-            verify_canonical_ata_by_mint(mm_liab, mm_enc, &market_id.mint)?;
+   let is_late = old_deadline != u64::MAX && now > old_deadline;
+   let mut any_deadline_pinned = false;
+   if old_deadline != u64::MAX && active_count > 0 {
+      let stride = if trailing.len() == active_count * 4 {
+         4
+      } else if trailing.len() == active_count * FILLER_TRIPLE_LEN {
+         FILLER_TRIPLE_LEN
+      } else {
+         log!("rollback_bet: trailing filler accounts required for finite-deadline rollback");
+         return Err(ProgramError::NotEnoughAccountKeys);
+      };
+      let event_id_wire = market_id.event_id.as_wire_bytes();
+      let mut t_idx = 0usize;
+      for f in fillers {
+         if f.amount == 0 {
+            continue;
+         }
+         let base = t_idx * stride;
+         t_idx += 1;
+         let (mm_prog, rest) = trailing[base..base + stride]
+            .split_first_mut()
+            .ok_or(ProgramError::NotEnoughAccountKeys)?;
+         let (mm_enc, rest) = rest
+            .split_first_mut()
+            .ok_or(ProgramError::NotEnoughAccountKeys)?;
+         let (mm_liab, net_rest) = rest
+            .split_first_mut()
+            .ok_or(ProgramError::NotEnoughAccountKeys)?;
+         if unlikely(!address_eq(mm_prog.address(), &f.mm_address)) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         if verify_mm_encumbrance_pda(mm_enc, mm_prog, &market_id.mint).is_none() {
+            return Err(ProgramError::InvalidAccountOwner);
+         }
+         verify_canonical_ata_by_mint(mm_liab, mm_enc, &market_id.mint)?;
 
+         if get_portfolio_mode(mm_enc)? == PORTFOLIO_MODE_STREAMING {
             let bump = if is_late { f.amount } else { 0 };
-            if let Some(new_enc) = record_mode1_late_rollback_single(
+            if record_mode1_late_rollback_single(
                mm_enc,
                &market_id,
                side,
@@ -223,34 +239,77 @@ fn process_single_rollback(
                f.amount,
                f.reserved_profit,
                bump,
-            )? {
-               any_mode1_updated = true;
-               if is_late {
-                  let liab_bal = get_token_account_balance(mm_liab)?;
-                  if unlikely(liab_bal < new_enc) {
-                     log!("rollback_bet: late rollback insufficient MM buffer");
-                     return Err(SpammError::LateRollbackInsufficientBuffer.into());
-                  }
+            )?
+            .is_some()
+            {
+               any_deadline_pinned = true;
+            }
+         } else if f.is_potentially_netted {
+            if is_cranked_live {
+               if unlikely(net_rest.is_empty()) {
+                  log!("rollback_bet: netting_pda required to restore cranked Mode 0 ticket");
+                  return Err(ProgramError::NotEnoughAccountKeys);
+               }
+               let mm_netting = &mut net_rest[0];
+               if unlikely(address_eq(mm_netting.address(), &SYSTEM_ID)) {
+                  log!("rollback_bet: netting_pda required to restore cranked Mode 0 ticket");
+                  return Err(ProgramError::InvalidAccountData);
+               }
+               if !verify_netting_pda(
+                  mm_netting,
+                  mm_prog,
+                  &event_id_wire,
+                  market_id.period,
+                  &market_id.operator,
+                  &market_id.mint,
+               ) {
+                  log!("rollback_bet: invalid netting pda");
+                  return Err(ProgramError::InvalidAccountData);
+               }
+               let bump =
+                  apply_restore_live_single_netting(mm_netting, &market_id, side, f.amount)?;
+               let new_enc = if bump != 0 {
+                  let mut enc_data = mm_enc.try_borrow_mut()?;
+                  let view = MmEncumbrancePdaData::view_checked_mut(enc_data.as_mut())?;
+                  let next = view
+                     .encumbrance()
+                     .checked_add(bump)
+                     .ok_or(ProgramError::ArithmeticOverflow)?;
+                  view.set_encumbrance(next)?;
+                  next
+               } else {
+                  let enc_data = mm_enc.try_borrow()?;
+                  MmEncumbrancePdaData::view_checked(enc_data.as_ref())?.encumbrance()
+               };
+               let liab_bal = get_token_account_balance(mm_liab)?;
+               if unlikely(liab_bal < new_enc) {
+                  log!("rollback_bet: late rollback insufficient MM buffer");
+                  return Err(SpammError::LateRollbackInsufficientBuffer.into());
                }
             }
+            // Pin rollback_deadline to u64::MAX so the rolled-back ticket cannot be cranked later.
+            any_deadline_pinned = true;
          }
-      } else {
-         log!("rollback_bet: trailing filler accounts required for finite-deadline rollback");
-         return Err(ProgramError::NotEnoughAccountKeys);
       }
    }
 
    if is_cashout {
       let header = CashoutAccountData::header_view_mut(acc_data)?;
       header.set_result(&BetResult::RolledBack)?;
-      if any_mode1_updated {
-         header.set_rollback_deadline(u32::MAX)?;
+      if is_cranked_live {
+         header.set_mode0_live_cranked(false)?;
+      }
+      if any_deadline_pinned {
+         header.set_rollback_deadline(u64::MAX)?;
       }
    } else {
       let header = BetAccountData::header_view_mut(acc_data)?;
       header.set_result(&BetResult::RolledBack)?;
-      if any_mode1_updated {
-         header.set_rollback_deadline(u32::MAX)?;
+      if is_cranked_live {
+         header.set_mode0_live_cranked(false)?;
+      }
+      if any_deadline_pinned {
+         header.set_rollback_deadline(u64::MAX)?;
       }
    }
    Ok(())
@@ -262,7 +321,7 @@ fn process_parlay_rollback(
    ticket_addr: &Address,
    auth_addr: &Address,
    is_config_authority: bool,
-   now: u32,
+   now: u64,
    is_cashout: bool,
    data: &[u8],
    trailing: &mut [AccountView],
@@ -320,23 +379,10 @@ fn process_parlay_rollback(
       if unlikely(leg_i >= num_legs) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let (is_pregame, leg_op, prev_leg_res) = if is_cashout {
-         // SAFETY: `header_view` validated `acc_data.len()` and `leg_i < num_legs`.
-         let leg = unsafe { CashoutParlayAccountData::leg_view_unchecked(acc_data, leg_i) };
-         (
-            leg.market_id().is_pregame(),
-            *leg.market_id().operator(),
-            BetResult::own(leg.result()),
-         )
-      } else {
-         // SAFETY: `header_view` validated `acc_data.len()` and `leg_i < num_legs`.
-         let leg = unsafe { ParlayBetAccountData::leg_view_unchecked(acc_data, leg_i) };
-         (
-            leg.market_id().is_pregame(),
-            *leg.market_id().operator(),
-            BetResult::own(leg.result()),
-         )
-      };
+      // SAFETY: `header_view` validated `acc_data.len()` and `leg_i < num_legs`.
+      let (mid, _side, _seq, prev_leg_res) =
+         unsafe { read_parlay_leg_settle_meta(acc_data, is_cashout, leg_i) };
+      let (is_pregame, leg_op) = (mid.is_pregame, mid.operator);
 
       if unlikely(is_pregame) {
          log!("rollback_bet: cannot roll back pregame parlay leg");
@@ -349,7 +395,7 @@ fn process_parlay_rollback(
          any_leg_newly_rolled = true;
          let old_leg_deadline =
             parlay_leg_rollback_deadline(false, old_deadline, old_mask, leg_i);
-         if old_leg_deadline != u32::MAX {
+         if old_leg_deadline != u64::MAX {
             if now > old_leg_deadline {
                any_expired = true;
             }
@@ -361,11 +407,10 @@ fn process_parlay_rollback(
    }
 
    let old_tth = if any_leg_newly_rolled && new_mask != old_mask && amount > 0 {
-      Some(compute_parlay_ticket_type_hash_with(num_legs, |i| {
-         let (mid, side, odds) = read_parlay_leg_tuple(acc_data, is_cashout, i);
-         let leg_deadline = parlay_leg_rollback_deadline(mid.is_pregame, old_deadline, old_mask, i);
-         Ok((mid, side, leg_deadline, odds))
-      })?)
+      // SAFETY: layout validated above.
+      Some(unsafe {
+         compute_parlay_tth_from_account(acc_data, is_cashout, num_legs, old_deadline, old_mask)?
+      })
    } else {
       None
    };
@@ -415,7 +460,8 @@ fn process_parlay_rollback(
          } else {
             let mut legs = [BookLeg::ZERO; MAX_RFQ_PARLAY_LEGS];
             for i in 0..num_legs {
-               let (mid, side, odds) = read_parlay_leg_tuple(acc_data, is_cashout, i);
+               // SAFETY: layout validated above.
+               let (mid, side, odds) = unsafe { read_parlay_leg_tuple(acc_data, is_cashout, i) };
                let leg_deadline =
                   parlay_leg_rollback_deadline(mid.is_pregame, old_deadline, new_mask, i);
                legs[i] = BookLeg {
@@ -440,7 +486,7 @@ fn process_parlay_rollback(
             }
          };
 
-         if let Some(new_enc) = record_mode1_late_rollback_parlay_with(
+         if record_mode1_late_rollback_parlay_with(
             mm_enc,
             &old_tth,
             amount,
@@ -448,20 +494,16 @@ fn process_parlay_rollback(
             bump,
             num_legs,
             |i| {
-               let (mid, side, odds) = read_parlay_leg_tuple(acc_data, is_cashout, i);
+               // SAFETY: layout validated above.
+               let (mid, side, odds) = unsafe { read_parlay_leg_tuple(acc_data, is_cashout, i) };
                let leg_deadline =
                   parlay_leg_rollback_deadline(mid.is_pregame, old_deadline, new_mask, i);
                Ok((mid, side, leg_deadline, odds))
             },
-         )? {
+         )?
+         .is_some()
+         {
             any_mode1_updated = true;
-            if any_expired {
-               let liab_bal = get_token_account_balance(mm_liab)?;
-               if unlikely(liab_bal < new_enc) {
-                  log!("rollback_bet: late parlay rollback insufficient MM buffer");
-                  return Err(SpammError::LateRollbackInsufficientBuffer.into());
-               }
-            }
          }
       } else {
          log!("rollback_bet: trailing filler accounts required for finite-deadline parlay rollback");
@@ -489,17 +531,4 @@ fn process_parlay_rollback(
       }
    }
    Ok(())
-}
-
-#[inline(always)]
-fn read_parlay_leg_tuple(acc_data: &[u8], is_cashout: bool, i: usize) -> (MarketId, u8, u32) {
-   if is_cashout {
-      // SAFETY: caller validated layout and `i < num_legs`.
-      let leg = unsafe { CashoutParlayAccountData::leg_view_unchecked(acc_data, i) };
-      (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
-   } else {
-      // SAFETY: caller validated layout and `i < num_legs`.
-      let leg = unsafe { ParlayBetAccountData::leg_view_unchecked(acc_data, i) };
-      (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
-   }
 }

@@ -15,6 +15,7 @@ import {
    decodeCashoutParlayAccountDataStrict,
    decodeConfigAccountData,
    decodeEventResultAccountData,
+   decodeEventSeqAccountData,
    decodeEventStateData,
    decodeBoostAccountData,
    decodeFreebetAccountData,
@@ -39,6 +40,7 @@ import {
    getCashoutParlayPda,
    getConfigPda,
    getEventResultPda,
+   getEventSeqPda,
    getEventStatePda,
    getBoostPda,
    getFreebetIssuerPda,
@@ -73,6 +75,7 @@ import {
    type ConfigAccountData,
    type EventId,
    type EventResultAccountData,
+   type EventSeqAccountData,
    type EventStateData,
    type BoostAccountData,
    type FreebetAccountData,
@@ -117,8 +120,9 @@ export const BET_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    side: add(1),
    amount: add(U64_LEN),
    payout: add(U64_LEN),
-   timestamp: add(U32_LEN),
-   rollbackDeadline: add(U32_LEN),
+   timestamp: add(U64_LEN),
+   rollbackDeadline: add(U64_LEN),
+   mode0LiveCranked: add(1),
    promoType: add(1),
    promoAccount: add(ADDRESS_LEN),
    eventStateSequence: add(2),
@@ -141,8 +145,8 @@ export const PARLAY_BET_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    betId: add(U64_LEN),
    amount: add(U64_LEN),
    payout: add(U64_LEN),
-   timestamp: add(U32_LEN),
-   rollbackDeadline: add(U32_LEN),
+   timestamp: add(U64_LEN),
+   rollbackDeadline: add(U64_LEN),
    lateRolledBackMask: add(U64_LEN),
    promoType: add(1),
    promoAccount: add(ADDRESS_LEN),
@@ -177,7 +181,7 @@ export const FREEBET_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    minLegs: add(1),
    numOperators: add(1),
    freebetId: add(U32_LEN),
-   expiry: add(U32_LEN),
+   expiry: add(U64_LEN),
    minOddsScaled: add(U32_LEN),
    maxOddsScaled: add(U32_LEN),
    amount: add(U64_LEN),
@@ -199,7 +203,7 @@ export const BOOST_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    minLegs: add(1),
    numOperators: add(1),
    boostId: add(U32_LEN),
-   expiry: add(U32_LEN),
+   expiry: add(U64_LEN),
    minOddsScaled: add(U32_LEN),
    maxOddsScaled: add(U32_LEN),
    boostBps: add(U32_LEN),
@@ -221,7 +225,7 @@ export const CASHOUT_ESCROW_WIRE_OFFSETS = packedOffsets((add) => ({
    origBetId: add(U64_LEN),
    mint: add(ADDRESS_LEN),
    cashoutId: add(U64_LEN),
-   timestamp: add(U32_LEN),
+   timestamp: add(U64_LEN),
    amount: add(U64_LEN),
    payoutRemoved: add(U64_LEN),
    payment: add(U64_LEN),
@@ -245,8 +249,9 @@ export const CASHOUT_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    side: add(1),
    amount: add(U64_LEN),
    payout: add(U64_LEN),
-   timestamp: add(U32_LEN),
-   rollbackDeadline: add(U32_LEN),
+   timestamp: add(U64_LEN),
+   rollbackDeadline: add(U64_LEN),
+   mode0LiveCranked: add(1),
    origEventStateSequence: add(2),
    origEventGameState: add(EVENT_GAME_STATE_LEN),
    cashoutEventStateSequence: add(2),
@@ -270,8 +275,8 @@ export const CASHOUT_PARLAY_ACCOUNT_WIRE_OFFSETS = packedOffsets((add) => ({
    cashoutId: add(U64_LEN),
    amount: add(U64_LEN),
    payout: add(U64_LEN),
-   timestamp: add(U32_LEN),
-   rollbackDeadline: add(U32_LEN),
+   timestamp: add(U64_LEN),
+   rollbackDeadline: add(U64_LEN),
    lateRolledBackMask: add(U64_LEN),
    result: add(1),
    originalFillerAddress: add(ADDRESS_LEN),
@@ -672,6 +677,16 @@ export async function getMarketResultData(
    const [addr] = await getMarketResultPda(operator, eventId, player, mkt, period);
    const raw = await readAccountDataRaw(rpc, addr);
    return raw === null ? null : decodeMarketResultAccountData(raw);
+}
+
+export async function getEventSeqData(
+   rpc: Rpc<SolanaRpcApi>,
+   operator: Address,
+   eventId: EventId,
+): Promise<EventSeqAccountData | null> {
+   const [addr] = await getEventSeqPda(operator, eventId);
+   const raw = await readAccountDataRaw(rpc, addr);
+   return raw === null ? null : decodeEventSeqAccountData(raw);
 }
 
 export async function getActiveBookRowsData(

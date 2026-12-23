@@ -25,7 +25,7 @@ pub struct FillRfqBetIxData {
    pub event_state_sequence: u16,
    pub event_game_state: EventGameState,
    pub max_stake: u64,
-   pub offer_expiry: u32,
+   pub offer_expiry: u64,
    pub maker_salt: u64,
 }
 
@@ -38,7 +38,7 @@ assert_wire_fields!(FillRfqBetIxData;
    event_state_sequence: 2,
    event_game_state: 8,
    max_stake: 8,
-   offer_expiry: 4,
+   offer_expiry: 8,
    maker_salt: 8,
 );
 

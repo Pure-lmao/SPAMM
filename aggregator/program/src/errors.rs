@@ -109,6 +109,8 @@ pub enum SpammError {
    MarketNotSplittable = 48,
    /// Late rollback after `rollback_deadline` requires vault buffer covering the new encumbrance.
    LateRollbackInsufficientBuffer = 49,
+   /// Live bet timestamp exceeds the final valid timestamp for its `event_state_sequence` in `EventSeqPDA`.
+   BetOutsideValidSeqRange = 50,
 }
 
 impl From<SpammError> for ProgramError {

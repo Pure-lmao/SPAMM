@@ -67,7 +67,7 @@ order given; the fills that accept several MMs cap `N` at `MAX_NUMBER_OF_MMS = 5
 | `140` | `snapshot_portfolio` | portfolio | 8 fixed | none |
 | `141` | `apply_log_delta` | portfolio | 9 fixed | packed delta ops (atomic 1-tx) |
 | `142` | `start_proof_session` | portfolio | 11 fixed | none |
-| `143` | `start_island` | portfolio | 9 fixed | 10 B header + `u16[]` |
+| `143` | `start_island` | portfolio | 9 fixed | 10 B + `u16[]` (+ opt `u16[]` weights) |
 | `144` | `step_verify_tree` | portfolio | 10 fixed | packed TreeOps |
 | `145` | `finalize_proof_session` | portfolio | 11 fixed | none |
 | `146` | `abort_proof_session` | portfolio | 11 fixed | none |
@@ -75,6 +75,8 @@ order given; the fills that accept several MMs cap `N` at `MAX_NUMBER_OF_MMS = 5
 | `148` | `commit_staged_deltas` | portfolio | 11 fixed | none or `max_ops u16` |
 | `149` | `abort_delta_stage` | portfolio | 9 fixed | none |
 | `150` | `withdraw_from_liability_account` | admin | 9 fixed | `amount: u64` |
+| `151` | `grow_proof_session` | portfolio | 11 fixed | `add_bytes: u32` |
+| `152` | `close_proof_session` | portfolio | 9 fixed | none |
 | `160` | `init_promo_issuer` | promo | 4 fixed | none |
 | `161` | `remove_promo_issuer` | promo | 3 fixed | none |
 | `162` | `withdraw_freebet_funds` | promo | 6 fixed | `amount: u64` |
@@ -90,8 +92,6 @@ order given; the fills that accept several MMs cap `N` at `MAX_NUMBER_OF_MMS = 5
 | `203` | `get_cashout_quote_proxy` | proxy | 5 + 4×N | `FillCashoutIxData` |
 | `204` | `get_parlay_cashout_quote_proxy` | proxy | 5 + (2+2L)×N | parlay cashout body |
 | `220` | `message` | admin | 1 fixed | arbitrary bytes |
-| `250` | `migrate_mm_encumbrance` | admin | 8 fixed | none |
-| `251` | `migrate_config_pda` | admin | 4 fixed | none |
 | `254` | `write_arbitrary_data` | admin | 3 fixed | arbitrary bytes |
 | `255` | `force_close_pda` | admin | 4 fixed | none |
 
@@ -152,9 +152,8 @@ Accounts: `mm_authority` (SW), `mm_program_account` (R), `mm_config_pda` (R),
 Data: `amount: u64`. Withdrawal must leave
 `liability_ata.balance >= encumbrance`.
 
-### Migration and dev-only instructions
-`migrate_mm_encumbrance` (`250`) has 8 accounts; `migrate_config_pda` (`251`) has 4;
-`write_arbitrary_data` (`254`) has 3 and writes raw bytes; `force_close_pda` (`255`)
+### Dev-only and message instructions
+`write_arbitrary_data` (`254`) has 3 accounts and writes raw bytes; `force_close_pda` (`255`)
 has 4 and returns rent to the authority. `message` (`220`) takes one read-only signer
 and arbitrary bytes for off-chain indexing.
 
@@ -362,13 +361,15 @@ zero open cashout tickets, and no active book.
 | `snapshot_portfolio` | `140` | 8 | none |
 | `apply_log_delta` | `141` | 9 | packed `DeltaOp`s (atomic 1-tx sync) |
 | `start_proof_session` | `142` | 11 | none |
-| `start_island` | `143` | 9 | 10 B header + `u16[]` |
+| `start_island` | `143` | 9 | 10 B + `u16[]` (+ opt `u16[]` weights) |
 | `step_verify_tree` | `144` | 10 | packed `TreeOp`s |
 | `finalize_proof_session` | `145` | 11 | none |
 | `abort_proof_session` | `146` | 11 | none |
 | `stage_log_delta` | `147` | 11 | packed `DeltaOp`s (multi-tx stage) |
 | `commit_staged_deltas` | `148` | 11 | none or `max_ops u16` |
 | `abort_delta_stage` | `149` | 9 | none |
+| `grow_proof_session` | `151` | 11 | `add_bytes u32` |
+| `close_proof_session` | `152` | 9 | none |
 
 The exact account order and wire format are in
 [Mode 1 wire spec](mode1-wire-spec.md). `MAX_SINGLE_REALLOC_BYTES` caps one

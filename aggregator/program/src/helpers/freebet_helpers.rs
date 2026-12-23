@@ -153,7 +153,7 @@ pub fn verify_freebet_for_fill(
    mint: &Address,
    amount: u64,
    num_legs: u8,
-   now: u32,
+   now: u64,
 ) -> ProgramResult {
    if unlikely(fb.state != PromoState::Available) {
       log!("freebet: not available");
@@ -277,10 +277,10 @@ pub fn mark_freebet_used(freebet_pda: &mut AccountView) -> ProgramResult {
 pub fn reinstate_freebet(
    freebet_pda: &mut AccountView,
    new_amount: Option<u64>,
-   now: u32,
+   now: u64,
 ) -> ProgramResult {
    let expiry = now
-      .checked_add(FREEBET_REINSTATE_SECS).ok_or(ProgramError::ArithmeticOverflow)?;
+      .checked_add(FREEBET_REINSTATE_SECS as u64).ok_or(ProgramError::ArithmeticOverflow)?;
    let mut data = freebet_pda.try_borrow_mut()?;
    let header = FreebetAccountData::header_view_mut(data.as_mut())?;
    if let Some(amount) = new_amount {
@@ -315,7 +315,7 @@ pub fn apply_freebet_settle_state(
    result: BetResult,
    orig_amount: u64,
    min_stake: u64,
-   now: u32,
+   now: u64,
    freebet_pda: &mut AccountView,
    issuer_pda: &mut AccountView,
    rent_dest: &mut AccountView,

@@ -27,7 +27,7 @@ use super::fill::{
 use super::fixtures::*;
 
 pub const FREEBET_ID_BASIC: u32 = 7;
-pub const FREEBET_EXPIRY: u32 = 1_000_000;
+pub const FREEBET_EXPIRY: u64 = 1_000_000;
 
 pub fn issuer_auth() -> Pubkey {
    Pubkey::new_from_array([0xA5; 32])
@@ -188,7 +188,7 @@ fn copy_addrs<const N: usize>(src: &[Pubkey]) -> [pinocchio::Address; N] {
 
 pub fn issue_freebet_ix_data(
    freebet_id: u32,
-   expiry: u32,
+   expiry: u64,
    amount: u64,
    min_odds_scaled: u32,
    max_odds_scaled: u32,
@@ -218,7 +218,7 @@ pub fn issue_freebet_ix_data(
 
 pub fn issue_freebet_instruction(
    freebet_id: u32,
-   expiry: u32,
+   expiry: u64,
    amount: u64,
    min_odds_scaled: u32,
    max_odds_scaled: u32,
@@ -373,6 +373,7 @@ pub fn settle_freebet_instruction_with_result(
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       AccountMeta::new_readonly(result_pda, false),
+      AccountMeta::new_readonly(sys, false),
       AccountMeta::new_readonly(mm_program_id(), false),
       AccountMeta::new_readonly(mm_config_pda(), false),
       AccountMeta::new(encumbrance_pda(), false),

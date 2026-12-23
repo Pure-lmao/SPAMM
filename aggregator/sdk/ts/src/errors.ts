@@ -114,6 +114,8 @@ export enum SpammErrorCode {
    MarketNotSplittable = 48,
    /** Late live rollback requires `mm_liability_ata.balance >= new_encumbrance`. */
    LateRollbackInsufficientBuffer = 49,
+   /** Live bet timestamp exceeds the max valid timestamp for its seq in `EventSeqPDA`. */
+   BetOutsideValidSeqRange = 50,
 }
 
 const MESSAGES: Record<SpammErrorCode, string> = {
@@ -176,6 +178,8 @@ const MESSAGES: Record<SpammErrorCode, string> = {
    [SpammErrorCode.MarketNotSplittable]: 'target market cannot be split with SplitMarket',
    [SpammErrorCode.LateRollbackInsufficientBuffer]:
       'mm liability buffer insufficient to absorb late rollback',
+   [SpammErrorCode.BetOutsideValidSeqRange]:
+      'live bet timestamp is outside the valid seq range and must be rolled back',
 };
 
 export function isSpammErrorCode(code: number): code is SpammErrorCode {

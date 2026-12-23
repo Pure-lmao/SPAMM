@@ -13,7 +13,6 @@ use crate::{
 };
 
 pub const CONFIG_PDA_DISCRIMINATOR: u8 = 4;
-pub const CONFIG_PDA_LEGACY_LEN: usize = 1 + 1 + ADDRESS_LEN + 4;
 
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
@@ -52,7 +51,7 @@ pub fn config_signer_seeds() -> [Seed<'static>; 2] {
    ]
 }
 
-const CONFIG_NUM_NETTING_OPERATORS_OFFSET: usize = CONFIG_PDA_LEGACY_LEN + 4;
+const CONFIG_NUM_NETTING_OPERATORS_OFFSET: usize = 1 + 1 + ADDRESS_LEN + 4 + 4;
 const CONFIG_NETTING_OPERATORS_OFFSET: usize = CONFIG_NUM_NETTING_OPERATORS_OFFSET + 1;
 
 impl ConfigPdaData {
@@ -84,16 +83,6 @@ impl ConfigPdaData {
       Ok(*Self::view_checked(data)?.authority())
    }
 
-   /// Read `authority` reference from a legacy (pre-migration) 38-byte `ConfigPda`.
-   #[inline(always)]
-   pub fn read_legacy_authority(data: &[u8]) -> Result<Address, ProgramError> {
-      if unlikely(data.len() != CONFIG_PDA_LEGACY_LEN || data[0] != CONFIG_PDA_DISCRIMINATOR) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      // SAFETY: `CONFIG_PDA_LEGACY_LEN == 38`, bytes `2..34` hold `authority`.
-      Ok(*unsafe { read_address_ref_unchecked(data.as_ptr(), 2) })
-   }
-
    #[inline(always)]
    pub fn read_live_cashout_delay(data: &[u8]) -> Result<u32, ProgramError> {
       Ok(Self::view_checked(data)?.live_cashout_delay())
@@ -105,15 +94,16 @@ impl ConfigPdaData {
    }
 
    /// Compute the coarse bucketed rollback deadline for a live ticket filled at `now`.
-   /// `bucket_secs == 0` disables automatic expiry (`u32::MAX` => rollback always unconditional).
+   /// `bucket_secs == 0` disables automatic expiry (`u64::MAX` => rollback always unconditional).
    #[inline(always)]
-   pub const fn compute_rollback_deadline(now: u32, bucket_secs: u32) -> u32 {
+   pub const fn compute_rollback_deadline(now: u64, bucket_secs: u32) -> u64 {
       if bucket_secs == 0 {
-         return u32::MAX;
+         return u64::MAX;
       }
-      (now / bucket_secs)
+      let bucket = bucket_secs as u64;
+      (now / bucket)
          .saturating_add(2)
-         .saturating_mul(bucket_secs)
+         .saturating_mul(bucket)
    }
 
    #[inline(always)]

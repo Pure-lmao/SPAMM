@@ -22,11 +22,13 @@ the same unit.
    - Both Mode 0 (`t * (|M|+1) + m`) and Mode 1 (`m * (|T|+1) + t`) cell index bounds
    - Concrete soundness of `targetMarginBounds` / `legLosesOnMarginBounds` and
      `targetTotalBounds` / `legLosesOnTotalBounds` against `evalScoreMarket`
-3. **Mode 1 `full_mask` + `mod_mask` + `stake_only_mask` DFS & Island Soundness**
+3. **Mode 1 `full_mask` + `mod_mask` + `stake_only_mask` DFS, Island & Fractional Cover Soundness**
    - Concrete `SplitMarket` child-transition theorem (`splitSingleLosingMode_sound`) discharging
      `hcover` for non-rollbackable losers (`.dead`) and rollbackable live losers (`.stakeOnly`)
    - Structural induction over arbitrary `SplitMarket` / `LeafSum` / leaf-oracle trees
-   - Subadditivity over any island cover of the active book
+   - Subadditivity over any integral or fractional (`FRAC_WEIGHT_DENOM = 10_000` bps, ceiling-scaled
+     via `scale_book_row_ceil`) island cover of the active book (`island_cover_sound`,
+     `scaleCeil_sum_ge`, `fractional_cover_sound`)
 4. **Async Catch-Up Soundness**
    - `(c_snap + added_since) - paid_since >= remaining_worst_case` under arbitrary mid-proof fills & settles
 5. **Settlement-Order Solvency with Stake Pooling & Option 2 Late Rollbacks**
@@ -1826,6 +1828,58 @@ theorem island_cover_sound
             simpa using this)
          dsimp only [listSum] at hrest
          omega
+
+/-- Exact ceiling scaling matching `account_portfolio::scale_u64_ceil` with denominator `D`
+(on-chain `FRAC_WEIGHT_DENOM = 10_000`). -/
+def scaleCeil (denom x w : Nat) : Nat :=
+   (x * w + (denom - 1)) / denom
+
+private theorem scaleCeil_mul_ge (denom x w : Nat) (hD : 0 < denom) :
+   x * w <= denom * scaleCeil denom x w := by
+   unfold scaleCeil
+   have hdiv := Nat.div_add_mod (x * w + (denom - 1)) denom
+   have hmod := Nat.mod_lt (x * w + (denom - 1)) hD
+   omega
+
+private theorem listSum_scaleCeil_mul_ge (denom x : Nat) (ws : List Nat) (hD : 0 < denom) :
+   x * listSum ws <= denom * listSum (ws.map (scaleCeil denom x)) := by
+   induction ws with
+   | nil => simp [listSum]
+   | cons w rest ih =>
+      simp only [List.map_cons, listSum, List.foldr_cons] at ih ⊢
+      have h0 := scaleCeil_mul_ge denom x w hD
+      have hmul1 : x * (w + listSum rest) = x * w + x * listSum rest := Nat.mul_add x w (listSum rest)
+      have hmul2 : denom * (scaleCeil denom x w + listSum (rest.map (scaleCeil denom x))) =
+         denom * scaleCeil denom x w + denom * listSum (rest.map (scaleCeil denom x)) :=
+         Nat.mul_add denom _ _
+      dsimp only [listSum] at hmul1 hmul2 ih
+      omega
+
+/-- Theorem 3d (Fractional row-splitting soundness): Whenever a row's fractional weights `ws`
+across islands satisfy `listSum ws >= denom` (on-chain `covered_bps[row] >= 10_000`), the sum of
+ceiling-scaled payouts across those islands is at least the row's full unscaled payout `x`. -/
+theorem scaleCeil_sum_ge (denom x : Nat) (ws : List Nat) (hD : 0 < denom)
+   (hcov : denom <= listSum ws) :
+   x <= listSum (ws.map (scaleCeil denom x)) := by
+   have h1 : x * denom <= x * listSum ws := Nat.mul_le_mul_left x hcov
+   have h2 : x * listSum ws <= denom * listSum (ws.map (scaleCeil denom x)) :=
+      listSum_scaleCeil_mul_ge denom x ws hD
+   have h3 : denom * x <= denom * listSum (ws.map (scaleCeil denom x)) := by
+      rw [Nat.mul_comm denom x]
+      exact Nat.le_trans h1 h2
+   exact Nat.le_of_mul_le_mul_left h3 hD
+
+/-- Theorem 3e (Fractional island cover solvency): If every live row `r` is covered with total
+weight `>= denom` across islands (so `actual_r <= sum_j scaleCeil denom actual_r w_{r,j}`), and
+each island's verified cap bounds the sum of its scaled rows, then the sum of island caps bounds
+the full portfolio's actual payout. -/
+theorem fractional_cover_sound
+   (rowActuals islandCaps islandScaledActuals : List Nat)
+   (hlen : islandCaps.length = islandScaledActuals.length)
+   (hrowCover : listSum rowActuals <= listSum islandScaledActuals)
+   (hislandBound : ∀ i : Nat, islandScaledActuals.getD i 0 <= islandCaps.getD i 0) :
+   listSum rowActuals <= listSum islandCaps :=
+   Nat.le_trans hrowCover (island_cover_sound islandCaps islandScaledActuals hlen hislandBound)
 
 -- ============================================================================
 -- 4. Async Catch-Up Soundness

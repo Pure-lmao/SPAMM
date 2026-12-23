@@ -22,7 +22,7 @@ use crate::{
    ID,
    errors::SpammError,
    helpers::{
-      clock_unix_timestamp_u32, create_pda_account, find_event_result_pda, get_rent,
+      clock_unix_timestamp_u64, create_pda_account, find_event_result_pda, get_rent,
       verify_authority, verify_clock_sysvar, verify_config_pda, verify_rent_sysvar, verify_signer,
       verify_system_program,
    },
@@ -91,7 +91,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::InvalidSeeds);
    }
 
-   let finalized_at = clock_unix_timestamp_u32(clock_sysvar)?;
+   let finalized_at = clock_unix_timestamp_u64(clock_sysvar)?;
    let period_seed = [period];
    let bump_seed = [bump];
    let signer_seeds = [

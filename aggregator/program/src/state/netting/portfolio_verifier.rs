@@ -14,7 +14,8 @@ use crate::{
       netting::{
          account_portfolio::{
             BookLeg, BookRow, DROP_KIND_EVENT_CANCEL, DROP_KIND_LIVE_ROLLBACK,
-            DROP_KIND_MARKET_HALF_LOST, DROP_KIND_MARKET_PUSH, MAX_CLIQUE_GROUPS, MAX_FRAME_DROPS,
+            DROP_KIND_MARKET_HALF_LOST, DROP_KIND_MARKET_PUSH, ISLAND_MASK_WORDS,
+            MAX_CLIQUE_GROUPS, MAX_FRAME_DROPS,
             MAX_ISLAND_ROWS, StackFrame, leg_is_rollbackable, pack_drop_meta, unpack_drop_kind,
             unpack_drop_win_side,
          },
@@ -180,7 +181,7 @@ pub fn split_market_info(sport: u8, player: u64, mkt: u16) -> Option<SplitMarket
 
 /// True if two `BookLeg`s from an approved operator are guaranteed mutually exclusive
 /// (both non-rollbackable at `session_ts`, non-pushable, non-overlapping).
-pub fn legs_strictly_conflict(a: &BookLeg, b: &BookLeg, session_ts: u32) -> bool {
+pub fn legs_strictly_conflict(a: &BookLeg, b: &BookLeg, session_ts: u64) -> bool {
    if leg_is_rollbackable(a, session_ts) || leg_is_rollbackable(b, session_ts) {
       return false;
    }
@@ -350,17 +351,17 @@ pub fn compute_book_row_mod_max_profit(
 }
 
 #[inline(always)]
-pub fn mask_get(mask: &[u64; 4], idx: usize) -> bool {
+pub fn mask_get(mask: &[u64; ISLAND_MASK_WORDS], idx: usize) -> bool {
    (mask[idx >> 6] & (1u64 << (idx & 63))) != 0
 }
 
 #[inline(always)]
-pub fn mask_set(mask: &mut [u64; 4], idx: usize) {
+pub fn mask_set(mask: &mut [u64; ISLAND_MASK_WORDS], idx: usize) {
    mask[idx >> 6] |= 1u64 << (idx & 63);
 }
 
 #[inline(always)]
-pub fn mask_clear(mask: &mut [u64; 4], idx: usize) {
+pub fn mask_clear(mask: &mut [u64; ISLAND_MASK_WORDS], idx: usize) {
    mask[idx >> 6] &= !(1u64 << (idx & 63));
 }
 
@@ -540,7 +541,7 @@ fn push_frame_drop(frame: &mut StackFrame, leg_idx: u32, kind: u8, win_side: u8)
 pub fn eval_mod_row_profit<FL>(
    cur: &StackFrame,
    row: &BookRow,
-   session_ts: u32,
+   session_ts: u64,
    mut get_leg: FL,
 ) -> Result<u64, ProgramError>
 where
@@ -612,7 +613,7 @@ where
 pub fn eval_leaf_sum<FR, FL>(
    cur: &StackFrame,
    island_len: usize,
-   session_ts: u32,
+   session_ts: u64,
    mut get_row: FR,
    mut get_leg: FL,
 ) -> Result<u64, ProgramError>
@@ -654,7 +655,7 @@ pub fn build_split_children<FR, FL>(
    target: &BookLeg,
    target_global_leg_idx: u32,
    info: SplitMarketInfo,
-   session_ts: u32,
+   session_ts: u64,
    mut get_row: FR,
    mut get_leg: FL,
    out_children: &mut [StackFrame; 12],
@@ -687,127 +688,9 @@ where
       }
    }
 
-   // 1. Push Result-PDA-scoped Cancel child first (pops last) if any alive row shares `target`'s Result PDA.
-   let emitted_cancel = touching_result_rows >= 1;
-   if emitted_cancel {
-      let mut cancel_frame = *cur;
-      for local_i in 0..island_len {
-         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
-            continue;
-         }
-         let row = get_row(local_i)?;
-         let mut touches_result = false;
-         let mut all_legs_share_result = true;
-         for l in 0..(row.num_legs as u32) {
-            let leg = get_leg(row.leg_start + l)?;
-            if leg_shares_result_pda(&leg, target) {
-               touches_result = true;
-            } else {
-               all_legs_share_result = false;
-            }
-         }
-         if !touches_result {
-            continue;
-         }
-         if all_legs_share_result || row.modified_win_max_profit == 0 {
-            mask_clear(&mut cancel_frame.full_mask, local_i);
-            mask_clear(&mut cancel_frame.mod_mask, local_i);
-            mask_set(&mut cancel_frame.stake_only_mask, local_i);
-         } else {
-            mask_clear(&mut cancel_frame.full_mask, local_i);
-            mask_set(&mut cancel_frame.mod_mask, local_i);
-            mask_clear(&mut cancel_frame.stake_only_mask, local_i);
-         }
-      }
-      push_frame_drop(
-         &mut cancel_frame,
-         target_global_leg_idx,
-         DROP_KIND_EVENT_CANCEL,
-         0,
-      );
-      out_children[out_len] = cancel_frame;
-      out_len += 1;
-   }
-
-   // 2. Push Push child if target market can Push and isn't already identical to Cancel.
-   if info.has_push && !(emitted_cancel && !has_other_market_on_result) {
-      let mut push_frame = *cur;
-      for local_i in 0..island_len {
-         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
-            continue;
-         }
-         let row = get_row(local_i)?;
-         let mut touches_mkt = false;
-         for l in 0..(row.num_legs as u32) {
-            let leg = get_leg(row.leg_start + l)?;
-            if same_market_key(&leg, target) {
-               touches_mkt = true;
-               break;
-            }
-         }
-         if !touches_mkt {
-            continue;
-         }
-         if row.num_legs <= 1 || row.modified_win_max_profit == 0 {
-            mask_clear(&mut push_frame.full_mask, local_i);
-            mask_clear(&mut push_frame.mod_mask, local_i);
-            mask_set(&mut push_frame.stake_only_mask, local_i);
-         } else {
-            mask_clear(&mut push_frame.full_mask, local_i);
-            mask_set(&mut push_frame.mod_mask, local_i);
-            mask_clear(&mut push_frame.stake_only_mask, local_i);
-         }
-      }
-      push_frame_drop(
-         &mut push_frame,
-         target_global_leg_idx,
-         DROP_KIND_MARKET_PUSH,
-         0,
-      );
-      out_children[out_len] = push_frame;
-      out_len += 1;
-   }
-
-   // 3. Push Half child for `.25` / `.75` quarter-ball lines.
-   if let Some(hw_side) = info.quarter_half_win_side {
-      let mut half_frame = *cur;
-      for local_i in 0..island_len {
-         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
-            continue;
-         }
-         let row = get_row(local_i)?;
-         let mut has_hl_side = false;
-         for l in 0..(row.num_legs as u32) {
-            let leg = get_leg(row.leg_start + l)?;
-            if same_market_key(&leg, target) && leg.side != hw_side {
-               has_hl_side = true;
-               break;
-            }
-         }
-         if !has_hl_side {
-            continue;
-         }
-         if row.num_legs <= 1 || row.modified_win_max_profit == 0 {
-            mask_clear(&mut half_frame.full_mask, local_i);
-            mask_clear(&mut half_frame.mod_mask, local_i);
-            mask_set(&mut half_frame.stake_only_mask, local_i);
-         } else {
-            mask_clear(&mut half_frame.full_mask, local_i);
-            mask_set(&mut half_frame.mod_mask, local_i);
-            mask_clear(&mut half_frame.stake_only_mask, local_i);
-         }
-      }
-      push_frame_drop(
-         &mut half_frame,
-         target_global_leg_idx,
-         DROP_KIND_MARKET_HALF_LOST,
-         hw_side,
-      );
-      out_children[out_len] = half_frame;
-      out_len += 1;
-   }
-
-   // 4. Push outcome children in reverse `(num_sides - 1)..=0` so `s = 0` pops first.
+   // 1. Push outcome children FIRST in reverse `(num_sides - 1)..=0` so they sit at the lowest
+   //    stack offsets (`depth + 0`, `depth + 1`, ...), while small Half/Push/Cancel frames sit on
+   //    top, pop first, and close immediately in a single LeafSum op.
    for s in (0..info.num_sides).rev() {
       let mut child = *cur;
       let mut any_live_downgraded = false;
@@ -858,6 +741,126 @@ where
       out_len += 1;
    }
 
+   // 2. Push Half child for `.25` / `.75` quarter-ball lines.
+   if let Some(hw_side) = info.quarter_half_win_side {
+      let mut half_frame = *cur;
+      for local_i in 0..island_len {
+         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
+            continue;
+         }
+         let row = get_row(local_i)?;
+         let mut has_hl_side = false;
+         for l in 0..(row.num_legs as u32) {
+            let leg = get_leg(row.leg_start + l)?;
+            if same_market_key(&leg, target) && leg.side != hw_side {
+               has_hl_side = true;
+               break;
+            }
+         }
+         if !has_hl_side {
+            continue;
+         }
+         if row.num_legs <= 1 || row.modified_win_max_profit == 0 {
+            mask_clear(&mut half_frame.full_mask, local_i);
+            mask_clear(&mut half_frame.mod_mask, local_i);
+            mask_set(&mut half_frame.stake_only_mask, local_i);
+         } else {
+            mask_clear(&mut half_frame.full_mask, local_i);
+            mask_set(&mut half_frame.mod_mask, local_i);
+            mask_clear(&mut half_frame.stake_only_mask, local_i);
+         }
+      }
+      push_frame_drop(
+         &mut half_frame,
+         target_global_leg_idx,
+         DROP_KIND_MARKET_HALF_LOST,
+         hw_side,
+      );
+      out_children[out_len] = half_frame;
+      out_len += 1;
+   }
+
+   // 3. Push Push child if target market can Push and isn't already identical to Cancel.
+   let emitted_cancel = touching_result_rows >= 1;
+   if info.has_push && !(emitted_cancel && !has_other_market_on_result) {
+      let mut push_frame = *cur;
+      for local_i in 0..island_len {
+         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
+            continue;
+         }
+         let row = get_row(local_i)?;
+         let mut touches_mkt = false;
+         for l in 0..(row.num_legs as u32) {
+            let leg = get_leg(row.leg_start + l)?;
+            if same_market_key(&leg, target) {
+               touches_mkt = true;
+               break;
+            }
+         }
+         if !touches_mkt {
+            continue;
+         }
+         if row.num_legs <= 1 || row.modified_win_max_profit == 0 {
+            mask_clear(&mut push_frame.full_mask, local_i);
+            mask_clear(&mut push_frame.mod_mask, local_i);
+            mask_set(&mut push_frame.stake_only_mask, local_i);
+         } else {
+            mask_clear(&mut push_frame.full_mask, local_i);
+            mask_set(&mut push_frame.mod_mask, local_i);
+            mask_clear(&mut push_frame.stake_only_mask, local_i);
+         }
+      }
+      push_frame_drop(
+         &mut push_frame,
+         target_global_leg_idx,
+         DROP_KIND_MARKET_PUSH,
+         0,
+      );
+      out_children[out_len] = push_frame;
+      out_len += 1;
+   }
+
+   // 4. Push Result-PDA-scoped Cancel child LAST (pops FIRST) if any alive row shares `target`'s Result PDA.
+   if emitted_cancel {
+      let mut cancel_frame = *cur;
+      for local_i in 0..island_len {
+         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
+            continue;
+         }
+         let row = get_row(local_i)?;
+         let mut touches_result = false;
+         let mut all_legs_share_result = true;
+         for l in 0..(row.num_legs as u32) {
+            let leg = get_leg(row.leg_start + l)?;
+            if leg_shares_result_pda(&leg, target) {
+               touches_result = true;
+            } else {
+               all_legs_share_result = false;
+            }
+         }
+         if !touches_result {
+            continue;
+         }
+         if all_legs_share_result || row.modified_win_max_profit == 0 {
+            mask_clear(&mut cancel_frame.full_mask, local_i);
+            mask_clear(&mut cancel_frame.mod_mask, local_i);
+            mask_set(&mut cancel_frame.stake_only_mask, local_i);
+         } else {
+            mask_clear(&mut cancel_frame.full_mask, local_i);
+            mask_set(&mut cancel_frame.mod_mask, local_i);
+            mask_clear(&mut cancel_frame.stake_only_mask, local_i);
+         }
+      }
+      push_frame_drop(
+         &mut cancel_frame,
+         target_global_leg_idx,
+         DROP_KIND_EVENT_CANCEL,
+         0,
+      );
+      out_children[out_len] = cancel_frame;
+      out_len += 1;
+   }
+
    Ok(out_len)
 }
 
@@ -866,7 +869,7 @@ fn non_full_row_payout<FL>(
    cur: &StackFrame,
    row: &BookRow,
    in_stake_only: bool,
-   session_ts: u32,
+   session_ts: u64,
    get_leg: &mut FL,
 ) -> Result<u64, ProgramError>
 where
@@ -901,7 +904,7 @@ pub fn eval_leaf_event_grid<FR, FL>(
    target_op_idx: u8,
    target_event: &EventId,
    target_period: u8,
-   session_ts: u32,
+   session_ts: u64,
    mut get_row: FR,
    mut get_leg: FL,
 ) -> Result<u64, ProgramError>
@@ -1050,7 +1053,7 @@ pub fn eval_leaf_event_staircase<FR, FL>(
    target_op_idx: u8,
    target_event: &EventId,
    target_period: u8,
-   session_ts: u32,
+   session_ts: u64,
    mut get_row: FR,
    mut get_leg: FL,
 ) -> Result<u64, ProgramError>
@@ -1276,7 +1279,7 @@ pub fn eval_leaf_fight_grid<FR, FL>(
    target_op_idx: u8,
    target_event: &EventId,
    target_period: u8,
-   session_ts: u32,
+   session_ts: u64,
    mut get_row: FR,
    mut get_leg: FL,
 ) -> Result<u64, ProgramError>
@@ -1419,8 +1422,8 @@ pub fn eval_leaf_cliques<FR, FL, FO>(
    cur: &StackFrame,
    island_len: usize,
    num_groups: usize,
-   group_masks: &[[u64; 4]; MAX_CLIQUE_GROUPS],
-   session_ts: u32,
+   group_masks: &[[u64; ISLAND_MASK_WORDS]; MAX_CLIQUE_GROUPS],
+   session_ts: u64,
    mut get_row: FR,
    mut get_leg: FL,
    mut is_op_approved: FO,
@@ -1462,12 +1465,12 @@ where
       }
    }
 
-   let mut members = [0usize; MAX_ISLAND_ROWS];
+   let mut members = [0u16; MAX_ISLAND_ROWS];
    for g in 0..num_groups {
       let mut m_len = 0usize;
       for local_i in 0..island_len {
          if mask_get(&group_masks[g], local_i) {
-            members[m_len] = local_i;
+            members[m_len] = local_i as u16;
             m_len += 1;
          }
       }
@@ -1475,7 +1478,7 @@ where
          continue;
       }
       if m_len == 1 {
-         let idx = members[0];
+         let idx = members[0] as usize;
          let row = get_row(idx)?;
          let cost = if mask_get(&cur.full_mask, idx) {
             row.stake
@@ -1496,7 +1499,7 @@ where
       let mut max_profit_above_cancel = 0u64;
       let mut any_independent_cancel = false;
       for a_pos in 0..m_len {
-         let a_idx = members[a_pos];
+         let a_idx = members[a_pos] as usize;
          if unlikely(!mask_get(&cur.full_mask, a_idx)) {
             log!("eval_leaf_cliques: mod_mask row cannot join multi-row clique");
             return Err(ProgramError::InvalidInstructionData);
@@ -1526,7 +1529,7 @@ where
             .ok_or(ProgramError::ArithmeticOverflow)?;
 
          for b_pos in (a_pos + 1)..m_len {
-            let b_idx = members[b_pos];
+            let b_idx = members[b_pos] as usize;
             let row_b = get_row(b_idx)?;
             let mut conflicts = false;
             let mut shared_pda_conflict = false;

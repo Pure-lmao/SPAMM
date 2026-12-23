@@ -19,8 +19,9 @@ pub use netting::*;
 pub use portfolio::{
    ABORT_DELTA_STAGE_IX_DISCRIMINATOR, ABORT_PROOF_SESSION_IX_DISCRIMINATOR,
    APPLY_LOG_DELTA_IX_DISCRIMINATOR, CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR,
-   COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR, COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR,
-   FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR, GROW_ACTIVE_BOOK_IX_DISCRIMINATOR,
+   CLOSE_PROOF_SESSION_IX_DISCRIMINATOR, COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR,
+   COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR, FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR,
+   GROW_ACTIVE_BOOK_IX_DISCRIMINATOR, GROW_PROOF_SESSION_IX_DISCRIMINATOR,
    SNAPSHOT_PORTFOLIO_IX_DISCRIMINATOR, STAGE_LOG_DELTA_IX_DISCRIMINATOR,
    START_ISLAND_IX_DISCRIMINATOR, START_PROOF_SESSION_IX_DISCRIMINATOR,
    STEP_VERIFY_TREE_IX_DISCRIMINATOR,
@@ -90,7 +91,7 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
       CLAIM_CASHOUT_ESCROW_IX_DISCRIMINATOR => cashout::claim_cashout_escrow::process(accounts),
       REVERT_CASHOUT_IX_DISCRIMINATOR => cashout::revert_cashout::process(accounts),
 
-      // result PDAs & live rollbacks - 102-106
+      // result PDAs & live rollbacks - 102-107
       POST_EVENT_RESULT_IX_DISCRIMINATOR => grading::post_event_result::process(accounts, data),
       POST_MARKET_RESULT_IX_DISCRIMINATOR => grading::post_market_result::process(accounts, data),
       ROLLBACK_BET_IX_DISCRIMINATOR => grading::rollback_bet::process(accounts, data),
@@ -98,6 +99,7 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
          grading::apply_results_to_parlay::process(accounts, data)
       }
       CLOSE_OLD_RESULT_IX_DISCRIMINATOR => grading::close_old_result::process(accounts, data),
+      POST_EVENT_SEQ_IX_DISCRIMINATOR => grading::post_event_seq::process(accounts, data),
 
       // settle - 110-115
       SETTLE_BET_IX_DISCRIMINATOR => settle::settle_bet::process(accounts),
@@ -111,10 +113,11 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
          settle::settle_boosted_parlay::process(accounts, data)
       }
 
-      // Mode 0 netting PDA & vault admin - 130, 133-138
+      // Mode 0 netting PDA & vault admin - 130-131, 133-138
       CREATE_NETTING_ACCOUNT_IX_DISCRIMINATOR => {
          netting::create_netting_account::process(accounts, data)
       }
+      CRANK_LIVE_NETTING_IX_DISCRIMINATOR => netting::crank_live_netting::process(accounts, data),
       CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR => {
          netting::close_netting_account::process(accounts, data)
       }
@@ -159,6 +162,12 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
       ABORT_DELTA_STAGE_IX_DISCRIMINATOR => {
          portfolio::delta_stage::process_abort_delta_stage(accounts, data)
       }
+      GROW_PROOF_SESSION_IX_DISCRIMINATOR => {
+         portfolio::proof_session::process_grow_session(accounts, data)
+      }
+      CLOSE_PROOF_SESSION_IX_DISCRIMINATOR => {
+         portfolio::proof_session::process_close_session(accounts, data)
+      }
 
       // liability account - 150
       WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR => {
@@ -199,12 +208,6 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
 
       // message - 220
       MESSAGE_IX_DISCRIMINATOR => admin::message::process(accounts, data),
-
-      // temporary migrations - 250-251
-      MIGRATE_MM_ENCUMBRANCE_IX_DISCRIMINATOR => {
-         admin::migrate_mm_encumbrance::process(accounts, data)
-      }
-      MIGRATE_CONFIG_PDA_IX_DISCRIMINATOR => admin::migrate_config_pda::process(accounts, data),
 
       // devnet-only admin tooling (254 / 255)
       #[cfg(all(feature = "devnet", not(feature = "mainnet")))]

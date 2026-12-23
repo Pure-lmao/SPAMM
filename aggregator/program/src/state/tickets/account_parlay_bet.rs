@@ -35,10 +35,10 @@ pub struct ParlayBetAccountHeader {
    pub bet_id: u64,
    pub amount: u64,
    pub payout: u64,
-   pub timestamp: u32,
+   pub timestamp: u64,
    /// `0` if all legs pregame; bucketed deadline for live legs (overridden per-leg by `late_rolled_back_mask`).
-   pub rollback_deadline: u32,
-   /// Bitmask of leg indices (`0..num_legs`) that underwent a late rollback (`deadline = u32::MAX`).
+   pub rollback_deadline: u64,
+   /// Bitmask of leg indices (`0..num_legs`) that underwent a late rollback (`deadline = u64::MAX`).
    pub late_rolled_back_mask: u64,
    pub promo_type: PromoType,
    /// Freebet or boost PDA. Default address when `promo_type` is `None`.
@@ -61,8 +61,8 @@ wire_offsets!(parlay_bet_account_header_offsets for ParlayBetAccountHeader {
    bet_id: 8,
    amount: 8,
    payout: 8,
-   timestamp: 4,
-   rollback_deadline: 4,
+   timestamp: 8,
+   rollback_deadline: 8,
    late_rolled_back_mask: 8,
    promo_type: 1,
    promo_account: ADDRESS_LEN,
@@ -105,14 +105,14 @@ pub struct ParlayLegSettleView {
 #[inline(always)]
 pub const fn parlay_leg_rollback_deadline(
    is_pregame: bool,
-   header_rollback_deadline: u32,
+   header_rollback_deadline: u64,
    late_rolled_back_mask: u64,
    leg_idx: usize,
-) -> u32 {
+) -> u64 {
    if is_pregame {
       0
    } else if leg_idx < 64 && (late_rolled_back_mask & (1u64 << leg_idx)) != 0 {
-      u32::MAX
+      u64::MAX
    } else {
       header_rollback_deadline
    }
@@ -129,8 +129,8 @@ pub struct ParlayBetAccountData {
    pub bet_id: u64,
    pub amount: u64,
    pub payout: u64,
-   pub timestamp: u32,
-   pub rollback_deadline: u32,
+   pub timestamp: u64,
+   pub rollback_deadline: u64,
    pub late_rolled_back_mask: u64,
    pub promo_type: PromoType,
    pub promo_account: Address,

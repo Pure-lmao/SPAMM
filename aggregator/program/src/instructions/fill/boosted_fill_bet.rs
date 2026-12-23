@@ -38,7 +38,7 @@ use pinocchio_log::log;
 use crate::{
    state::PromoType,
    helpers::{
-      assert_boost_single_fillers, clock_unix_timestamp_u32, decode_and_verify_boost, mark_boost_used,
+      assert_boost_single_fillers, clock_unix_timestamp_u64, decode_and_verify_boost, mark_boost_used,
       verify_boost_before_fill, verify_clock_sysvar, verify_token_account, verify_token_program,
    },
    instructions::fill::fill_bet::{FillBetStake, run_fill_bet},
@@ -82,7 +82,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       mint.address(),
    )?;
    verify_token_account(true, issuer_ata, issuer_pda, mint, token_program, true)?;
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    verify_boost_before_fill(
       &boost,
       user.address(),

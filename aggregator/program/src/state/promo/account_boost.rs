@@ -25,7 +25,7 @@ pub struct BoostAccountHeader {
    pub min_legs: u8,
    pub num_operators: u8,
    pub boost_id: u32,
-   pub expiry: u32,
+   pub expiry: u64,
    pub min_odds_scaled: u32,
    pub max_odds_scaled: u32,
    /// `10000` pays 100% of reserved market-maker profit.
@@ -44,7 +44,7 @@ assert_wire_fields!(BoostAccountHeader;
    min_legs: 1,
    num_operators: 1,
    boost_id: 4,
-   expiry: 4,
+   expiry: 8,
    min_odds_scaled: 4,
    max_odds_scaled: 4,
    boost_bps: 4,
@@ -73,7 +73,7 @@ pub struct BoostAccountData {
    pub min_legs: u8,
    pub num_operators: u8,
    pub boost_id: u32,
-   pub expiry: u32,
+   pub expiry: u64,
    pub min_odds_scaled: u32,
    pub max_odds_scaled: u32,
    pub boost_bps: u32,
@@ -213,7 +213,7 @@ impl BoostAccountData {
       Ok(())
    }
 
-   pub fn patch_expiry(data: &mut [u8], expiry: u32) -> Result<(), ProgramError> {
+   pub fn patch_expiry(data: &mut [u8], expiry: u64) -> Result<(), ProgramError> {
       if unlikely(data.len() < BOOST_ACCOUNT_HEADER_LEN) {
          return Err(ProgramError::InvalidAccountData);
       }

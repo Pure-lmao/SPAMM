@@ -32,7 +32,7 @@ use crate::common::{
    apply_results_to_parlay_instruction, approved_operators_set, bet_feepayer, bet_pda_for,
    cashout_escrow_pda_for, clock_sysvar_pubkey, compact_active_book_instruction,
    config_pda, delta_add_parlay, delta_add_single, delta_remove_parlay, delta_remove_single_at, delta_add_single_at,
-   ensure_book_grown_for_events, event_result_pda, fill_rfq_bet_instruction_for,
+   ensure_book_grown_for_events, event_result_pda, event_seq_pda, fill_rfq_bet_instruction_for,
    fill_rfq_parlay_instruction_for, leg_input_from_market, leg_input_from_market_at, market_id_wire_bytes, market_operator,
    market_result_pda, mint_pubkey, parlay_bet_pda_for, parlay_leg, parlay_legs_rfq,
    portfolio_finder::{
@@ -41,11 +41,12 @@ use crate::common::{
       ix_snapshot_portfolio, ix_start_island, ix_start_proof_session, ix_step_verify_tree,
       pack_tx_batches, parse_address, push_delta_sync_ixs,
    },
-   post_event_result_instruction, post_market_result_instruction, read_encumbrance,
-   read_open_total_payout, read_token_balance, result_pda_for_market, rich_signer_account,
-   set_netting_operator_approved_instruction, set_vault_portfolio_mode_instruction,
-   settle_parlay_instruction_for, sign_rfq_bet_quote_with_salt, sign_rfq_parlay_quote_with_salt,
-   snapshot_portfolio_instruction, sync_mode1_deltas, system_owned_empty, user, user_collateral_ata,
+   post_event_result_instruction, post_event_seq_instruction, post_market_result_instruction,
+   read_encumbrance, read_open_total_payout, read_token_balance, result_pda_for_market,
+   rich_signer_account, set_netting_operator_approved_instruction,
+   set_vault_portfolio_mode_instruction, settle_parlay_instruction_for_with_seqs,
+   sign_rfq_bet_quote_with_salt, sign_rfq_parlay_quote_with_salt, snapshot_portfolio_instruction,
+   sync_mode1_deltas, system_owned_empty, user, user_collateral_ata,
 };
 
 // ============================================================================
@@ -290,7 +291,7 @@ struct TrackedTicket {
    legs: Vec<(MarketId, u8, u32)>,
    settled: bool,
    /// Clock at fill time; live legs derive their rollback deadline from it.
-   fill_ts: u32,
+   fill_ts: u64,
 }
 
 impl TrackedTicket {
@@ -627,8 +628,8 @@ fn build_realistic_weekend_slate() -> (Vec<TicketSpec>, OutcomeVector) {
       for p in 1u64..=7 {
          let m_fg = mk_market(eid, 11101, 1, p, op_props(), true);
          let st = rng.stake_usdc(50, 180);
-         let odds = 45_000 + (p as u32) * 8_000;
-         push_single(&mut specs, 1, TicketCategory::PlayerProp, m_fg, 0, st, odds);
+         let odds: u32 = 45_000 + (p as u32) * 8_000;
+         push_single(&mut specs, 1, TicketCategory::PlayerProp, m_fg, 0, st, odds as u32);
       }
    }
 
@@ -986,8 +987,8 @@ fn build_realistic_weekend_slate() -> (Vec<TicketSpec>, OutcomeVector) {
       }
       for p in 1u64..=6 {
          let m_fg = mk_market(eid, 11101, 1, p, op_props(), true);
-         let odds = 48_000 + (p as u32) * 7_000;
-         push_single(&mut specs, 2, TicketCategory::PlayerProp, m_fg, 0, rng.stake_usdc(50, 160), odds);
+         let odds: u32 = 48_000 + (p as u32) * 7_000;
+         push_single(&mut specs, 2, TicketCategory::PlayerProp, m_fg, 0, rng.stake_usdc(50, 160), odds as u32);
       }
    }
 
@@ -1594,16 +1595,16 @@ fn ensure_mm_market_initialized(env: &mut Env, mm: &MmKeys, mid: &MarketId) {
    }
 }
 
-fn current_clock_ts(env: &Env) -> u32 {
+fn current_clock_ts(env: &Env) -> u64 {
    match env.get_account(&clock_sysvar_pubkey()) {
       Some(a) if a.data.len() >= 40 => {
-         i64::from_le_bytes(a.data[32..40].try_into().unwrap()).max(0) as u32
+         i64::from_le_bytes(a.data[32..40].try_into().unwrap()).max(0) as u64
       }
       _ => 0,
    }
 }
 
-fn next_rfq_expiry(env: &mut Env) -> u32 {
+fn next_rfq_expiry(env: &mut Env) -> u64 {
    let now = current_clock_ts(env).max(1_000);
    env.set_clock_unix_timestamp((now + 1) as i64);
    now + 6
@@ -1616,8 +1617,8 @@ fn fill_ticket_spec(
    spec: &TicketSpec,
    deltas: &mut Vec<DeltaEvent>,
 ) -> TrackedTicket {
-   let expiry = next_rfq_expiry(env);
-   let fill_ts = current_clock_ts(env);
+   let expiry: u64 = next_rfq_expiry(env);
+   let fill_ts: u64 = current_clock_ts(env);
    let gs = EventGameState::zeroed();
 
    if !spec.is_parlay {
@@ -1787,11 +1788,33 @@ fn post_wave_outcomes(
    }
 }
 
+fn ensure_live_event_seq(env: &mut Env, mid: &MarketId) -> Pubkey {
+   let op = Pubkey::new_from_array(*mid.operator.as_array());
+   let pda = event_seq_pda(&mid.event_id, &op);
+   if env
+      .get_account(&pda)
+      .map(|a| a.owner == agg_program_id() && !a.data.is_empty())
+      .unwrap_or(false)
+   {
+      return pda;
+   }
+   env.upsert(pda, system_owned_empty());
+   let res = env.run_ix(post_event_seq_instruction(
+      admin(),
+      &mid.event_id,
+      op,
+      &[(2, u64::MAX)],
+   ));
+   assert!(res.program_result.is_ok(), "post_event_seq failed: {:?}", res);
+   pda
+}
+
 fn settle_bet_ix(
    mm: &MmKeys,
    bet_pda: Pubkey,
    bet_id: u64,
    result_pda: Pubkey,
+   event_seq: Pubkey,
 ) -> Instruction {
    Instruction::new_with_bytes(
       agg_program_id(),
@@ -1808,6 +1831,7 @@ fn settle_bet_ix(
          AccountMeta::new_readonly(cashout_escrow_pda_for(&user(), bet_id, false), false),
          AccountMeta::new_readonly(user(), false),
          AccountMeta::new_readonly(result_pda, false),
+         AccountMeta::new_readonly(event_seq, false),
          AccountMeta::new_readonly(mm.program_id, false),
          AccountMeta::new_readonly(mm.config, false),
          AccountMeta::new(mm.encumbrance(), false),
@@ -1842,23 +1866,41 @@ fn settle_ticket(
 ) {
    assert!(!t.settled);
    if !t.is_parlay {
-      let rp = result_pda_for_market(&t.legs[0].0);
-      let r = env.run_ix(settle_bet_ix(mm, t.pda, t.bet_id, rp));
+      let mid = &t.legs[0].0;
+      let rp = result_pda_for_market(mid);
+      let eseq = if mid.is_pregame { sys_id() } else { ensure_live_event_seq(env, mid) };
+      let r = env.run_ix(settle_bet_ix(mm, t.pda, t.bet_id, rp, eseq));
       assert!(r.program_result.is_ok(), "settle single {} failed: {:?}", t.bet_id, r);
    } else {
-      let early_arg = if let Some(idx) = early_loss_idx {
-         Some((result_pda_for_market(&t.legs[idx].0), idx as u8))
+      let (early_arg, seq_pdas) = if let Some(idx) = early_loss_idx {
+         let mid = &t.legs[idx].0;
+         let seqs = if mid.is_pregame {
+            Vec::new()
+         } else {
+            vec![ensure_live_event_seq(env, mid)]
+         };
+         (Some((result_pda_for_market(mid), idx as u8)), seqs)
       } else {
          stamp_parlay_legs(env, t.pda, &t.legs);
-         None
+         let mut seqs: Vec<Pubkey> = Vec::new();
+         for (mid, _, _) in &t.legs {
+            if !mid.is_pregame {
+               let pda = ensure_live_event_seq(env, mid);
+               if !seqs.contains(&pda) {
+                  seqs.push(pda);
+               }
+            }
+         }
+         (None, seqs)
       };
-      let r = env.run_ix(settle_parlay_instruction_for(
+      let r = env.run_ix(settle_parlay_instruction_for_with_seqs(
          mm,
          t.pda,
          t.bet_id,
          sys_id(),
          early_arg.map(|(rp, _)| rp).unwrap_or_else(sys_id),
          early_arg.map(|(_, idx)| idx),
+         &seq_pdas,
       ));
       assert!(r.program_result.is_ok(), "settle parlay {} failed: {:?}", t.bet_id, r);
    }
@@ -2071,7 +2113,7 @@ fn print_slate_summary(specs: &[TicketSpec]) {
       };
       counts[idx] += 1;
       gross_stake += s.stake;
-      let odds = if s.is_parlay { product_odds(&s.legs) } else { s.legs[0].2 };
+      let odds: u32 = if s.is_parlay { product_odds(&s.legs) } else { s.legs[0].2 };
       gross_profit += calc_potential_profit(s.stake, odds).unwrap();
    }
    eprintln!(
@@ -2300,7 +2342,7 @@ fn analyze_60_game_theoretical_bounds() {
          TicketCategory::MultiSgp => 4,
          TicketCategory::Parlay => 5,
       };
-      let odds = if s.is_parlay { product_odds(&s.legs) } else { s.legs[0].2 };
+      let odds: u32 = if s.is_parlay { product_odds(&s.legs) } else { s.legs[0].2 };
       cat_gross[idx] += calc_potential_profit(s.stake, odds).unwrap();
       cat_count[idx] += 1;
    }
@@ -2321,7 +2363,7 @@ fn analyze_60_game_theoretical_bounds() {
    let mut mirror = BookMirror::new();
    let mut deltas = Vec::with_capacity(specs.len());
    for s in &specs {
-      let odds = if s.is_parlay { product_odds(&s.legs) } else { s.legs[0].2 };
+      let odds: u32 = if s.is_parlay { product_odds(&s.legs) } else { s.legs[0].2 };
       let prof = calc_potential_profit(s.stake, odds).unwrap();
       if !s.is_parlay {
          let (m, side, _) = s.legs[0];
@@ -2375,7 +2417,7 @@ fn analyze_60_game_theoretical_bounds() {
       .iter()
       .enumerate()
       .map(|(i, s)| {
-         let odds = if s.is_parlay { product_odds(&s.legs) } else { s.legs[0].2 };
+         let odds: u32 = if s.is_parlay { product_odds(&s.legs) } else { s.legs[0].2 };
          TrackedTicket {
             bet_id: i as u64,
             pda: sys_id(),

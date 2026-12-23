@@ -1,4 +1,4 @@
-﻿//! Mollusk SBF integration tests for `spamm_aggregator`.
+//! Mollusk SBF integration tests for `spamm_aggregator`.
 //!
 //! **Requires three `cargo build-sbf --arch v3` artifacts** (see `.cursor/rules/mollusk-tests.mdc`):
 //! - `aggregator/program/target/deploy/spamm_aggregator.so`
@@ -18,6 +18,7 @@ mod common;
 #[cfg(feature = "devnet")]
 mod ix_admin;
 mod ix_change_config;
+mod ix_cashout_self_fill_netting;
 mod ix_claim_revert_cashout;
 mod ix_fill_bet;
 mod ix_fill_cashout;
@@ -38,6 +39,7 @@ mod ix_get_parlay_cashout_quote_proxy;
 mod ix_get_parlay_quote_proxy;
 mod ix_get_quote_proxy;
 mod ix_init_program;
+mod ix_mode0_live_netting_crank;
 mod ix_netting_grids;
 mod ix_live_rollback_netting;
 mod ix_portfolio_netting;

@@ -25,9 +25,6 @@ below were verified against the current source.
 | 43 | `netting_operators[32]` | 1,024 |
 | 1067 | end | |
 
-The legacy layout is 38 bytes (`disc` + `status` + `authority` + `live_cashout_delay`);
-`migrate_config_pda` upgrades it.
-
 ### `MmListPda` — discriminator `3`, `3 + 32n` bytes
 
 | Offset | Field | Size |
@@ -71,10 +68,6 @@ A fresh registration is created with `blacklisted = 1`. The RFQ register is 20 l
 | 163 | `snap_cum_payout_added` | 8 |
 | 171 | `snap_cum_payouts_paid` | 8 |
 | 179 | `snap_ts` | 4 |
-
-> `README.md` and older notes still say 179 bytes; the current struct is **183**.
-> The legacy layout is 14 bytes (`disc` + `bump` + `encumbrance` + `open_cashout_tickets`)
-> and is upgraded by `migrate_mm_encumbrance`.
 
 ## Tickets
 
@@ -319,7 +312,7 @@ Common header (23) + `peak u64` (8) + `cells`. Cell count depends on sport:
 
 ### `ActiveBookRowsPda` — discriminator `17`
 `ActiveBookHeader` is **308 bytes**, followed by `BookRow[64]` at 64 bytes each.
-Capacity is `MAX_BOOK_ROWS = 4096` rows; the account grows on demand.
+Capacity is `MAX_BOOK_ROWS = 65_535` rows; the account grows on demand.
 
 | Offset | Field | Size |
 | ---: | --- | ---: |
@@ -344,24 +337,30 @@ Header 2 bytes (`discriminator`, `bump`), then `BookLeg` entries at 32 bytes eac
 `BookLeg` (32 B): `event_id` 11, `player` 8, `mkt` 2, `period` 1, `operator_idx` 1,
 `side` 1, `rollback_deadline` 4, `odds_scaled` 4.
 
-### `ProofSessionPda` — discriminator `19`, **4,550 bytes**
+### `ProofSessionPda` — discriminator `19`, **8,015 + `2 × num_rows` bytes** (persistent, variable-tail)
 
 | Offset | Field | Size |
 | ---: | --- | ---: |
-| 0 | `discriminator` | 1 |
+| 0 | `discriminator` (`19`) | 1 |
 | 1 | `bump` | 1 |
-| 2 | `payer` | 32 |
-| 34 | `started_at` | 4 |
-| 38 | `snap_ts` | 4 |
-| 42 | `snap_seq` | 8 |
-| 50 | `running_total_c` | 8 |
-| 58 | `covered_mask[64]` | 512 |
-| 570 | `island_active` | 1 |
-| 571 | `island_cap_c` | 8 |
-| 579 | `island_len` | 2 |
-| 581 | `island_rows[256]` | 512 |
-| 1093 | `stack_len` | 1 |
-| 1094 | `stack[24]` | 3,456 |
+| 2 | `session_active` (`0` idle, `1` active) | 1 |
+| 3 | `payer` | 32 |
+| 35 | `started_at` | 8 |
+| 43 | `snap_ts` | 8 |
+| 51 | `snap_seq` | 8 |
+| 59 | `running_total_c` | 8 |
+| 67 | `island_active` | 1 |
+| 68 | `island_cap_c` | 8 |
+| 76 | `island_len` | 2 |
+| 78 | `island_rows[256]` | 512 |
+| 590 | `island_weights[256]` (`u16` bps, `1..=10_000`) | 512 |
+| 1102 | `stack_len` | 1 |
+| 1103 | `stack[48]` | 6,912 |
+| 8015 | `covered_bps[num_rows]` (`u16` bps per book row) | `2 × num_rows` |
+
+`ProofSessionPda` persists idle (`session_active = 0`) across sessions so large books do not
+re-allocate on every proof. Grow with `grow_proof_session` (`151`) and reclaim rent when idle
+with `close_proof_session` (`152`).
 
 `StackFrame` is **144 bytes**: three 256-bit masks (96 B), `drop_legs[8]` (32 B),
 `drop_meta[8]` (8 B), `num_drops` (1 B), `_pad[7]` (7 B).

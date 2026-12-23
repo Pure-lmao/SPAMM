@@ -3,6 +3,7 @@ import {
    type Instruction
 } from '@solana/kit';
 import {
+   CLOCK_ID,
    SYSVAR_RENT_ID,
    SYSTEM_PROGRAM_ID,
 } from '../constants.js';
@@ -86,6 +87,31 @@ export async function getCloseNettingAccountIx(
          kind: 'closeNettingAccount',
          data: { eventId, period, operator, mint },
       }),
+   };
+}
+
+/**
+ * **`crank_live_netting`** — permissionlessly drop the live-rollback reserve on a Mode 0
+ * `NettingPda` for a single `Bet` or `Cashout` ticket once `now > rollbackDeadline`.
+ * Pass one entry per active Mode 0 netted filler (`isPotentiallyNetted && amount > 0`) in filler order.
+ */
+export async function getCrankLiveNettingIx(
+   ticketAccount: Address,
+   fillers: readonly { mmProgram: Address; mint: Address; nettingPda: Address }[],
+): Promise<Instruction> {
+   const accounts = [rw(ticketAccount), ro(CLOCK_ID)];
+   for (const f of fillers) {
+      const [mmEncumbrancePda] = await getMmEncumbrancePda(f.mmProgram, f.mint);
+      accounts.push(
+         ro(f.mmProgram),
+         rw(mmEncumbrancePda),
+         rw(f.nettingPda),
+      );
+   }
+   return {
+      programAddress: getAggregatorProgramId(),
+      accounts,
+      data: encodeAggregatorInstructionData({ kind: 'crankLiveNetting' }),
    };
 }
 

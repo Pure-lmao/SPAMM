@@ -15,7 +15,6 @@ import {
    MAX_2D_TOTAL_CUTS,
    MAX_APPROVED_NETTING_OPERATORS,
    MAX_BOOK_OPERATORS,
-   MAX_BOOK_ROWS,
    MAX_FRAME_DROPS,
    MAX_ISLAND_ROWS,
    MAX_NUMBER_OF_MMS,
@@ -90,8 +89,9 @@ export const BET_ACCOUNT_HEADER_LEN =
    1 +
    U64_LEN +
    U64_LEN +
-   U32_LEN +
-   U32_LEN +
+   U64_LEN +
+   U64_LEN +
+   1 +
    1 +
    ADDRESS_LEN +
    2 +
@@ -114,8 +114,8 @@ export const PARLAY_BET_HEADER_LEN =
    U64_LEN +
    U64_LEN +
    U64_LEN +
-   U32_LEN +
-   U32_LEN +
+   U64_LEN +
+   U64_LEN +
    U64_LEN +
    1 +
    ADDRESS_LEN +
@@ -129,7 +129,7 @@ export const PARLAY_BET_ACCOUNT_MAX_LEN =
    PARLAY_BET_HEADER_LEN + MAX_RFQ_PARLAY_LEGS * PARLAY_LEG_WIRE_LEN;
 export const parlayBetAccountLen = (numLegs: number): number =>
    PARLAY_BET_HEADER_LEN + numLegs * PARLAY_LEG_WIRE_LEN;
-export const MM_ENCUMBRANCE_PDA_LEN = 183;
+export const MM_ENCUMBRANCE_PDA_LEN = 191;
 /** MM `["config"]` PDA header (`disc` + `bump` + `admin` + `rfq_signer`). Account may be longer. */
 export const MM_CONFIG_PDA_HEADER_LEN = 1 + 1 + ADDRESS_LEN + ADDRESS_LEN;
 export const MM_MARKET_DATA_PDA_MIN_LEN = 2;
@@ -246,8 +246,9 @@ export type BetAccountData = {
    side: number;
    amount: bigint;
    payout: bigint;
-   timestamp: number;
-   rollbackDeadline: number;
+   timestamp: bigint;
+   rollbackDeadline: bigint;
+   mode0LiveCranked: boolean;
    promoType: number;
    promoAccount: Address;
    eventStateSequence: number;
@@ -267,8 +268,8 @@ export type ParlayBetAccountData = {
    betId: bigint;
    amount: bigint;
    payout: bigint;
-   timestamp: number;
-   rollbackDeadline: number;
+   timestamp: bigint;
+   rollbackDeadline: bigint;
    lateRolledBackMask: bigint;
    promoType: number;
    promoAccount: Address;
@@ -444,12 +445,12 @@ export type MmEncumbranceAccountData = {
    cumPayoutsPaid: bigint;
    verifiedSeq: bigint;
    verifiedLogHash: Uint8Array;
-   lastVerifiedTs: number;
+   lastVerifiedTs: bigint;
    snapSeq: bigint;
    snapLogHash: Uint8Array;
    snapCumPayoutAdded: bigint;
    snapCumPayoutsPaid: bigint;
-   snapTs: number;
+   snapTs: bigint;
 };
 
 /** MM `["config"]` PDA under the SPAMM program (`MM_ACCOUNT_CONFIG_DISCRIMINATOR`). */
@@ -472,10 +473,10 @@ export {
 } from './constants.js';
 /** Canonical RFQ bet message: `networkDomain` + `kind` + offer body + `makerSalt` + `mmProgramId`. */
 export const RFQ_BET_MESSAGE_LEN =
-   1 + 1 + ADDRESS_LEN + U64_LEN + MARKET_ID_WIRE_SIZE + EVENT_GAME_STATE_LEN + 2 + 1 + U64_LEN + U32_LEN + U32_LEN + U64_LEN + ADDRESS_LEN;
+   1 + 1 + ADDRESS_LEN + U64_LEN + MARKET_ID_WIRE_SIZE + EVENT_GAME_STATE_LEN + 2 + 1 + U64_LEN + U32_LEN + U64_LEN + U64_LEN + ADDRESS_LEN;
 /** Packed `RfqParlayMessageHeader` (`numLegs` last). */
 export const RFQ_PARLAY_MESSAGE_HEADER_LEN =
-   1 + 1 + ADDRESS_LEN + U64_LEN + U64_LEN + U32_LEN + U32_LEN + U64_LEN + ADDRESS_LEN + 1;
+   1 + 1 + ADDRESS_LEN + U64_LEN + U64_LEN + U32_LEN + U64_LEN + U64_LEN + ADDRESS_LEN + 1;
 /** Offset of `numLegs` (immediately before live legs). */
 export const RFQ_PARLAY_NUM_LEGS_OFFSET = RFQ_PARLAY_MESSAGE_HEADER_LEN - 1;
 /** Header without `numLegs`. */
@@ -486,10 +487,10 @@ export const rfqParlayMessageLen = (numLegs: number): number =>
    RFQ_PARLAY_MESSAGE_HEADER_LEN + numLegs * PARLAY_LEG_QUOTED_LEN;
 /** RFQ body: `event_state_sequence` + `event_game_state` before `max_stake` / `odds_scaled` / `offer_expiry` / `maker_salt`. */
 export const FILL_RFQ_BET_IX_BODY_LEN =
-   FILL_BET_IX_DATA_LEN - U32_LEN + U64_LEN + U32_LEN + U32_LEN + U64_LEN;
+   FILL_BET_IX_DATA_LEN - U32_LEN + U64_LEN + U32_LEN + U64_LEN + U64_LEN;
 export const FILL_RFQ_BET_IX_DATA_LEN = FILL_RFQ_BET_IX_BODY_LEN + RFQ_SIGNATURE_LEN;
 /** Header: betId + amount + odds + maxStake + expiry + makerSalt + numLegs (numLegs last). */
-export const FILL_RFQ_PARLAY_IX_HEADER_LEN = U64_LEN + U64_LEN + U32_LEN + U64_LEN + U32_LEN + U64_LEN + 1;
+export const FILL_RFQ_PARLAY_IX_HEADER_LEN = U64_LEN + U64_LEN + U32_LEN + U64_LEN + U64_LEN + U64_LEN + 1;
 export const fillRfqParlayIxBodyLen = (numLegs: number): number =>
    FILL_RFQ_PARLAY_IX_HEADER_LEN + numLegs * PARLAY_LEG_QUOTED_LEN;
 export const fillRfqParlayIxDataLen = (numLegs: number): number =>
@@ -501,7 +502,7 @@ export const FILL_RFQ_PARLAY_IX_DATA_LEN = FILL_RFQ_PARLAY_IX_BODY_LEN + RFQ_SIG
 /** `CashoutEscrow` packed size (`account_cashout_escrow.rs`). */
 export const CASHOUT_ESCROW_DISCRIMINATOR = 7;
 export const CASHOUT_ESCROW_LEN =
-   1 + 1 + ADDRESS_LEN + ADDRESS_LEN + U64_LEN + ADDRESS_LEN + U64_LEN + U32_LEN + U64_LEN + U64_LEN + U64_LEN + ADDRESS_LEN + 1;
+   1 + 1 + ADDRESS_LEN + ADDRESS_LEN + U64_LEN + ADDRESS_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + ADDRESS_LEN + 1;
 
 /** `CashoutAccountHeader` + fillers (`account_cashout.rs`). */
 export const CASHOUT_ACCOUNT_DISCRIMINATOR = 8;
@@ -517,8 +518,9 @@ export const CASHOUT_ACCOUNT_HEADER_LEN =
    1 +
    U64_LEN +
    U64_LEN +
-   U32_LEN +
-   U32_LEN +
+   U64_LEN +
+   U64_LEN +
+   1 +
    2 +
    EVENT_GAME_STATE_LEN +
    2 +
@@ -543,8 +545,8 @@ export const CASHOUT_PARLAY_HEADER_LEN =
    U64_LEN +
    U64_LEN +
    U64_LEN +
-   U32_LEN +
-   U32_LEN +
+   U64_LEN +
+   U64_LEN +
    U64_LEN +
    1 +
    ADDRESS_LEN +
@@ -570,11 +572,11 @@ export const fillParlayCashoutIxDataLen = (numLegs: number): number =>
    FILL_PARLAY_CASHOUT_IX_HEADER_LEN + numLegs * CASHOUT_SNAPSHOT_WIRE_LEN;
 
 export const FILL_RFQ_CASHOUT_IX_BODY_LEN =
-   U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U32_LEN + U64_LEN + 2 + EVENT_GAME_STATE_LEN;
+   U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + 2 + EVENT_GAME_STATE_LEN;
 export const FILL_RFQ_CASHOUT_IX_DATA_LEN = FILL_RFQ_CASHOUT_IX_BODY_LEN + RFQ_SIGNATURE_LEN;
 
 export const FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN =
-   U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U32_LEN + U64_LEN + 1;
+   U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + U64_LEN + 1;
 export const fillRfqParlayCashoutIxBodyLen = (numLegs: number): number =>
    FILL_RFQ_PARLAY_CASHOUT_IX_HEADER_LEN + numLegs * CASHOUT_SNAPSHOT_WIRE_LEN;
 export const fillRfqParlayCashoutIxDataLen = (numLegs: number): number =>
@@ -588,7 +590,7 @@ export const RFQ_CASHOUT_MESSAGE_LEN =
    U64_LEN +
    U64_LEN +
    U64_LEN +
-   U32_LEN +
+   U64_LEN +
    U64_LEN +
    2 +
    EVENT_GAME_STATE_LEN +
@@ -596,7 +598,7 @@ export const RFQ_CASHOUT_MESSAGE_LEN =
    1 +
    U64_LEN +
    U64_LEN +
-   U32_LEN +
+   U64_LEN +
    ADDRESS_LEN;
 /** Packed `RfqCashoutParlayMessageHeader` (`numLegs` last). */
 export const RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN =
@@ -607,12 +609,12 @@ export const RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN =
    U64_LEN +
    U64_LEN +
    U64_LEN +
-   U32_LEN +
+   U64_LEN +
    U64_LEN +
    ADDRESS_LEN +
    U64_LEN +
    U64_LEN +
-   U32_LEN +
+   U64_LEN +
    ADDRESS_LEN +
    1;
 export const RFQ_CASHOUT_PARLAY_MESSAGE_FIXED_LEN = RFQ_CASHOUT_PARLAY_MESSAGE_HEADER_LEN - 1;
@@ -624,7 +626,7 @@ export const RFQ_CASHOUT_PARLAY_MESSAGE_LEN = rfqCashoutParlayMessageLen(MAX_RFQ
 
 /** `MmInfo` account (`account_mm_info.rs`). */
 export const MM_INFO_DISCRIMINATOR = 13;
-export const RFQ_REGISTER_LINE_LEN = U32_LEN + U64_LEN;
+export const RFQ_REGISTER_LINE_LEN = U64_LEN + U64_LEN;
 export const MM_INFO_HEADER_LEN = 1 + 1 + 1 + 1;
 export const MM_INFO_LEN = MM_INFO_HEADER_LEN + MM_INFO_RFQ_LINES * RFQ_REGISTER_LINE_LEN;
 
@@ -644,9 +646,9 @@ export const FREEBET_ACCOUNT_DISCRIMINATOR = 11;
 export const FREEBET_ISSUER_LEN = 1 + 1 + ADDRESS_LEN + U32_LEN;
 /** `FreebetAccountHeader` ZeroPod size. */
 export const FREEBET_ACCOUNT_HEADER_LEN =
-   1 + 1 + 1 + 1 + 1 + 1 + U32_LEN + U32_LEN + U32_LEN + U32_LEN + U64_LEN + ADDRESS_LEN + ADDRESS_LEN + ADDRESS_LEN;
+   1 + 1 + 1 + 1 + 1 + 1 + U32_LEN + U64_LEN + U32_LEN + U32_LEN + U64_LEN + ADDRESS_LEN + ADDRESS_LEN + ADDRESS_LEN;
 export const ISSUE_FREEBET_IX_HEADER_LEN =
-   U32_LEN + U32_LEN + U64_LEN + U32_LEN + U32_LEN + 1 + 1 + 1;
+   U32_LEN + U64_LEN + U64_LEN + U32_LEN + U32_LEN + 1 + 1 + 1;
 export const freebetAccountLen = (numMms: number, numOperators: number): number =>
    FREEBET_ACCOUNT_HEADER_LEN + numMms * ADDRESS_LEN + numOperators * ADDRESS_LEN;
 export const issueFreebetIxDataLen = (numMms: number, numOperators: number): number =>
@@ -657,9 +659,9 @@ export const freebetAllowedOperatorsOffset = (numMms: number): number =>
 export const BOOST_ACCOUNT_DISCRIMINATOR = 12;
 /** `BoostAccountHeader` ZeroPod size. `boost_bps` sits in front of `max_stake`. */
 export const BOOST_ACCOUNT_HEADER_LEN =
-   1 + 1 + 1 + 1 + 1 + 1 + U32_LEN + U32_LEN + U32_LEN + U32_LEN + U32_LEN + U64_LEN + ADDRESS_LEN + ADDRESS_LEN + ADDRESS_LEN;
+   1 + 1 + 1 + 1 + 1 + 1 + U32_LEN + U64_LEN + U32_LEN + U32_LEN + U32_LEN + U64_LEN + ADDRESS_LEN + ADDRESS_LEN + ADDRESS_LEN;
 export const ISSUE_BOOST_IX_HEADER_LEN =
-   U32_LEN + U32_LEN + U64_LEN + U32_LEN + U32_LEN + U32_LEN + 1 + 1 + 1;
+   U32_LEN + U64_LEN + U64_LEN + U32_LEN + U32_LEN + U32_LEN + 1 + 1 + 1;
 export const boostAccountLen = (numMms: number, numOperators: number): number =>
    BOOST_ACCOUNT_HEADER_LEN + numMms * ADDRESS_LEN + numOperators * ADDRESS_LEN;
 export const issueBoostIxDataLen = (numMms: number, numOperators: number): number =>
@@ -685,7 +687,7 @@ export type FreebetAccountData = {
    minLegs: number;
    numOperators: number;
    freebetId: number;
-   expiry: number;
+   expiry: bigint;
    minOddsScaled: bigint;
    maxOddsScaled: bigint;
    amount: bigint;
@@ -704,7 +706,7 @@ export type BoostAccountData = {
    minLegs: number;
    numOperators: number;
    boostId: number;
-   expiry: number;
+   expiry: bigint;
    minOddsScaled: bigint;
    maxOddsScaled: bigint;
    boostBps: number;
@@ -718,7 +720,7 @@ export type BoostAccountData = {
 
 export type IssueBoostIxData = {
    boostId: number;
-   expiry: number;
+   expiry: bigint;
    maxStake: bigint;
    minOddsScaled: bigint;
    maxOddsScaled: bigint;
@@ -731,7 +733,7 @@ export type IssueBoostIxData = {
 
 export type IssueFreebetIxData = {
    freebetId: number;
-   expiry: number;
+   expiry: bigint;
    amount: bigint;
    minOddsScaled: bigint;
    maxOddsScaled: bigint;
@@ -748,7 +750,7 @@ export type CashoutEscrowAccountData = {
    origBetId: bigint;
    mint: Address;
    cashoutId: bigint;
-   timestamp: number;
+   timestamp: bigint;
    amount: bigint;
    payoutRemoved: bigint;
    payment: bigint;
@@ -768,8 +770,9 @@ export type CashoutAccountData = {
    side: number;
    amount: bigint;
    payout: bigint;
-   timestamp: number;
-   rollbackDeadline: number;
+   timestamp: bigint;
+   rollbackDeadline: bigint;
+   mode0LiveCranked: boolean;
    origEventStateSequence: number;
    origEventGameState: EventGameState;
    cashoutEventStateSequence: number;
@@ -800,8 +803,8 @@ export type CashoutParlayAccountData = {
    cashoutId: bigint;
    amount: bigint;
    payout: bigint;
-   timestamp: number;
-   rollbackDeadline: number;
+   timestamp: bigint;
+   rollbackDeadline: bigint;
    lateRolledBackMask: bigint;
    result: BetResult;
    originalFillerAddress: Address;
@@ -840,7 +843,7 @@ export type FillRfqCashoutIxData = {
    amount: bigint;
    minPayout: bigint;
    maxPayment: bigint;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: bigint;
    eventStateSequence: number;
    eventGameState: EventGameState;
@@ -853,7 +856,7 @@ export type FillRfqParlayCashoutIxData = {
    amount: bigint;
    minPayout: bigint;
    maxPayment: bigint;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: bigint;
    numLegs: number;
    snapshots: CashoutSnapshot[];
@@ -871,7 +874,7 @@ export type RfqCashoutMessageInput = {
    cashoutId: bigint;
    amount: bigint;
    maxPayment: bigint;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: bigint;
    eventStateSequence: number;
    eventGameState: EventGameState;
@@ -879,7 +882,7 @@ export type RfqCashoutMessageInput = {
    side: number;
    origAmount: bigint;
    origPayout: bigint;
-   origTimestamp: number;
+   origTimestamp: bigint;
    mmProgramId: Address;
 };
 
@@ -891,12 +894,12 @@ export type RfqCashoutParlayMessageInput = {
    cashoutId: bigint;
    amount: bigint;
    maxPayment: bigint;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: bigint;
    fillerAddress: Address;
    origAmount: bigint;
    origPayout: bigint;
-   origTimestamp: number;
+   origTimestamp: bigint;
    mmProgramId: Address;
    numLegs: number;
    /** Ticket identity + live snapshot event state (`ParlayLegQuoted`). */
@@ -914,7 +917,7 @@ export type RfqBetMessageInput = {
    side: number;
    maxStake: bigint;
    oddsScaled: bigint;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: bigint;
    mmProgramId: Address;
 };
@@ -926,7 +929,7 @@ export type RfqParlayMessageInput = {
    betId: bigint;
    maxStake: bigint;
    oddsScaled: bigint;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: bigint;
    mmProgramId: Address;
    numLegs: number;
@@ -942,7 +945,7 @@ export type FillRfqBetIxData = {
    eventStateSequence: number;
    eventGameState: EventGameState;
    maxStake: bigint;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: bigint;
    signature: ReadonlyUint8Array;
 };
@@ -952,7 +955,7 @@ export type FillRfqParlayIxData = {
    amount: bigint;
    oddsScaled: bigint;
    maxStake: bigint;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: bigint;
    numLegs: number;
    legs: ParlayLegQuoted[];
@@ -960,7 +963,7 @@ export type FillRfqParlayIxData = {
 };
 
 export type RfqRegisterLine = {
-   expiry: number;
+   expiry: bigint;
    makerSalt: bigint;
 };
 
@@ -1097,9 +1100,9 @@ export type CreateNettingIxData = NettingScopeIxData & {
 };
 
 export const EVENT_RESULT_DISCRIMINATOR = 14;
-export const EVENT_RESULT_LEN = 1 + 1 + 1 + 2 + 2 + U32_LEN;
+export const EVENT_RESULT_LEN = 1 + 1 + 1 + 2 + 2 + U64_LEN;
 export const MARKET_RESULT_DISCRIMINATOR = 15;
-export const MARKET_RESULT_LEN = 1 + 1 + 1 + 1 + U32_LEN;
+export const MARKET_RESULT_LEN = 1 + 1 + 1 + 1 + U64_LEN;
 
 export enum EventResultStatus {
    Pending = 0,
@@ -1113,7 +1116,7 @@ export type EventResultAccountData = {
    status: EventResultStatus;
    homeScore: number;
    awayScore: number;
-   finalizedAt: number;
+   finalizedAt: bigint;
 };
 
 export enum MarketResultStatus {
@@ -1128,7 +1131,7 @@ export type MarketResultAccountData = {
    bump: number;
    status: MarketResultStatus;
    winningSide: number;
-   finalizedAt: number;
+   finalizedAt: bigint;
 };
 
 export const POST_EVENT_RESULT_IX_LEN = EVENT_ID_WIRE_SIZE + ADDRESS_LEN + 1 + 1 + 2 + 2;
@@ -1153,6 +1156,33 @@ export type PostMarketResultIxData = {
    winningSide: number;
 };
 
+export const EVENT_SEQ_DISCRIMINATOR = 16;
+export const MAX_EVENT_SEQ_ENTRIES = 512;
+export const EVENT_SEQ_HEADER_LEN = 1 + 1 + 2 + U64_LEN;
+export const EVENT_SEQ_ENTRY_LEN = 2 + U64_LEN;
+export const eventSeqAccountLen = (count: number): number =>
+   EVENT_SEQ_HEADER_LEN + count * EVENT_SEQ_ENTRY_LEN;
+export const POST_EVENT_SEQ_HEADER_LEN = EVENT_ID_WIRE_SIZE + ADDRESS_LEN;
+
+export type EventSeqEntry = {
+   seq: number;
+   maxValidTs: bigint;
+};
+
+export type EventSeqAccountData = {
+   discriminator: number;
+   bump: number;
+   count: number;
+   updatedAt: bigint;
+   entries: EventSeqEntry[];
+};
+
+export type PostEventSeqIxData = {
+   eventId: EventId;
+   operator: Address;
+   entries: EventSeqEntry[];
+};
+
 export const ACTIVE_BOOK_ROWS_DISCRIMINATOR = 17;
 export const ACTIVE_BOOK_LEGS_DISCRIMINATOR = 18;
 export const PROOF_SESSION_DISCRIMINATOR = 19;
@@ -1161,23 +1191,25 @@ export const ACTIVE_BOOK_HEADER_LEN =
    1 + 1 + U64_LEN + 32 + 1 + 1 + MAX_BOOK_OPERATORS * ADDRESS_LEN + 2 + 2 + U32_LEN;
 export const ACTIVE_BOOK_LEGS_HEADER_LEN = 2;
 export const BOOK_ROW_LEN = 32 + U64_LEN + U64_LEN + U64_LEN + U32_LEN + 1 + 1 + 2;
-export const BOOK_LEG_LEN = EVENT_ID_WIRE_SIZE + U64_LEN + 2 + 1 + 1 + 1 + U32_LEN + U32_LEN;
+export const BOOK_LEG_LEN = EVENT_ID_WIRE_SIZE + U64_LEN + 2 + 1 + 1 + 1 + U64_LEN + U32_LEN;
 export const STACK_FRAME_LEN = 32 + 32 + 32 + MAX_FRAME_DROPS * U32_LEN + MAX_FRAME_DROPS + 1 + 7;
-export const PROOF_SESSION_LEN =
+export const PROOF_SESSION_BASE_LEN =
+   1 +
    1 +
    1 +
    ADDRESS_LEN +
-   U32_LEN +
-   U32_LEN +
    U64_LEN +
    U64_LEN +
-   (MAX_BOOK_ROWS / 64) * U64_LEN +
+   U64_LEN +
+   U64_LEN +
    1 +
    U64_LEN +
    2 +
    MAX_ISLAND_ROWS * 2 +
+   MAX_ISLAND_ROWS * 2 +
    1 +
    MAX_STACK_DEPTH * STACK_FRAME_LEN;
+export const PROOF_SESSION_LEN = PROOF_SESSION_BASE_LEN;
 
 export const GROW_ACTIVE_BOOK_IX_LEN = U32_LEN + U32_LEN;
 
@@ -1212,7 +1244,7 @@ export type BookLeg = {
    period: number;
    operatorIdx: number;
    side: number;
-   rollbackDeadline: number;
+   rollbackDeadline: bigint;
    oddsScaled: bigint;
 };
 
@@ -1234,18 +1266,20 @@ export type StackFrame = {
 export type ProofSessionAccountData = {
    discriminator: number;
    bump: number;
+   sessionActive: boolean;
    payer: Address;
-   startedAt: number;
-   snapTs: number;
+   startedAt: bigint;
+   snapTs: bigint;
    snapSeq: bigint;
    runningTotalC: bigint;
-   coveredMask: bigint[];
    islandActive: boolean;
    islandCapC: bigint;
    islandLen: number;
    islandRows: number[];
+   islandWeights: number[];
    stackLen: number;
    stack: StackFrame[];
+   coveredBps: number[];
 };
 
 export type GrowActiveBookIxData = {
@@ -1260,7 +1294,7 @@ export type DeltaAddNewLeg = {
    period: number;
    operator: Address;
    side: number;
-   rollbackDeadline: number;
+   rollbackDeadline: bigint;
    oddsScaled: bigint;
 };
 
@@ -1273,11 +1307,28 @@ export type DeltaOp =
         reservedProfit: bigint;
         legs: DeltaAddNewLeg[];
      }
-   | { op: 'remove'; rowIdx: number; stake: bigint; reservedProfit: bigint };
+   | { op: 'remove'; rowIdx: number; stake: bigint; reservedProfit: bigint }
+   | {
+        op: 'rollbackExisting';
+        fromRowIdx: number;
+        toRowIdx: number;
+        stake: bigint;
+        reservedProfit: bigint;
+     }
+   | {
+        op: 'rollbackNew';
+        fromRowIdx: number;
+        kind: number;
+        stake: bigint;
+        reservedProfit: bigint;
+        legs: DeltaAddNewLeg[];
+     };
 
 export type StartIslandIxData = {
    islandCapC: bigint;
    rowIndices: number[];
+   /** Optional per-row fractional weights in bps (`1..=10_000`). Defaults to `10_000` when omitted. */
+   rowWeights?: number[];
 };
 
 export type TreeOp =
@@ -1436,6 +1487,7 @@ export type DecodedAggregatorInstruction =
    | { kind: 'getParlayCashoutQuoteProxy'; data: FillParlayCashoutIxData }
    | { kind: 'postEventResult'; data: PostEventResultIxData }
    | { kind: 'postMarketResult'; data: PostMarketResultIxData }
+   | { kind: 'postEventSeq'; data: PostEventSeqIxData }
    | { kind: 'rollbackBet'; legIndices: Uint8Array }
    | { kind: 'applyResultsToParlay'; legIndices: Uint8Array }
    | { kind: 'closeOldResult' }
@@ -1446,6 +1498,7 @@ export type DecodedAggregatorInstruction =
    | { kind: 'settleBoostedBet' }
    | { kind: 'settleBoostedParlay'; earlyLossLegIdx?: number }
    | { kind: 'createNettingAccount'; data: CreateNettingIxData }
+   | { kind: 'crankLiveNetting' }
    | { kind: 'closeNettingAccount'; data: NettingScopeIxData }
    | { kind: 'setNettingOperatorApproved'; operator: Address; approved: boolean }
    | { kind: 'setVaultPortfolioMode'; portfolioMode: 0 | 1 }
@@ -1459,11 +1512,11 @@ export type DecodedAggregatorInstruction =
    | { kind: 'stepVerifyTree'; ops: TreeOp[] }
    | { kind: 'finalizeProofSession' }
    | { kind: 'abortProofSession' }
+   | { kind: 'growProofSession'; addBytes: number }
+   | { kind: 'closeProofSession' }
    | { kind: 'setMmBlacklist'; blacklisted: boolean }
    | { kind: 'withdrawFromLiabilityAccount'; amount: bigint }
    | { kind: 'message'; message: Uint8Array }
-   | { kind: 'migrateMmEncumbrance' }
-   | { kind: 'migrateConfigPda' }
    | { kind: 'writeArbitraryData'; data: Uint8Array }
    | { kind: 'forceClosePda' };
 
@@ -1483,6 +1536,7 @@ export type DecodedAccountData =
    | { kind: 'boostAccount'; data: BoostAccountData }
    | { kind: 'eventResultAccount'; data: EventResultAccountData }
    | { kind: 'marketResultAccount'; data: MarketResultAccountData }
+   | { kind: 'eventSeqAccount'; data: EventSeqAccountData }
    | { kind: 'activeBookRowsAccount'; data: ActiveBookRowsAccountData }
    | { kind: 'activeBookLegsAccount'; data: ActiveBookLegsAccountData }
    | { kind: 'proofSessionAccount'; data: ProofSessionAccountData };

@@ -914,7 +914,9 @@ SPAMM supports two mutually exclusive per-`(mm, mint)` vault netting modes (togg
 
 **MM-vault stake pooling.** At fill the user's stake moves straight into the filling MM's liability ATA, and the MM tops up only the shortfall (`compute_liability_shortfall(liability + stake, encumbrance, delta)`). Encumbrance, netting cells, and proofs are all expressed as **total payout** (`stake + profit`): a winning settle pays `stake + profit` from the liability ATA, a push / cancel / rollback refunds the stake from it, and a losing settle moves no tokens (the stake stays with the MM).
 
-**Bucketed live rollback windows.** Every live fill stamps `rollback_deadline = ((now / bucket) + 2) * bucket` (`config.live_rollback_bucket_secs`, default `300` s, max `3600` s, set via `set_live_rollback_bucket_secs` disc `8`; `0` keeps live legs rollbackable until settle). Until that deadline a losing live leg keeps its stake (singles) or modified payout (parlays) reserved; once a proof session starts after the deadline the leg is graded like a pregame leg and its rollback reserve drops automatically. `rollback_bet` before the deadline is free; after it (Option 2 late rollback) the ticket is re-keyed with `rollback_deadline = u32::MAX`, encumbrance is bumped, and the MM liability ATA must cover the new encumbrance or the rollback fails with `LateRollbackInsufficientBuffer`.
+**Bucketed live rollback windows.** Every live fill stamps a `u64` `rollback_deadline = ((now / bucket) + 2) * bucket` (`config.live_rollback_bucket_secs`, default `300` s, max `3600` s, set via `set_live_rollback_bucket_secs` disc `8`; `0` keeps live legs rollbackable until settle). Until that deadline a losing (or half-losing) live leg keeps its stake (singles) or modified payout (parlays) reserved:
+- **Mode 0:** once `now > rollback_deadline`, permissionless `crank_live_netting` (`131`) drops the live-rollback reserve on Mode 0 `NettingPda`s, reduces encumbrance, and sets `mode0_live_cranked = true` (leaving `rollback_deadline` intact for any Mode 1 co-fillers). A subsequent late `rollback_bet` restores the reserve (passing the 4-account stride with `mm_netting_pda`), bumps encumbrance, and requires the MM liability ATA to cover the new encumbrance (`LateRollbackInsufficientBuffer`).
+- **Mode 1:** once a proof session starts after `rollback_deadline`, the leg is graded like a pregame leg and its rollback reserve drops automatically. `rollback_bet` emits an atomic `LOG_OP_ROLLBACK` (`3`, `NV1L` v2) re-keying the ticket to `rollback_deadline = u64::MAX`: zero encumbrance bump on-time; late rollbacks also bump `encumbrance` & `cum_payout_added`, and `finalize_proof_session` pulls any resulting collateral shortfall from the MM collateral ATA via `fill_parlay_rfq` CPI.
 
 ### Mode 0 — Instant Per-Event Grids & Dynamic Staircases (`portfolio_mode = 0`)
 
@@ -924,15 +926,15 @@ Instant same-slot netting for singles and same-game parlays (SGPs) on `(mm_progr
 - **Kind 2 — `Dynamic2DStaircase` (starts at 217 B, reallocs lazily):** Margin × Total 2D grid that starts with 0 cutpoints and losslessly inserts new spread/total cutpoints on first bet (duplicating split columns/rows), skipping impossible `(margin, total)` boxes. Ideal for NBA/NFL moving lines and SGPs.
 - **Kind 3 — `Separate1DStaircases` (1,329 B):** Independent Margin 1D (`≤ 64` cuts) + Total 1D (`≤ 64` cuts) staircases for high-volatility live markets without 2D cell growth.
 
-Cells hold total payouts: a winning single adds `stake + profit`, a push adds `stake`, and a live (rollbackable) loser keeps its `stake`. The netting header also tracks `event_cancelled_payout` (the refund owed if the whole event is cancelled), and the effective peak is `max(grid_peak, event_cancelled_payout)` (`max(margin_peak + total_peak, event_cancelled_payout)` for `Separate1DStaircases`). Pregame SGPs put their full payout in the grid and their stake in the cancel total. Live same-game SGPs reserve `stake + p_mod` unnetted (`p_mod` is the worst-case single-leg rollback `ModifiedWin` profit) and grid the remaining `profit - p_mod`, so live rollbacks never cause underfunding. Close requires all cells to unwind to zero (`close_netting_account`).
+Cells hold total payouts: a winning single adds `stake + profit`, a push adds `stake`, and while live-rollbackable (`!is_pregame && !mode0_live_cranked`), both `Lost` and `HalfLost` reserve full `stake` (`2 * stake` in `2x` half-atoms). Once `now > rollback_deadline`, permissionless `crank_live_netting` (`131`) drops `2 * stake` from `Lost` cells and `stake` from `HalfLost` cells, reduces encumbrance, and sets `mode0_live_cranked = true`. The netting header also tracks `event_cancelled_payout` (the refund owed if the whole event is cancelled), and the effective peak is `max(grid_peak, event_cancelled_payout)` (`max(margin_peak + total_peak, event_cancelled_payout)` for `Separate1DStaircases`). Pregame SGPs put their full payout in the grid and their stake in the cancel total. Live same-game SGPs reserve `stake + p_mod` unnetted (`p_mod` is the worst-case single-leg rollback `ModifiedWin` profit) and grid the remaining `profit - p_mod`, so live rollbacks never cause underfunding. Close requires all cells to unwind to zero (`close_netting_account`).
 
 ### Mode 1 — Whole-Portfolio Streaming Proofs (`portfolio_mode = 1`)
 
 Whole-portfolio netting across multi-game parlays, combined SGPs, and singles:
 
-- Every fill/settle appends an `O(1)` rolling SHA-256 commitment (`log_hash`, `seq`, `open_total_payout`, `cum_payout_added`, `cum_payouts_paid`) to `MmEncumbrancePda` (179 B) and unconditionally emits a structured `NV1L` `sol_log_data` event (`94 B` for `REMOVE`; `96 + 63 * num_legs` bytes for `ADD`, up to 40 legs; each canonical leg carries its `rollback_deadline`) even when `feature = "log"` is disabled on mainnet. Fills add the full `stake + reserved_profit` to encumbrance; settles decrement `encumbrance` only by the actual payout transferred out of the liability ATA (`0` on losses), guaranteeing settlement-order solvency.
-- An off-chain solver (`portfolio_prover/` / `spamm-prover` CLI & daemon) hydrates `BookMirror` directly from on-chain `ActiveBookRowsPda` (`17`) + `ActiveBookLegsPda` (`18`), indexes ordered `NV1L` deltas via RPC (`getSignaturesForAddress` + `getTransaction`), verifies `fold_log_hash` locally, snapshots the vault (`140`), replays packed `DeltaOp`s (`141`), opens a temporary `ProofSessionPda` (`19`, 4,546 B via `142`), partitions live rows into `<= 256`-row islands (`143`, cluster-aware for oversized components), and streams CU-chunked DFS `TreeOp`s (`144`: `SplitMarket`, `LeafSum`, `LeafCliques`, `LeafEventGrid`, `LeafEventStaircase`) tracking `full_mask`, `mod_mask`, `stake_only_mask` (rows that can only return their stake: pushed, cancelled, or rollbackable live singles), and `PathDrop`s for cancellations, pushes, quarter-ball halves, and live rollbacks. `LeafEventStaircase` projects every ML / spread / total / SGP row on one `(operator, event, period)` onto a stack-local Margin x Total staircase (up to `12 x 12` cuts), so multi-line NBA/NFL games net in a single op. Rollback windows are evaluated at the session's `started_at`.
-- `finalize_proof_session` (`145`) verifies full book coverage and updates `encumbrance = min(encumbrance, (running_total_c + added_since).saturating_sub(paid_since))` so trading never pauses during proof verification. Stale/abandoned sessions are cancelled via `abort_proof_session` (`146`).
+- Every fill/settle/rollback appends an `O(1)` rolling SHA-256 commitment (`log_hash`, `seq`, `open_total_payout`, `cum_payout_added`, `cum_payouts_paid`) to `MmEncumbrancePda` (191 B) and unconditionally emits a structured `NV1L` v2 `sol_log_data` event (`94 B` for `REMOVE`; `96 + 67 * num_legs` bytes for `ADD`; `128 + 67 * num_legs` bytes for `LOG_OP_ROLLBACK`, up to 40 legs; each canonical leg carries its `u64` `rollback_deadline`) even when `feature = "log"` is disabled on mainnet. Fills add the full `stake + reserved_profit` to encumbrance; settles decrement `encumbrance` only by the actual payout transferred out of the liability ATA (`0` on losses), guaranteeing settlement-order solvency.
+- An off-chain solver (`portfolio_prover/` / `spamm-prover` CLI & daemon) hydrates `BookMirror` directly from on-chain `ActiveBookRowsPda` (`17`) + `ActiveBookLegsPda` (`18`), indexes ordered `NV1L` deltas via RPC (`getSignaturesForAddress` + `getTransaction`), verifies `fold_log_hash` / `fold_rollback_log_hash` locally, snapshots the vault (`140`), replays packed `DeltaOp`s (`141` single-tx or `147–149` multi-tx staged; ops `0..=4` including `ROLLBACK_EXISTING` / `ROLLBACK_NEW`), opens a temporary `ProofSessionPda` (`19`, via `142`), partitions live rows into `<= 256`-row islands (`143`, cluster-aware for oversized components), and streams CU-chunked DFS `TreeOp`s (`144`: `SplitMarket`, `LeafSum`, `LeafCliques`, `LeafEventGrid`, `LeafEventStaircase`, `LeafFightGrid`) tracking `full_mask`, `mod_mask`, `stake_only_mask` (rows that can only return their stake: pushed, cancelled, or rollbackable live singles), and `PathDrop`s for cancellations, pushes, quarter-ball halves, and live rollbacks. `LeafEventStaircase` projects every ML / spread / total / SGP row on one `(operator, event, period)` onto a stack-local Margin x Total staircase (up to `12 x 12` cuts), so multi-line NBA/NFL games net in a single op. Rollback windows are evaluated at the session's `snap_ts`.
+- `finalize_proof_session` (`145`, 15 accounts) verifies full book coverage, updates `encumbrance = min(encumbrance, (running_total_c + added_since).saturating_sub(paid_since))` so trading never pauses during proof verification, and pulls any post-rollback collateral shortfall (`next_enc - liability_balance`) from the MM collateral ATA via `fill_parlay_rfq` CPI. Stale/abandoned sessions are cancelled via `abort_proof_session` (`146`).
 - Benchmarks (Mollusk `ix_portfolio_realistic_weekend`, 60 games, 1,056 bets): the MM-funded share of collateral (requirement minus pooled open stake) drops by **84.1%** when the whole slate is proved at once and by **81.4% / 86.8% / 86.6%** across the three settlement waves; measured on total payout (stakes included) the requirement drops by 53–56%. A multi-line NFL game (ML, -3.0, -3.5, -6.5, 44.5, 47.5 + SGPs) nets to its exact worst case with one `LeafEventStaircase` op in about 61k CU.
 - Run the standalone prover via `cargo run --manifest-path portfolio_prover/Cargo.toml --bin spamm-prover -- <run|daemon|plan>` (`run --once`, multi-vault `daemon --config vaults.json`, or `plan --json` for TypeScript/Bun bots using `aggregator/sdk/ts`).
 
@@ -984,7 +986,7 @@ Offer expiry is unix seconds; the tx must land before it. In practice set it abo
 | Parlay Bet PDA Accounts | 2 | ["parlay", user_address, bet_id] | header + `num_legs` live `ParlayLegWire`s |
 | MM List PDA | 3 | ["mm_list"] | created in init_program, used by clients to find SPAMMs to reach for quotes |
 | Config PDA | 4 | ["config"] | 1,067 B; status, authority, live_cashout_delay, live_rollback_bucket_secs, and up to 32 approved netting operators |
-| MM Encumbrance PDA | 5 | ["encumbrance", mm_program_address, mint] | 179 B; `encumbrance`, `open_cashout_tickets`, `portfolio_mode`, and Mode 1 rolling log + snapshot state |
+| MM Encumbrance PDA | 5 | ["encumbrance", mm_program_address, mint] | 191 B; `encumbrance`, `open_cashout_tickets`, `portfolio_mode`, and Mode 1 rolling log + snapshot state |
 | MM Liability Token Account | n/a | ATA(encumbrance_pda, mint) | authority is the MM Encumbrance PDA |
 | MM Netting PDA | 6 | ["netting", mm_program_address, event_id, period, operator, mint] | Mode 0 grid/staircase (`FixedScorelineGrid`, `Dynamic2DStaircase`, or `Separate1DStaircases`) |
 | Cashout Escrow PDA | 7 | ["cashout_escrow", user_address, orig_bet_id, is_parlay] | live cashout delay escrow; holds payment until claim/revert |
@@ -994,11 +996,13 @@ Offer expiry is unix seconds; the tx must land before it. In practice set it abo
 | Freebet PDA | 11 | ["freebet", auth, mint, freebet_id] | Available/Used voucher; trailing MM whitelist (`num_mms == 0` = any MM) then operator whitelist (`num_operators == 0` = any operator) |
 | Boost PDA | 12 | ["boost", auth, mint, boost_id] | Same voucher shape as a freebet, plus `boost_bps` |
 | MM Info PDA | 13 | ["mm_info", mm_program_address] | created in `register_mm`; `blacklisted`, `open_vaults`, 20 lines of `(expiry, maker_salt)`, and per-MM CPI signer |
-| Event Result PDA | 14 | ["event_result", operator, event_id, period] | 11 B write-once final score or `Cancelled` for all score-derived markets on `(operator, event, period)` |
-| Market Result PDA | 15 | ["market_result", operator, event_id, player_le, mkt_le, period] | 8 B write-once outcome for player props and non-score markets (including Soccer To Qualify `mkt 0`) |
+| Event Result PDA | 14 | ["event_result", operator, event_id, period] | 15 B write-once final score or `Cancelled` for all score-derived markets on `(operator, event, period)` |
+| Market Result PDA | 15 | ["market_result", operator, event_id, player_le, mkt_le, period] | 12 B write-once outcome for player props and non-score markets (including Soccer To Qualify `mkt 0`) |
+| Event Seq PDA | 16 | ["event_seq", operator, event_id] | Strictly append-only `(seq: u16, max_valid_ts: u64)` cutoffs; live bets with `timestamp > max_valid_ts` or skipped `seq` fail settle with `BetOutsideValidSeqRange` until rolled back |
 | Active Book Rows PDA | 17 | ["active_book_rows", mm_program, mint] | Mode 1 header + canonical `BookRow` array (`64 B` each) |
-| Active Book Legs PDA | 18 | ["active_book_legs", mm_program, mint] | Mode 1 compact `BookLeg` pool (`32 B` each, including the leg's `rollback_deadline`) |
-| Proof Session PDA | 19 | ["proof_session", mm_program, mint] | 4,546 B temporary Mode 1 streaming DFS verification state (`24 × 144 B` `StackFrame`s) |
+| Active Book Legs PDA | 18 | ["active_book_legs", mm_program, mint] | Mode 1 compact `BookLeg` pool (`36 B` each, including the leg's `u64` `rollback_deadline`) |
+| Proof Session PDA | 19 | ["proof_session", mm_program, mint] | 4,554 B temporary Mode 1 streaming DFS verification state (`24 × 144 B` `StackFrame`s) |
+| Delta Stage PDA | 20 | ["delta_stage", mm_program, mint] | Temporary multi-tx Mode 1 delta staging buffer (`147–149`) |
 | Issuer Token Account | n/a | ATA(promo_issuer_pda, mint) | one per mint; funds freebet stake at fill and boost profit at settle |
 
 ## Aggregator Instructions
@@ -1039,6 +1043,7 @@ The first byte of aggregator instruction `data` selects the handler.
 | 104 | `rollback_bet` |
 | 105 | `apply_results_to_parlay` |
 | 106 | `close_old_result` |
+| 107 | `post_event_seq` |
 | 110 | `settle_bet` |
 | 111 | `settle_parlay` |
 | 112 | `settle_freebet` |
@@ -1046,6 +1051,7 @@ The first byte of aggregator instruction `data` selects the handler.
 | 114 | `settle_boosted_bet` |
 | 115 | `settle_boosted_parlay` |
 | 130 | `create_netting_account` |
+| 131 | `crank_live_netting` |
 | 133 | `close_netting_account` |
 | 134 | `set_netting_operator_approved` |
 | 135 | `set_vault_portfolio_mode` |
@@ -1059,6 +1065,9 @@ The first byte of aggregator instruction `data` selects the handler.
 | 144 | `step_verify_tree` |
 | 145 | `finalize_proof_session` |
 | 146 | `abort_proof_session` |
+| 147 | `stage_log_delta` |
+| 148 | `commit_staged_deltas` |
+| 149 | `abort_delta_stage` |
 | 150 | `withdraw_from_liability_account` |
 | 160 | `init_freebet_issuer` |
 | 161 | `remove_freebet_issuer` |
@@ -1075,8 +1084,6 @@ The first byte of aggregator instruction `data` selects the handler.
 | 203 | `get_cashout_quote_proxy` |
 | 204 | `get_parlay_cashout_quote_proxy` |
 | 220 | `message` |
-| 250 | `migrate_mm_encumbrance` |
-| 251 | `migrate_config_pda` |
 | 254 | `write_arbitrary_data` |
 | 255 | `force_close_pda` |
 
@@ -1241,7 +1248,7 @@ Accounts (**4**):
 | 2 | mm program | readonly | Must be executable |
 | 3 | mm info pda | writable | Seeds `["mm_info", mm_program]` |
 
-`mm_info` layout (244 bytes): discriminator **13**, `bump: u8`, `blacklisted: u8`, `open_vaults: u8`, then **20** lines of packed `(expiry: u32, maker_salt: u64)`. Empty RFQ salt slots use `expiry == 0`.
+`mm_info` layout (324 bytes): discriminator **13**, `bump: u8`, `blacklisted: u8`, `open_vaults: u8`, then **20** lines of packed `(expiry: u64, maker_salt: u64)`. Empty RFQ salt slots use `expiry == 0`.
 
 ### set_live_cashout_delay
 
@@ -1387,7 +1394,7 @@ Data:
 struct IssueFreebetIxData {
    discriminator: u8, // 165
    freebet_id: u32,   // must be > 0
-   expiry: u32,       // unix seconds; must be > now
+   expiry: u64,       // unix seconds; must be > now
    amount: u64,
    min_odds_scaled: u32,
    max_odds_scaled: u32,
@@ -1447,7 +1454,7 @@ Data:
 struct IssueBoostIxData {
    discriminator: u8, // 167
    boost_id: u32,     // must be > 0
-   expiry: u32,       // unix seconds; must be > now
+   expiry: u64,       // unix seconds; must be > now
    max_stake: u64,
    min_odds_scaled: u32,
    max_odds_scaled: u32,
@@ -1621,7 +1628,7 @@ struct FillRfqBetIxData {
    event_state_sequence: u16,
    event_game_state: EventGameState,
    max_stake: u64,        // signed amount offered by the mm; max offered by the mm
-   offer_expiry: u32,        // unix seconds; tx must execute before this
+   offer_expiry: u64,        // unix seconds; tx must execute before this
    maker_salt: u64,          // unique per offer; consumed into mm_info
    signature: [u8; 64],
 }
@@ -1679,7 +1686,7 @@ struct FillRfqParlayIxHeader {
    amount: u64,
    odds_scaled: u32,
    max_stake: u64,
-   offer_expiry: u32,
+   offer_expiry: u64,
    maker_salt: u64,
    num_legs: u8,
    legs: [ParlayLegQuoted; num_legs],
@@ -1723,10 +1730,10 @@ Then the MM (**7**):
 
 Discriminator: **90**
 
-Auction cashout of an open single-bet ticket. CPIs each MM’s `get_cashout_quote`, picks the best **payment**, then pays that amount to the dest (user ATA pregame, or escrow ATA when live delay applies): the aggregator spends **free** tokens on the filling MM’s liability ATA first (`balance − max(encumbrance, 0)`), then CPIs `fill_cashout_quote` with `amount_to_send` = remainder from the MM token ATA (CPI still runs when remainder is 0). Dest must rise by the **full** quoted payment. Novates the cashed slice onto a **Cashout Account** owned by the filling MM. Encumbrance is not written.
+Auction cashout of an open single-bet ticket. CPIs each MM’s `get_cashout_quote`, picks the best **payment**, then pays that amount to the dest (user ATA pregame, or escrow ATA when live delay applies): the aggregator spends **free** tokens on the filling MM’s liability ATA first (`balance − max(encumbrance, 0)`), then CPIs `fill_cashout_quote` with `amount_to_send` = remainder from the MM token ATA (CPI still runs when remainder is 0). Dest must rise by the **full** quoted payment. Novates the cashed slice onto a **Cashout Account** owned by the filling MM. On pregame self-fills, the aggregator runs the MM CPI first (read-only netting preview so failing/underpaying candidates leave state untouched), then unwinds the self-filled slice (Mode 0 `NettingPda`, Mode 1 `NV1L REMOVE` with `min(next_enc, next_open)` cap, or unnetted drop), frees the liability balance, and burns the slice (zeroing the slot in place on multi-filler bets, or skipping `CashoutAccount` creation and `open_cashout_tickets` bump on full self-fills).
 
 - **Pregame** (market `is_pregame` and both ticket and quoted event sequence `< 2`): payment is sent immediately to the user; full cashout closes the original bet; partial leaves remaining stake `Pending`.
-- **Live** (not pregame, or either sequence ≥ 2): payment lands in a **Cashout Escrow** for `live_cashout_delay` seconds (configured on the aggregator config PDA). Full cashout sets original `result = CashedOut (9)`; claim closes escrow (+ original if still `CashedOut`). `RolledBack` on original or cashout → claim fails with `CashoutMustRevert`; use `revert_cashout`.
+- **Live** (not pregame, or either sequence ≥ 2): payment lands in a **Cashout Escrow** for `live_cashout_delay` seconds (configured on the aggregator config PDA). Full cashout sets original `result = CashedOut (9)`; claim closes escrow (+ original if still `CashedOut`) and unwinds deferred self-fill slices. `RolledBack` on original or cashout → claim fails with `CashoutMustRevert`; use `revert_cashout`.
 - Quoted `event_state_sequence` must be **≥** the original ticket (or per-leg) sequence (`InvalidInstructionData` if older).
 
 Data:
@@ -1742,7 +1749,7 @@ struct FillCashoutIxData {
 }
 ```
 
-Accounts (**16** fixed, then **8 × N** MM blocks; `N` ≤ `MAX_NUMBER_OF_MMS` **(5)**):
+Accounts (**16** fixed, then **9 × N** MM blocks; `N` ≤ `MAX_NUMBER_OF_MMS` **(5)**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -1774,7 +1781,8 @@ Then for each MM:
 | 4 | mm encumbrance pda | writable | |
 | 5 | mm liability token account | writable | |
 | 6 | mm token account | writable | |
-| 7 | mm info pda | readonly | Seeds `["mm_info", mm_program]`; checked `!blacklisted` and signs fill CPI |
+| 7 | mm info pda | writable | Seeds `["mm_info", mm_program]`; checked `!blacklisted` and signs fill CPI |
+| 8 | mm netting pda | writable | Mode 0 netting PDA if netted self-fill, else system program |
 
 ### fill_parlay_cashout
 
@@ -1861,7 +1869,7 @@ struct FillRfqCashoutIxData {
    amount: u64,
    min_payout: u64,
    max_payment: u64,   // signed full cash; payment dest must rise by this
-   offer_expiry: u32,
+   offer_expiry: u64,
    maker_salt: u64,
    event_state_sequence: u16,
    event_game_state: EventGameState,
@@ -1890,7 +1898,7 @@ Accounts (**16** fixed):
 | 14 | system program | readonly | |
 | 15 | clock sysvar | readonly | |
 
-Then the MM (**8**):
+Then the MM (**9**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -1902,6 +1910,7 @@ Then the MM (**8**):
 | 5 | mm liability token account | writable | |
 | 6 | mm token account | writable | |
 | 7 | mm info pda | writable | Seeds `["mm_info", mm_program]`; checked `!blacklisted`, consumes `maker_salt`, signs fill CPI |
+| 8 | mm netting pda | writable | Mode 0 netting PDA if netted self-fill, else system program |
 
 ### fill_rfq_parlay_cashout
 
@@ -1924,7 +1933,7 @@ struct FillRfqParlayCashoutIxData {
    amount: u64,
    min_payout: u64,
    max_payment: u64,
-   offer_expiry: u32,
+   offer_expiry: u64,
    maker_salt: u64,
    num_legs: u8,      // 2..=MAX_RFQ_PARLAY_LEGS (40)
    snapshots: [CashoutSnapshot; num_legs],
@@ -1953,7 +1962,7 @@ Accounts (**16** fixed):
 | 14 | system program | readonly | |
 | 15 | clock sysvar | readonly | |
 
-Then the MM (**6** — no per-leg PDAs):
+Then the MM (**7** — no per-leg PDAs):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -1969,11 +1978,11 @@ Then the MM (**6** — no per-leg PDAs):
 
 Discriminator: **94**
 
-Permissionless claim after `config.live_cashout_delay` seconds. Closes escrow ATA → user ATA and escrow PDA → `rent_recipient` (must equal stored `escrow.feepayer`). If original ticket `result == CashedOut`, closes the original bet PDA. Fails with `CashoutDelayNotElapsed` too early; `CashoutMustRevert` if original or cashout is `RolledBack`.
+Permissionless claim after `config.live_cashout_delay` seconds. Closes escrow ATA → user ATA and escrow PDA → `rent_recipient` (must equal stored `escrow.feepayer`). If original ticket `result == CashedOut`, closes the original bet PDA. Also unwinds deferred live self-fill slices (Mode 0 `NettingPda` grid/SGP, Mode 1 `NV1L REMOVE` with `min(next_enc, next_open)` cap, or unnetted drop), closing `cashout_pda` and decrementing `open_cashout_tickets` on full self-fills or zeroing the self-filled slot in place on multi-filler single bets. Fails with `CashoutDelayNotElapsed` too early; `CashoutMustRevert` if original or cashout is `RolledBack`.
 
 Data: `None`
 
-Accounts:
+Accounts (**16**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -1985,12 +1994,14 @@ Accounts:
 | 5 | escrow pda | writable | |
 | 6 | escrow ata | writable | |
 | 7 | original bet pda | writable | Closed if result is `CashedOut` |
-| 8 | cashout pda | readonly | Used to detect `RolledBack` |
+| 8 | cashout pda | writable | `RolledBack` blocks claim; closed on full self-fill, zeroed in place on partial |
 | 9 | config pda | readonly | |
 | 10 | mint | readonly | |
 | 11 | token program | readonly | |
 | 12 | system program | readonly | |
 | 13 | clock sysvar | readonly | Delay elapsed check |
+| 14 | mm encumbrance pda | writable | `escrow.market_maker` encumbrance PDA for `escrow.mint` |
+| 15 | mm netting pda | writable | Mode 0 netting PDA if netted self-fill, else system program |
 
 ### revert_cashout
 
@@ -2278,7 +2289,7 @@ struct ProxyCashoutQuoteData {
 
 Discriminator: **102**
 
-Creates a write-once `EventResultPda` (`["event_result", operator, event_id, period]`, 11 B) holding the final `(home_score, away_score)` or `Cancelled` status for all score-derived markets on `(operator, event_id, period)`. Re-posting fails with `ResultAlreadyPosted`.
+Creates a write-once `EventResultPda` (`["event_result", operator, event_id, period]`, 15 B) holding the final `(home_score, away_score)` or `Cancelled` status for all score-derived markets on `(operator, event_id, period)`. Re-posting fails with `ResultAlreadyPosted`.
 
 Data (`PostEventResultIxData`, 49 B): `event_id: EventId`, `operator: Address`, `period: u8`, `status: u8 (1=Final, 2=Cancelled)`, `home_score: u16`, `away_score: u16`.
 
@@ -2288,7 +2299,7 @@ Accounts (**6**): `authority` (ws; `operator` or `config.authority`), `config_pd
 
 Discriminator: **103**
 
-Creates a write-once `MarketResultPda` (`["market_result", operator, event_id, player_le, mkt_le, period]`, 8 B) for player props and non-score markets (including Soccer To Qualify `mkt 0`). Rejects markets governed by `EventResultPda`.
+Creates a write-once `MarketResultPda` (`["market_result", operator, event_id, player_le, mkt_le, period]`, 12 B) for player props and non-score markets (including Soccer To Qualify `mkt 0`). Rejects markets governed by `EventResultPda`.
 
 Data (`PostMarketResultIxData`, 56 B): `event_id: EventId`, `operator: Address`, `player: u64`, `mkt: u16`, `period: u8`, `status: u8 (1=Resolved, 2=Cancelled, 3=Push, 4=HalfWin)`, `winning_side: u8`.
 
@@ -2302,11 +2313,14 @@ Marks a **live** (`!market_id.is_pregame`) single bet/cashout or live parlay leg
 
 Data: empty for single bet / cashout; `[leg_idx_0, ...]` (`1..=N` bytes) for parlay / cashout-parlay.
 
-Accounts (**4 + 3F**): `authority` (rs; `operator` or `config.authority`), `config_pda` (ro), `ticket_account` (rw), `clock_sysvar` (ro), then one `(mm_program (ro), mm_encumbrance_pda (rw), mm_liability_token_account (ro))` triple per active filler. The triples are required whenever a filler is Mode 1 and the ticket has a finite `rollback_deadline` (optional for Mode 0 or already-infinite deadlines).
+Accounts (**4 + 3F** or **4 + 4F**): `authority` (rs; `operator` or `config.authority`), `config_pda` (ro), `ticket_account` (rw), `clock_sysvar` (ro), then per active filler either a 3-account triple `(mm_program (ro), mm_encumbrance_pda (rw), mm_liability_token_account (ro))` or a 4-account group adding `mm_netting_pda (rw)` (required when restoring a `mode0_live_cranked` Mode 0 ticket; pass `SYSTEM_ID` for non-cranked fillers). Trailing filler accounts are required whenever `rollback_deadline` is finite (`!= u64::MAX`).
+
+Mode 0 behaviour:
+- If `mode0_live_cranked == true`, restores the live-rollback reserve on `mm_netting_pda`, bumps encumbrance, enforces `liability_ata >= new_encumbrance` (`LateRollbackInsufficientBuffer`), clears `mode0_live_cranked`, and pins `rollback_deadline = u64::MAX`.
 
 Mode 1 behaviour:
-- **On time** (`now <= rollback_deadline`): the ticket is re-keyed (`REMOVE` + `ADD` with `rollback_deadline = u32::MAX`) with zero encumbrance bump, because every proof inside the window already reserved the rollback.
-- **Late** (`now > rollback_deadline`, Option 2): the same re-key, plus an encumbrance bump (the stake for singles; `stake + mod_max` or the full payout for parlays) added to `cum_payout_added`. The MM liability ATA must hold at least the new encumbrance, else the instruction fails with `LateRollbackInsufficientBuffer` (`49`).
+- **On time** (`now <= rollback_deadline`): emits atomic `LOG_OP_ROLLBACK` (`3`) re-keying the ticket to `rollback_deadline = u64::MAX` with zero encumbrance bump, because every proof inside the window already reserved the rollback.
+- **Late** (`now > rollback_deadline`): emits atomic `LOG_OP_ROLLBACK` (`3`), bumps encumbrance (the stake for singles; `stake + mod_max` or the full payout for parlays) and adds the bump to `cum_payout_added`. Any resulting shortfall is pulled from the MM collateral ATA on `finalize_proof_session`.
 
 ### apply_results_to_parlay
 
@@ -2322,11 +2336,21 @@ Accounts (**2 + K**): `config_pda` (ro), `parlay_account` (rw), then `K` readonl
 
 Discriminator: **106**
 
-Closes an `EventResultPda` or `MarketResultPda` after `RESULT_PDA_HOLD_OPEN_HOURS` (72 hours) and returns rent to `config.authority`. Strictly gated to `config.authority`.
+Closes an `EventResultPda`, `MarketResultPda`, or `EventSeqPda` after `RESULT_PDA_HOLD_OPEN_HOURS` (72 hours) and returns rent to `config.authority`. Strictly gated to `config.authority`.
 
 Data: `None`
 
 Accounts (**5**): `authority` (ws), `config_pda` (ro), `result_pda` (rw), `clock_sysvar` (ro), `system_program` (ro).
+
+### post_event_seq
+
+Discriminator: **107**
+
+Creates or strictly appends sorted `(seq: u16, max_valid_ts: u64)` cutoffs to `EventSeqPda` (`["event_seq", operator, event_id]`, disc `16`, max `512` entries). Incoming `seq` values must be strictly ascending and greater than the existing tail `seq` (gaps are allowed for skipped/invalid sequences). Live bets whose `timestamp > max_valid_ts` for their `event_state_sequence` (or whose `seq` was skipped) are rejected at settle time with `BetOutsideValidSeqRange` (`50`) until rolled back.
+
+Data (`43 + 10 × N` B): `event_id: EventId`, `operator: Address`, then `[EventSeqEntry { seq: u16, max_valid_ts: u64 }; N]` (`N >= 1`).
+
+Accounts (**6**): `authority` (ws; `operator` or `config.authority`), `config_pda` (ro), `event_seq_pda` (rw), `rent_sysvar` (ro), `system_program` (ro), `clock_sysvar` (ro).
 
 `BetResult` values:
 
@@ -2353,7 +2377,7 @@ Called by **anyone** to settle a single bet or cashout ticket. Evaluates the tic
 
 Data: `None`
 
-Accounts (fixed prefix, **11**):
+Accounts (fixed prefix, **12**):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -2368,6 +2392,7 @@ Accounts (fixed prefix, **11**):
 | 8 | cashout escrow pda | readonly | Must be unused for this ticket |
 | 9 | dest encumbrance | writable on cashout | Filling MM encumbrance on cashout settle; else system program |
 | 10 | result pda | readonly | `EventResultPda` / `MarketResultPda`, or system program if `RolledBack` |
+| 11 | event seq pda | readonly | `EventSeqPda` for live non-`RolledBack` bets; else system program |
 
 Then for each filler (**5** each). Pass only live fillers — no padded unused slots.
 
@@ -2387,7 +2412,7 @@ Called by **anyone** to settle a folded parlay/cashout-parlay, or to settle a st
 
 Data: empty for already-folded tickets, or 1 byte `[losing_leg_idx]` for early-loss fast path.
 
-Accounts (**16**):
+Accounts (**16 + E**, where `E` is the count of deduped `EventSeqPda`s for live non-`RolledBack` legs in leg order — or `1` for a live early-loss leg):
 
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
@@ -2407,12 +2432,13 @@ Accounts (**16**):
 | 13 | dest encumbrance | writable on cashout | Filling MM encumbrance on cashout settle; else system program |
 | 14 | mm netting pda | writable if SGP-netted, else readonly | Mode 0 SGP netting PDA if netted; else system program |
 | 15 | result pda | readonly | Losing leg's Result PDA on early-loss fast path; else system program |
+| 16.. | event seq pdas | readonly | Deduped `EventSeqPda` per live non-`RolledBack` `(operator, event_id)` in leg order (or 1 for live early-loss leg) |
 
 ### settle_freebet
 
 Discriminator: **112**
 
-Requires `promo_type == PROMO_FREEBET`. Stake goes to the **issuer ATA** on win; profit goes to **user ATA**. Fixed prefix is **14** accounts (same as `settle_bet` plus the issuer and freebet accounts, with `result_pda` readonly at index `13`), followed by **5 × N** filler accounts.
+Requires `promo_type == PROMO_FREEBET`. Stake goes to the **issuer ATA** on win; profit goes to **user ATA**. Fixed prefix is **15** accounts (same as `settle_bet` plus the issuer and freebet accounts, with `result_pda` readonly at index `13` and `event_seq_pda` readonly at index `14`), followed by **5 × N** filler accounts.
 
 Data: `None`
 
@@ -2420,13 +2446,13 @@ Data: `None`
 
 Discriminator: **113**
 
-**19** accounts (`settle_parlay`'s accounts plus the issuer and freebet accounts, with `mm_netting_pda` at index `17` and `result_pda` at index `18`). Data: empty or 1-byte `[losing_leg_idx]` for early-loss fast path.
+**19 + E** accounts (`settle_parlay`'s accounts plus the issuer and freebet accounts, with `mm_netting_pda` at index `17`, `result_pda` at index `18`, and trailing deduped live `event_seq_pdas` from index `19`). Data: empty or 1-byte `[losing_leg_idx]` for early-loss fast path.
 
 ### settle_boosted_bet
 
 Discriminator: **114**
 
-Same shape as `settle_freebet` (**14** fixed including `result_pda` at index `13`, then **5 × N** fillers), with `boost_pda` in the freebet slot.
+Same shape as `settle_freebet` (**15** fixed including `result_pda` at index `13` and `event_seq_pda` at index `14`, then **5 × N** fillers), with `boost_pda` in the freebet slot.
 
 Data: `None`
 
@@ -2434,7 +2460,7 @@ Data: `None`
 
 Discriminator: **115**
 
-Same **19** accounts and 0/1-byte early-loss data as `settle_freebet_parlay`, with `boost_pda` in the freebet slot.
+Same **19 + E** accounts and 0/1-byte early-loss data as `settle_freebet_parlay`, with `boost_pda` in the freebet slot.
 
 ### freebet_fill_bet
 
@@ -2568,7 +2594,7 @@ struct FreebetFillRfqBetIxData {
    event_state_sequence: u16,
    event_game_state: EventGameState,
    max_stake: u64,
-   offer_expiry: u32,
+   offer_expiry: u64,
    maker_salt: u64,
    signature: [u8; 64],
 }
@@ -2621,7 +2647,7 @@ struct FreebetFillRfqParlayIxData {
    amount: u64,
    odds_scaled: u32,
    max_stake: u64,
-   offer_expiry: u32,
+   offer_expiry: u64,
    maker_salt: u64,
    num_legs: u8,
    legs: [ParlayLegQuoted; num_legs],
@@ -2725,9 +2751,19 @@ Discriminator: **130**
 
 Creates a Mode 0 netting PDA (`["netting", mm_program, event_id, period, operator, mint]`) for a vault in `portfolio_mode == 0`. Requires `operator` to be on `config.netting_operators`.
 
-Data (`CreateNettingIxData`, 77 B): `event_id: EventId`, `period: u8`, `operator: Address`, `mint: Address`, `netting_kind: u8 (1=FixedScorelineGrid, 2=Dynamic2DStaircase, 3=Separate1DStaircases)`.
+Data (`CreateNettingIxData`, 77 B): `event_id: EventId`, `period: u8`, `operator: Address`, `mint: Address`, `netting_kind: u8 (1=FixedScorelineGrid, 2=Dynamic2DStaircase, 3=Separate1DStaircases, 4=FightGrid)`.
 
 Accounts (**8**): `mm_admin` (ws), `mm_program` (ro), `mm_config_pda` (ro), `config_pda` (ro), `mm_encumbrance_pda` (ro), `netting_pda` (rw), `rent_sysvar` (ro), `system_program` (ro).
+
+### crank_live_netting
+
+Discriminator: **131**
+
+Permissionlessly drops the live-rollback reserve on Mode 0 `NettingPda`s for a live single `Bet` or `Cashout` ticket once `now > rollback_deadline`. Subtracts `2 * stake` from `Lost` cells and `stake` from `HalfLost` cells (`2x` half-atoms), lowers encumbrance by `old_peak - new_peak`, and sets `mode0_live_cranked = true` (leaving `rollback_deadline` intact for any Mode 1 co-fillers). Rejects pregame, already-cranked, non-pending, or zero-eligible-filler tickets.
+
+Data: `None`
+
+Accounts (**2 + 3F**, where `F >= 1` is the count of active Mode 0 netted fillers): `ticket_account` (rw), `clock_sysvar` (ro), then per active Mode 0 netted filler: `(mm_program (ro), mm_encumbrance_pda (rw), mm_netting_pda (rw))`.
 
 ### close_netting_account
 
@@ -2739,14 +2775,13 @@ Data (`NettingScopeIxData`, 76 B): `event_id: EventId`, `period: u8`, `operator:
 
 Accounts (**5**): `mm_admin` (ws), `mm_program` (ro), `mm_config_pda` (ro), `netting_pda` (rw), `system_program` (ro).
 
-### Mode 1 & Vault Admin Instructions (`134–138`, `140–146`, `250–251`)
+### Mode 1 & Vault Admin Instructions (`134–138`, `140–149`)
 
 - **`134` `set_netting_operator_approved`:** Aggregator authority approves/revokes an operator on `ConfigPda.netting_operators` (2 accounts: `authority`, `config_pda`; data: `operator (32B) + approved (u8)`).
 - **`135` `set_vault_portfolio_mode`:** MM admin switches an empty `(mm, mint)` vault between Mode 0 (`0`) and Mode 1 (`1`) (7 accounts; data: `u8`).
 - **`136` `grow_active_book` / `137` `compact_active_book` / `138` `close_active_book`:** Lazily allocate/realloc (`≤ 10,240 B`/tx), compact dead rows, and close empty `ActiveBookRowsPda` + `ActiveBookLegsPda`.
-- **`140` `snapshot_portfolio` / `141` `apply_log_delta`:** Freeze `(seq, log_hash, cum_payout_added, cum_payouts_paid)` on `MmEncumbrancePda` and replay packed `DeltaOp`s into the Active Book.
-- **`142` `start_proof_session` / `143` `start_island` / `144` `step_verify_tree` / `145` `finalize_proof_session` / `146` `abort_proof_session`:** Lock the synced Active Book, stream DFS verification (`SplitMarket`, `LeafSum`, `LeafCliques`, `LeafEventGrid`, `LeafEventStaircase`) across islands, and apply the async catch-up encumbrance update on finalize.
-- **`250` `migrate_mm_encumbrance` / `251` `migrate_config_pda`:** Temporary state-preserving account resize migrations for pre-overhaul devnet accounts.
+- **`140` `snapshot_portfolio` / `141` `apply_log_delta` / `147` `stage_log_delta` / `148` `commit_staged_deltas` / `149` `abort_delta_stage`:** Freeze `(seq, log_hash, cum_payout_added, cum_payouts_paid, snap_ts)` on `MmEncumbrancePda` and replay packed `DeltaOp`s (`0` ADD_EXISTING, `1` ADD_NEW, `2` REMOVE, `3` ROLLBACK_EXISTING, `4` ROLLBACK_NEW) into the Active Book (single-tx or multi-tx staged via `DeltaStagePda`).
+- **`142` `start_proof_session` / `143` `start_island` / `144` `step_verify_tree` / `145` `finalize_proof_session` / `146` `abort_proof_session`:** Lock the synced Active Book, stream DFS verification (`SplitMarket`, `LeafSum`, `LeafCliques`, `LeafEventGrid`, `LeafEventStaircase`, `LeafFightGrid`) across islands, apply the async catch-up encumbrance update on finalize (15 accounts; pulls any post-rollback shortfall from MM collateral ATA via `fill_parlay_rfq` CPI), or abort stale sessions.
 
 ### withdraw_from_liability_account
 
@@ -2894,6 +2929,8 @@ Failures a client is expected to branch on return `ProgramError::Custom(code)`. 
 | 46 | `ProofCoverageIncomplete` | Not every live row in `ActiveBookRowsPda` was covered by an island |
 | 47 | `ProofStackOverflow` | DFS proof stack exceeded `MAX_STACK_DEPTH` or underflowed |
 | 48 | `MarketNotSplittable` | Target market cannot be split with `SplitMarket` |
+| 49 | `LateRollbackInsufficientBuffer` | Late rollback after `rollback_deadline` requires vault buffer covering the new encumbrance |
+| 50 | `BetOutsideValidSeqRange` | Live bet timestamp exceeds `max_valid_ts` for its `event_state_sequence` (or `seq` was skipped) in `EventSeqPDA` |
 
 ## Tests
 

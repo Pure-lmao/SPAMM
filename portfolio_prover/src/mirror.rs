@@ -7,15 +7,16 @@ use std::fmt;
 use pinocchio::Address;
 use spamm_aggregator::{
    instructions::portfolio::snapshot_and_delta::{
-      DELTA_OP_ADD_EXISTING, DELTA_OP_ADD_NEW, DELTA_OP_REMOVE,
+      DELTA_OP_ADD_EXISTING, DELTA_OP_ADD_NEW, DELTA_OP_REMOVE, DELTA_OP_ROLLBACK_EXISTING,
+      DELTA_OP_ROLLBACK_NEW,
    },
    state::{
       ACTIVE_BOOK_HEADER_LEN, ACTIVE_BOOK_LEGS_DISCRIMINATOR, ACTIVE_BOOK_LEGS_HEADER_LEN,
       ACTIVE_BOOK_ROWS_DISCRIMINATOR, ActiveBookHeader, ActiveBookLegsHeader, BOOK_LEG_LEN,
       BOOK_ROW_FLAG_IS_MULTI_EVENT, BOOK_ROW_FLAG_IS_PARLAY, BOOK_ROW_LEN, BookLeg, BookRow,
-      EventId, LOG_OP_ADD, LOG_OP_REMOVE, MAX_BOOK_OPERATORS, TICKET_KIND_PARLAY,
+      EventId, LOG_OP_ADD, LOG_OP_REMOVE, LOG_OP_ROLLBACK, MAX_BOOK_OPERATORS, TICKET_KIND_PARLAY,
       compute_book_row_mod_max_profit, compute_book_row_ticket_type_hash, fold_log_hash,
-      read_book_leg, read_book_operator, read_book_row,
+      fold_rollback_log_hash, read_book_leg, read_book_operator, read_book_row,
    },
 };
 use zeropod::{Layout, ZeroPod};
@@ -30,7 +31,7 @@ pub struct MirrorLegInput {
    pub period: u8,
    pub operator: Address,
    pub side: u8,
-   pub rollback_deadline: u32,
+   pub rollback_deadline: u64,
    pub odds_scaled: u32,
 }
 
@@ -85,6 +86,13 @@ pub enum DeltaEvent {
       stake: u64,
       reserved_profit: u64,
    },
+   Rollback {
+      from_ticket_type_hash: [u8; 32],
+      kind: u8,
+      stake: u64,
+      reserved_profit: u64,
+      legs: Vec<MirrorLegInput>,
+   },
 }
 
 impl DeltaEvent {
@@ -101,6 +109,13 @@ impl DeltaEvent {
             ticket_type_hash: ev.ticket_type_hash,
             stake: ev.stake,
             reserved_profit: ev.reserved_profit,
+         }),
+         LOG_OP_ROLLBACK => Ok(Self::Rollback {
+            from_ticket_type_hash: ev.from_ticket_type_hash,
+            kind: ev.kind,
+            stake: ev.stake,
+            reserved_profit: ev.reserved_profit,
+            legs: ev.legs.clone(),
          }),
          other => Err(format!("unknown NV1L op {other}")),
       }
@@ -223,7 +238,7 @@ impl BookMirror {
       let mut seen_new: HashSet<[u8; 32]> = HashSet::new();
       let mut sim_ops = self.operators.clone();
       for ev in events {
-         if let DeltaEvent::Add { kind, legs, .. } = ev {
+         if let DeltaEvent::Add { kind, legs, .. } | DeltaEvent::Rollback { kind, legs, .. } = ev {
             let mut blegs = Vec::with_capacity(legs.len());
             for l in legs {
                let op_idx = if let Some(p) = sim_ops.iter().position(|x| *x == l.operator) {
@@ -345,7 +360,7 @@ impl BookMirror {
                   });
                   self.row_by_hash.insert(tth, row_idx);
 
-                  let mut op_bytes = Vec::with_capacity(19 + legs.len() * 63);
+                  let mut op_bytes = Vec::with_capacity(19 + legs.len() * 67);
                   op_bytes.push(DELTA_OP_ADD_NEW);
                   op_bytes.push(*kind);
                   op_bytes.extend_from_slice(&stake.to_le_bytes());
@@ -393,6 +408,133 @@ impl BookMirror {
                stake,
                reserved_profit,
             } => self.apply_remove_by_hash(*ticket_type_hash, *stake, *reserved_profit),
+            DeltaEvent::Rollback {
+               from_ticket_type_hash,
+               kind,
+               stake,
+               reserved_profit,
+               legs,
+            } => {
+               let old_row_idx = *self
+                  .row_by_hash
+                  .get(from_ticket_type_hash)
+                  .expect("BookMirror::Rollback old target row must exist");
+               let mut blegs = Vec::with_capacity(legs.len());
+               for l in legs {
+                  let op_idx = self.get_or_add_op(l.operator);
+                  blegs.push(BookLeg {
+                     event_id: l.event_id,
+                     player: l.player,
+                     mkt: l.mkt,
+                     period: l.period,
+                     operator_idx: op_idx,
+                     side: l.side,
+                     rollback_deadline: l.rollback_deadline,
+                     odds_scaled: l.odds_scaled,
+                  });
+               }
+               let to_tth =
+                  compute_book_row_ticket_type_hash(*kind, &blegs, &self.operators).unwrap();
+               assert_ne!(
+                  to_tth, *from_ticket_type_hash,
+                  "BookMirror::Rollback to_tth must differ from from_tth"
+               );
+
+               // Decrement old row.
+               {
+                  let old_row = &mut self.rows[old_row_idx];
+                  old_row.stake = old_row.stake.saturating_sub(*stake);
+                  old_row.reserved_profit -= *reserved_profit;
+                  if old_row.stake == 0 && old_row.reserved_profit == 0 {
+                     old_row.modified_win_max_profit = 0;
+                  } else {
+                     let start = old_row.leg_start as usize;
+                     let end = start + old_row.num_legs as usize;
+                     let (mod_max, _) = compute_book_row_mod_max_profit(
+                        old_row.stake,
+                        old_row.reserved_profit,
+                        &self.legs[start..end],
+                     )
+                     .unwrap();
+                     old_row.modified_win_max_profit = mod_max;
+                  }
+               }
+
+               self.synced_log_hash = fold_rollback_log_hash(
+                  &self.synced_log_hash,
+                  from_ticket_type_hash,
+                  &to_tth,
+                  *stake,
+                  *reserved_profit,
+               );
+               self.synced_seq += 1;
+
+               if let Some(&new_row_idx) = self.row_by_hash.get(&to_tth) {
+                  let new_row = &mut self.rows[new_row_idx];
+                  new_row.stake += *stake;
+                  new_row.reserved_profit += *reserved_profit;
+                  let start = new_row.leg_start as usize;
+                  let end = start + new_row.num_legs as usize;
+                  let (mod_max, _) = compute_book_row_mod_max_profit(
+                     new_row.stake,
+                     new_row.reserved_profit,
+                     &self.legs[start..end],
+                  )
+                  .unwrap();
+                  new_row.modified_win_max_profit = mod_max;
+
+                  let mut op_bytes = Vec::with_capacity(21);
+                  op_bytes.push(DELTA_OP_ROLLBACK_EXISTING);
+                  op_bytes.extend_from_slice(&(old_row_idx as u16).to_le_bytes());
+                  op_bytes.extend_from_slice(&(new_row_idx as u16).to_le_bytes());
+                  op_bytes.extend_from_slice(&stake.to_le_bytes());
+                  op_bytes.extend_from_slice(&reserved_profit.to_le_bytes());
+                  op_bytes
+               } else {
+                  let leg_start = self.legs.len() as u32;
+                  self.legs.extend_from_slice(&blegs);
+                  let (mod_max, is_multi) =
+                     compute_book_row_mod_max_profit(*stake, *reserved_profit, &blegs).unwrap();
+                  let mut flags = 0u8;
+                  if *kind == TICKET_KIND_PARLAY {
+                     flags |= BOOK_ROW_FLAG_IS_PARLAY;
+                  }
+                  if is_multi {
+                     flags |= BOOK_ROW_FLAG_IS_MULTI_EVENT;
+                  }
+                  let new_row_idx = self.rows.len();
+                  self.rows.push(BookRow {
+                     ticket_type_hash: to_tth,
+                     stake: *stake,
+                     reserved_profit: *reserved_profit,
+                     modified_win_max_profit: mod_max,
+                     leg_start,
+                     num_legs: blegs.len() as u8,
+                     flags,
+                     _pad: [0u8; 2],
+                  });
+                  self.row_by_hash.insert(to_tth, new_row_idx);
+
+                  let mut op_bytes = Vec::with_capacity(21 + legs.len() * 67);
+                  op_bytes.push(DELTA_OP_ROLLBACK_NEW);
+                  op_bytes.extend_from_slice(&(old_row_idx as u16).to_le_bytes());
+                  op_bytes.push(*kind);
+                  op_bytes.extend_from_slice(&stake.to_le_bytes());
+                  op_bytes.extend_from_slice(&reserved_profit.to_le_bytes());
+                  op_bytes.push(legs.len() as u8);
+                  for l in legs {
+                     op_bytes.extend_from_slice(&l.event_id.as_wire_bytes());
+                     op_bytes.extend_from_slice(&l.player.to_le_bytes());
+                     op_bytes.extend_from_slice(&l.mkt.to_le_bytes());
+                     op_bytes.push(l.period);
+                     op_bytes.extend_from_slice(l.operator.as_ref());
+                     op_bytes.push(l.side);
+                     op_bytes.extend_from_slice(&l.rollback_deadline.to_le_bytes());
+                     op_bytes.extend_from_slice(&l.odds_scaled.to_le_bytes());
+                  }
+                  op_bytes
+               }
+            }
          };
 
          if !cur.is_empty() && cur.len() + encoded.len() > max_chunk_bytes {

@@ -125,6 +125,7 @@ fn settle_boosted_instruction(bet: Pubkey, result_pda: Pubkey) -> Instruction {
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       AccountMeta::new_readonly(result_pda, false),
+      AccountMeta::new_readonly(sys, false),
       AccountMeta::new_readonly(mm_program_id(), false),
       AccountMeta::new_readonly(mm_config_pda(), false),
       AccountMeta::new(encumbrance_pda(), false),
@@ -323,7 +324,7 @@ fn boosted_push_reinstates() {
    assert_eq!(read_token_balance(&env, &issuer_ata()), pre_i);
    let boost = decode_boost(&env);
    assert_eq!(boost.state, PromoState::Available);
-   assert_eq!(boost.expiry, 1_000 + FREEBET_REINSTATE_SECS);
+   assert_eq!(boost.expiry, 1_000 + FREEBET_REINSTATE_SECS as u64);
 }
 
 #[test]

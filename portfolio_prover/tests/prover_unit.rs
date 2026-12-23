@@ -15,11 +15,11 @@ use spamm_aggregator::{
    state::{
       ACTIVE_BOOK_HEADER_LEN, ACTIVE_BOOK_LEGS_DISCRIMINATOR, ACTIVE_BOOK_LEGS_HEADER_LEN,
       ACTIVE_BOOK_ROWS_DISCRIMINATOR, ActiveBookHeader, ActiveBookLegsHeader, BOOK_LEG_LEN,
-      BOOK_ROW_LEN, BookLeg, BookRow, EventId, LOG_OP_ADD, LOG_OP_REMOVE, MM_ENCUMBRANCE_PDA_LEN,
-      MODE1_LOG_ADD_PREFIX_LEN, MODE1_LOG_HEADER_LEN, MmEncumbrancePdaData,
-      PORTFOLIO_MODE_STREAMING, TICKET_KIND_PARLAY, TICKET_KIND_SINGLE,
-      compute_book_row_ticket_type_hash, fold_log_hash, get_or_add_book_operator, write_book_leg,
-      write_book_row,
+      BOOK_ROW_LEN, BookLeg, BookRow, EventId, LOG_OP_ADD, LOG_OP_REMOVE, LOG_OP_ROLLBACK,
+      MM_ENCUMBRANCE_PDA_LEN, MODE1_LOG_ADD_PREFIX_LEN, MODE1_LOG_HEADER_LEN,
+      MODE1_LOG_ROLLBACK_PREFIX_LEN, MmEncumbrancePdaData, PORTFOLIO_MODE_STREAMING,
+      TICKET_KIND_PARLAY, TICKET_KIND_SINGLE, compute_book_row_ticket_type_hash, fold_log_hash,
+      fold_rollback_log_hash, get_or_add_book_operator, write_book_leg, write_book_row,
    },
 };
 use zeropod::Layout;
@@ -41,7 +41,7 @@ fn make_leg(
    mkt: u16,
    side: u8,
    operator: Address,
-   rollback_deadline: u32,
+   rollback_deadline: u64,
    odds_scaled: u32,
 ) -> MirrorLegInput {
    MirrorLegInput {
@@ -95,11 +95,12 @@ fn NV1L_roundtrip_single_40leg_and_remove() {
       stake: 1_000_000,
       reserved_profit: 1_500_000,
       ticket_type_hash: single_tth,
+      from_ticket_type_hash: [0u8; 32],
       kind: TICKET_KIND_SINGLE,
       legs: single_legs,
    };
    let raw_single = encode_NV1L_event(&ev_single).unwrap();
-   assert_eq!(raw_single.len(), MODE1_LOG_ADD_PREFIX_LEN + 63);
+   assert_eq!(raw_single.len(), MODE1_LOG_ADD_PREFIX_LEN + 67);
    assert_eq!(decode_NV1L_bytes(&raw_single).unwrap(), ev_single);
 
    // 2. 40-leg RFQ parlay ADD
@@ -123,11 +124,12 @@ fn NV1L_roundtrip_single_40leg_and_remove() {
       stake: 500_000,
       reserved_profit: 25_000_000,
       ticket_type_hash: parlay_tth,
+      from_ticket_type_hash: [0u8; 32],
       kind: TICKET_KIND_PARLAY,
       legs: parlay_legs,
    };
    let raw_parlay = encode_NV1L_event(&ev_parlay).unwrap();
-   assert_eq!(raw_parlay.len(), MODE1_LOG_ADD_PREFIX_LEN + 40 * 63);
+   assert_eq!(raw_parlay.len(), MODE1_LOG_ADD_PREFIX_LEN + 40 * 67);
    assert_eq!(decode_NV1L_bytes(&raw_parlay).unwrap(), ev_parlay);
 
    // 3. REMOVE (94 bytes)
@@ -138,6 +140,7 @@ fn NV1L_roundtrip_single_40leg_and_remove() {
       stake: 1_000_000,
       reserved_profit: 1_500_000,
       ticket_type_hash: single_tth,
+      from_ticket_type_hash: [0u8; 32],
       kind: 0,
       legs: Vec::new(),
    };
@@ -179,6 +182,7 @@ fn NV1L_log_parsing_filtering_dedup_and_hash_verification() {
       stake: 100,
       reserved_profit: 200,
       ticket_type_hash: tth1,
+      from_ticket_type_hash: [0u8; 32],
       kind: TICKET_KIND_SINGLE,
       legs: leg1.clone(),
    };
@@ -189,6 +193,7 @@ fn NV1L_log_parsing_filtering_dedup_and_hash_verification() {
       stake: 150,
       reserved_profit: 300,
       ticket_type_hash: tth2,
+      from_ticket_type_hash: [0u8; 32],
       kind: TICKET_KIND_SINGLE,
       legs: leg2,
    };
@@ -199,6 +204,7 @@ fn NV1L_log_parsing_filtering_dedup_and_hash_verification() {
       stake: 999,
       reserved_profit: 999,
       ticket_type_hash: tth1,
+      from_ticket_type_hash: [0u8; 32],
       kind: TICKET_KIND_SINGLE,
       legs: leg1,
    };
@@ -209,6 +215,7 @@ fn NV1L_log_parsing_filtering_dedup_and_hash_verification() {
       stake: 100,
       reserved_profit: 200,
       ticket_type_hash: tth1,
+      from_ticket_type_hash: [0u8; 32],
       kind: 0,
       legs: Vec::new(),
    };
@@ -593,6 +600,7 @@ fn offline_plan_json_and_signed_legacy_tx_verify() {
          stake: 1_000,
          reserved_profit: 1_000,
          ticket_type_hash: tth_h,
+         from_ticket_type_hash: [0u8; 32],
          kind: TICKET_KIND_SINGLE,
          legs: leg_h,
       },
@@ -603,6 +611,7 @@ fn offline_plan_json_and_signed_legacy_tx_verify() {
          stake: 1_000,
          reserved_profit: 1_000,
          ticket_type_hash: tth_a,
+         from_ticket_type_hash: [0u8; 32],
          kind: TICKET_KIND_SINGLE,
          legs: leg_a,
       },
@@ -796,4 +805,119 @@ fn bucketed_live_rollback_expiry_unlocks_netting_with_session_ts() {
    let cfg_after = FinderConfig::production(64).with_session_ts(1_700_000_601);
    let plan_after = find_portfolio_proof_with_config(&book, &approved, &cfg_after);
    assert_eq!(plan_after.total_c, 2_000);
+}
+
+#[test]
+fn NV1L_rollback_roundtrip_and_book_mirror_delta_ops() {
+   use spamm_aggregator::instructions::portfolio::snapshot_and_delta::{
+      DELTA_OP_ROLLBACK_EXISTING, DELTA_OP_ROLLBACK_NEW,
+   };
+
+   let enc_pda = addr(91);
+   let op = addr(92);
+   let old_legs = vec![make_leg(soccer_event(555, 1), 0, 0, op, 1_700_000_600, 0)];
+   let new_legs = vec![make_leg(soccer_event(555, 1), 0, 0, op, u64::MAX, 0)];
+   let from_tth = hash_legs(TICKET_KIND_SINGLE, &old_legs);
+   let to_tth = hash_legs(TICKET_KIND_SINGLE, &new_legs);
+
+   // 2 identical time-batched bets land in row 0, then rolled back one by one:
+   // - 1st rollback emits DELTA_OP_ROLLBACK_NEW (row 0 -> new row 1)
+   // - 2nd rollback emits DELTA_OP_ROLLBACK_EXISTING (row 0 -> existing row 1)
+   let ev_add1 = Mode1LogEvent {
+      op: LOG_OP_ADD,
+      encumbrance_pda: enc_pda,
+      seq: 1,
+      stake: 1_000,
+      reserved_profit: 1_000,
+      ticket_type_hash: from_tth,
+      from_ticket_type_hash: [0u8; 32],
+      kind: TICKET_KIND_SINGLE,
+      legs: old_legs.clone(),
+   };
+   let ev_add2 = Mode1LogEvent {
+      op: LOG_OP_ADD,
+      encumbrance_pda: enc_pda,
+      seq: 2,
+      stake: 500,
+      reserved_profit: 500,
+      ticket_type_hash: from_tth,
+      from_ticket_type_hash: [0u8; 32],
+      kind: TICKET_KIND_SINGLE,
+      legs: old_legs,
+   };
+   let ev_rb1 = Mode1LogEvent {
+      op: LOG_OP_ROLLBACK,
+      encumbrance_pda: enc_pda,
+      seq: 3,
+      stake: 1_000,
+      reserved_profit: 1_000,
+      ticket_type_hash: to_tth,
+      from_ticket_type_hash: from_tth,
+      kind: TICKET_KIND_SINGLE,
+      legs: new_legs.clone(),
+   };
+   let ev_rb2 = Mode1LogEvent {
+      op: LOG_OP_ROLLBACK,
+      encumbrance_pda: enc_pda,
+      seq: 4,
+      stake: 500,
+      reserved_profit: 500,
+      ticket_type_hash: to_tth,
+      from_ticket_type_hash: from_tth,
+      kind: TICKET_KIND_SINGLE,
+      legs: new_legs,
+   };
+
+   // Codec round-trip + tamper check on LOG_OP_ROLLBACK
+   let raw_rb1 = encode_NV1L_event(&ev_rb1).unwrap();
+   assert_eq!(raw_rb1.len(), MODE1_LOG_ROLLBACK_PREFIX_LEN + 67);
+   assert_eq!(decode_NV1L_bytes(&raw_rb1).unwrap(), ev_rb1);
+   let mut bad_rb = raw_rb1.clone();
+   bad_rb[94] ^= 0x55; // tamper to_tth
+   assert!(decode_NV1L_bytes(&bad_rb).is_err());
+
+   // Rolling log hash verification across ADD + ADD + ROLLBACK + ROLLBACK
+   let h1 = fold_log_hash(&[0u8; 32], LOG_OP_ADD, &from_tth, 1_000, 1_000);
+   let h2 = fold_log_hash(&h1, LOG_OP_ADD, &from_tth, 500, 500);
+   let h3 = fold_rollback_log_hash(&h2, &from_tth, &to_tth, 1_000, 1_000);
+   let h4 = fold_rollback_log_hash(&h3, &from_tth, &to_tth, 500, 500);
+
+   let ordered = order_and_verify_log_gap(
+      vec![ev_rb2.clone(), ev_add1.clone(), ev_rb1.clone(), ev_add2.clone()],
+      0,
+      [0u8; 32],
+      4,
+      h4,
+   )
+   .unwrap();
+   assert_eq!(ordered.len(), 4);
+
+   // BookMirror growth & encoding check
+   let mut mirror = BookMirror::new();
+   let add_deltas = vec![
+      DeltaEvent::from_NV1L(&ev_add1).unwrap(),
+      DeltaEvent::from_NV1L(&ev_add2).unwrap(),
+   ];
+   mirror.apply_events_and_encode_deltas(&add_deltas, 4096);
+   assert_eq!(mirror.rows.len(), 1);
+   assert_eq!(mirror.rows[0].stake, 1_500);
+
+   let rb_deltas = vec![
+      DeltaEvent::from_NV1L(&ev_rb1).unwrap(),
+      DeltaEvent::from_NV1L(&ev_rb2).unwrap(),
+   ];
+   let (grow_r, grow_l) = mirror.needed_growth_for_events(&rb_deltas);
+   assert!(grow_r > 0 && grow_l > 0);
+   let chunks = mirror.apply_events_and_encode_deltas(&rb_deltas, 4096);
+   assert_eq!(chunks.len(), 1);
+   // First op is DELTA_OP_ROLLBACK_NEW (1 + 20 + 67 = 88 bytes), second is DELTA_OP_ROLLBACK_EXISTING (21 bytes).
+   assert_eq!(chunks[0][0], DELTA_OP_ROLLBACK_NEW);
+   assert_eq!(chunks[0][88], DELTA_OP_ROLLBACK_EXISTING);
+   assert_eq!(chunks[0].len(), 88 + 21);
+   assert_eq!(mirror.synced_seq, 4);
+   assert_eq!(mirror.synced_log_hash, h4);
+   assert_eq!(mirror.rows[0].stake, 0);
+   assert_eq!(mirror.rows[0].reserved_profit, 0);
+   assert_eq!(mirror.rows[1].stake, 1_500);
+   assert_eq!(mirror.rows[1].reserved_profit, 1_500);
 }

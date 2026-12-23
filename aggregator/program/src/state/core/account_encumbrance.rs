@@ -7,7 +7,6 @@ use crate::assert_wire_fields;
 
 pub const MM_ENCUMBRANCE_PDA_SEED: &[u8] = b"encumbrance";
 pub const MM_ENCUMBRANCE_PDA_DISCRIMINATOR: u8 = 5;
-pub const MM_ENCUMBRANCE_PDA_LEGACY_LEN: usize = 1 + 1 + 8 + 4;
 
 pub const PORTFOLIO_MODE_GRIDS: u8 = 0;
 pub const PORTFOLIO_MODE_STREAMING: u8 = 1;
@@ -38,7 +37,7 @@ pub struct MmEncumbrancePdaData {
    /// Last verified Mode 1 checkpoint log hash.
    pub verified_log_hash: [u8; 32],
    /// Unix timestamp of the last finalized Mode 1 proof.
-   pub last_verified_ts: u32,
+   pub last_verified_ts: u64,
    /// Active frozen snapshot sequence for an in-flight proof.
    pub snap_seq: u64,
    /// Active frozen snapshot log hash.
@@ -48,7 +47,7 @@ pub struct MmEncumbrancePdaData {
    /// `cum_payouts_paid` captured at `snapshot_portfolio`.
    pub snap_cum_payouts_paid: u64,
    /// Unix timestamp captured at `snapshot_portfolio` for Mode 1 rollback-window checks.
-   pub snap_ts: u32,
+   pub snap_ts: u64,
 }
 
 assert_wire_fields!(MmEncumbrancePdaData;
@@ -64,12 +63,12 @@ assert_wire_fields!(MmEncumbrancePdaData;
    cum_payouts_paid: 8,
    verified_seq: 8,
    verified_log_hash: 32,
-   last_verified_ts: 4,
+   last_verified_ts: 8,
    snap_seq: 8,
    snap_log_hash: 32,
    snap_cum_payout_added: 8,
    snap_cum_payouts_paid: 8,
-   snap_ts: 4,
+   snap_ts: 8,
 );
 
 pub const MM_ENCUMBRANCE_PDA_LEN: usize = match MmEncumbrancePdaData::SIZE {

@@ -28,13 +28,11 @@ use crate::{
    readers::read_u16_le_unchecked,
    state::{
       ACTIVE_BOOK_HEADER_LEN, ActiveBookHeader, BOOK_LOCK_DELTA_COMMIT, BOOK_LOCK_UNLOCKED,
-      BookLeg, CANONICAL_LEG_HASH_LEN, DELTA_ADD_NEW_HEADER_WIRE_LEN, DELTA_ADD_NEW_LEG_WIRE_LEN,
-      DELTA_OP_ADD_EXISTING, DELTA_OP_ADD_NEW, DELTA_OP_REMOVE, DELTA_ROW_MUTATION_WIRE_LEN,
-      DELTA_STAGE_DISCRIMINATOR, DELTA_STAGE_HEADER_LEN, DELTA_STAGE_SEED, DeltaAddNewHeaderWire,
-      DeltaAddNewLegWire, DeltaRowMutationWire, DeltaStageHeader, EventId, LOG_OP_ADD,
-      LOG_OP_REMOVE, MAX_BOOK_ROWS, MAX_SINGLE_REALLOC_BYTES, MmEncumbrancePdaData,
-      PORTFOLIO_MODE_STREAMING, TICKET_KIND_PARLAY, TICKET_KIND_SINGLE, fold_log_hash,
-      read_book_row, write_canonical_leg_hash_bytes,
+      BookLeg, CANONICAL_LEG_HASH_LEN, DELTA_ADD_NEW_LEG_WIRE_LEN, DELTA_STAGE_DISCRIMINATOR,
+      DELTA_STAGE_HEADER_LEN, DELTA_STAGE_SEED, DeltaAddNewLegWire, DeltaStageHeader, EventId,
+      LOG_OP_ADD, LOG_OP_REMOVE, MAX_BOOK_ROWS, MAX_SINGLE_REALLOC_BYTES, MmEncumbrancePdaData,
+      PORTFOLIO_MODE_STREAMING, ParsedDeltaOp, TICKET_KIND_SINGLE, fold_log_hash,
+      fold_rollback_log_hash, parse_next_delta_op, read_book_row, write_canonical_leg_hash_bytes,
    },
 };
 
@@ -84,39 +82,28 @@ fn count_add_new_ops(data: &[u8]) -> Result<usize, ProgramError> {
    let mut off = 0usize;
    let mut count = 0usize;
    while off < data.len() {
-      let op = data[off];
-      off += 1;
-      match op {
-         DELTA_OP_ADD_EXISTING | DELTA_OP_REMOVE => {
-            if unlikely(off + DELTA_ROW_MUTATION_WIRE_LEN > data.len()) {
-               return Err(ProgramError::InvalidInstructionData);
-            }
-            off += DELTA_ROW_MUTATION_WIRE_LEN;
-         }
-         DELTA_OP_ADD_NEW => {
-            if unlikely(off + DELTA_ADD_NEW_HEADER_WIRE_LEN > data.len()) {
-               return Err(ProgramError::InvalidInstructionData);
-            }
-            let hdr_w = unsafe {
-               DeltaAddNewHeaderWire::view_unchecked(
-                  &data[off..off + DELTA_ADD_NEW_HEADER_WIRE_LEN],
-               )
-            };
-            let num_legs = hdr_w.num_legs() as usize;
-            off += DELTA_ADD_NEW_HEADER_WIRE_LEN;
-            let legs_bytes = num_legs
-               .checked_mul(DELTA_ADD_NEW_LEG_WIRE_LEN)
-               .ok_or(ProgramError::InvalidInstructionData)?;
-            if unlikely(off + legs_bytes > data.len()) {
-               return Err(ProgramError::InvalidInstructionData);
-            }
-            off += legs_bytes;
-            count += 1;
-         }
-         _ => return Err(ProgramError::InvalidInstructionData),
+      match parse_next_delta_op(data, &mut off)? {
+         ParsedDeltaOp::AddNew { .. } | ParsedDeltaOp::RollbackNew { .. } => count += 1,
+         ParsedDeltaOp::AddExisting { .. }
+         | ParsedDeltaOp::Remove { .. }
+         | ParsedDeltaOp::RollbackExisting { .. } => {}
       }
    }
    Ok(count)
+}
+
+#[inline]
+fn read_row_tth(
+   book_data: &[u8],
+   table_bytes: &[u8],
+   base_num_rows: usize,
+   row_idx: usize,
+) -> Result<[u8; 32], ProgramError> {
+   if row_idx < base_num_rows {
+      Ok(read_book_row(book_data, row_idx)?.ticket_type_hash)
+   } else {
+      Ok(read_staged_tth(table_bytes, row_idx - base_num_rows))
+   }
 }
 
 #[inline]
@@ -305,100 +292,90 @@ pub fn process_stage_delta(accounts: &mut [AccountView], data: &[u8]) -> Program
    let all_ops = &ops_region[DELTA_STAGE_HEADER_LEN..new_table_start];
    let mut off = old_ops_len;
    while off < all_ops.len() {
-      let op = all_ops[off];
-      off += 1;
-      match op {
-         DELTA_OP_ADD_EXISTING => {
-            if unlikely(off + DELTA_ROW_MUTATION_WIRE_LEN > all_ops.len()) {
+      match parse_next_delta_op(all_ops, &mut off)? {
+         ParsedDeltaOp::AddExisting {
+            row_idx,
+            stake: add_stake,
+            reserved_profit: add_profit,
+         } => {
+            if unlikely(row_idx >= staged_num_rows) {
                return Err(ProgramError::InvalidInstructionData);
             }
-            let m = unsafe {
-               DeltaRowMutationWire::view_unchecked(
-                  &all_ops[off..off + DELTA_ROW_MUTATION_WIRE_LEN],
-               )
-            };
-            let row_idx = m.row_idx() as usize;
-            let add_stake = m.stake();
-            let add_profit = m.reserved_profit();
-            off += DELTA_ROW_MUTATION_WIRE_LEN;
-            if unlikely(row_idx >= staged_num_rows || (add_stake == 0 && add_profit == 0)) {
-               return Err(ProgramError::InvalidInstructionData);
-            }
-            let tth = if row_idx < base_num_rows {
-               read_book_row(book_data, row_idx)?.ticket_type_hash
-            } else {
-               read_staged_tth(table_bytes, row_idx - base_num_rows)
-            };
+            let tth = read_row_tth(book_data, table_bytes, base_num_rows, row_idx)?;
             staged_hash = fold_log_hash(&staged_hash, LOG_OP_ADD, &tth, add_stake, add_profit);
-            staged_seq = staged_seq
-               .checked_add(1)
-               .ok_or(ProgramError::ArithmeticOverflow)?;
          }
-         DELTA_OP_ADD_NEW => {
-            if unlikely(off + DELTA_ADD_NEW_HEADER_WIRE_LEN > all_ops.len()) {
+         ParsedDeltaOp::AddNew {
+            kind,
+            stake,
+            reserved_profit,
+            num_legs,
+            legs_bytes,
+         } => {
+            if unlikely(staged_num_rows >= MAX_BOOK_ROWS) {
+               return Err(ProgramError::AccountDataTooSmall);
+            }
+            let tth = compute_staged_add_new_tth(kind, num_legs, legs_bytes)?;
+            write_staged_tth(table_bytes, staged_num_rows - base_num_rows, &tth);
+            staged_num_rows += 1;
+            staged_hash = fold_log_hash(&staged_hash, LOG_OP_ADD, &tth, stake, reserved_profit);
+         }
+         ParsedDeltaOp::Remove {
+            row_idx,
+            stake: rem_stake,
+            reserved_profit: rem_profit,
+         } => {
+            if unlikely(row_idx >= staged_num_rows) {
                return Err(ProgramError::InvalidInstructionData);
             }
-            let hdr_w = unsafe {
-               DeltaAddNewHeaderWire::view_unchecked(
-                  &all_ops[off..off + DELTA_ADD_NEW_HEADER_WIRE_LEN],
-               )
-            };
-            let kind = hdr_w.kind();
-            let stake = hdr_w.stake();
-            let reserved_profit = hdr_w.reserved_profit();
-            let num_legs = hdr_w.num_legs() as usize;
-            off += DELTA_ADD_NEW_HEADER_WIRE_LEN;
-            let valid_kind = (kind == TICKET_KIND_SINGLE && num_legs == 1)
-               || (kind == TICKET_KIND_PARLAY && (2..=MAX_RFQ_PARLAY_LEGS).contains(&num_legs));
-            if unlikely(!valid_kind || (stake == 0 && reserved_profit == 0)) {
+            let tth = read_row_tth(book_data, table_bytes, base_num_rows, row_idx)?;
+            staged_hash =
+               fold_log_hash(&staged_hash, LOG_OP_REMOVE, &tth, rem_stake, rem_profit);
+         }
+         ParsedDeltaOp::RollbackExisting {
+            from_row_idx: old_row_idx,
+            to_row_idx: new_row_idx,
+            stake,
+            reserved_profit,
+         } => {
+            if unlikely(old_row_idx >= staged_num_rows || new_row_idx >= staged_num_rows) {
                return Err(ProgramError::InvalidInstructionData);
             }
-            let legs_bytes = num_legs * DELTA_ADD_NEW_LEG_WIRE_LEN;
-            if unlikely(off + legs_bytes > all_ops.len()) {
+            let old_tth = read_row_tth(book_data, table_bytes, base_num_rows, old_row_idx)?;
+            let new_tth = read_row_tth(book_data, table_bytes, base_num_rows, new_row_idx)?;
+            if unlikely(old_tth == new_tth) {
+               return Err(ProgramError::InvalidInstructionData);
+            }
+            staged_hash =
+               fold_rollback_log_hash(&staged_hash, &old_tth, &new_tth, stake, reserved_profit);
+         }
+         ParsedDeltaOp::RollbackNew {
+            from_row_idx: old_row_idx,
+            kind,
+            stake,
+            reserved_profit,
+            num_legs,
+            legs_bytes,
+         } => {
+            if unlikely(old_row_idx >= staged_num_rows) {
                return Err(ProgramError::InvalidInstructionData);
             }
             if unlikely(staged_num_rows >= MAX_BOOK_ROWS) {
                return Err(ProgramError::AccountDataTooSmall);
             }
-            let tth =
-               compute_staged_add_new_tth(kind, num_legs, &all_ops[off..off + legs_bytes])?;
-            off += legs_bytes;
-            write_staged_tth(table_bytes, staged_num_rows - base_num_rows, &tth);
+            let old_tth = read_row_tth(book_data, table_bytes, base_num_rows, old_row_idx)?;
+            let new_tth = compute_staged_add_new_tth(kind, num_legs, legs_bytes)?;
+            if unlikely(new_tth == old_tth) {
+               return Err(ProgramError::InvalidInstructionData);
+            }
+            write_staged_tth(table_bytes, staged_num_rows - base_num_rows, &new_tth);
             staged_num_rows += 1;
-            staged_hash = fold_log_hash(&staged_hash, LOG_OP_ADD, &tth, stake, reserved_profit);
-            staged_seq = staged_seq
-               .checked_add(1)
-               .ok_or(ProgramError::ArithmeticOverflow)?;
-         }
-         DELTA_OP_REMOVE => {
-            if unlikely(off + DELTA_ROW_MUTATION_WIRE_LEN > all_ops.len()) {
-               return Err(ProgramError::InvalidInstructionData);
-            }
-            let m = unsafe {
-               DeltaRowMutationWire::view_unchecked(
-                  &all_ops[off..off + DELTA_ROW_MUTATION_WIRE_LEN],
-               )
-            };
-            let row_idx = m.row_idx() as usize;
-            let rem_stake = m.stake();
-            let rem_profit = m.reserved_profit();
-            off += DELTA_ROW_MUTATION_WIRE_LEN;
-            if unlikely(row_idx >= staged_num_rows || (rem_stake == 0 && rem_profit == 0)) {
-               return Err(ProgramError::InvalidInstructionData);
-            }
-            let tth = if row_idx < base_num_rows {
-               read_book_row(book_data, row_idx)?.ticket_type_hash
-            } else {
-               read_staged_tth(table_bytes, row_idx - base_num_rows)
-            };
             staged_hash =
-               fold_log_hash(&staged_hash, LOG_OP_REMOVE, &tth, rem_stake, rem_profit);
-            staged_seq = staged_seq
-               .checked_add(1)
-               .ok_or(ProgramError::ArithmeticOverflow)?;
+               fold_rollback_log_hash(&staged_hash, &old_tth, &new_tth, stake, reserved_profit);
          }
-         _ => return Err(ProgramError::InvalidInstructionData),
       }
+      staged_seq = staged_seq
+         .checked_add(1)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
    }
 
    let is_committed = {

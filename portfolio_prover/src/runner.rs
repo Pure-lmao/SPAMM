@@ -15,7 +15,8 @@ use spamm_aggregator::{
          STAGE_LOG_DELTA_IX_DISCRIMINATOR,
       },
       proof_session::{
-         ABORT_PROOF_SESSION_IX_DISCRIMINATOR, FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR,
+         ABORT_PROOF_SESSION_IX_DISCRIMINATOR, CLOSE_PROOF_SESSION_IX_DISCRIMINATOR,
+         FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR, GROW_PROOF_SESSION_IX_DISCRIMINATOR,
          START_ISLAND_IX_DISCRIMINATOR, START_PROOF_SESSION_IX_DISCRIMINATOR,
          STEP_VERIFY_TREE_IX_DISCRIMINATOR,
       },
@@ -26,7 +27,7 @@ use spamm_aggregator::{
    state::{
       ACTIVE_BOOK_HEADER_LEN, ACTIVE_BOOK_LEGS_HEADER_LEN, ACTIVE_BOOK_LEGS_SEED,
       ACTIVE_BOOK_ROWS_SEED, ConfigPdaData, DELTA_STAGE_SEED, MAX_SINGLE_REALLOC_BYTES,
-      MM_ACCOUNT_CONFIG_SEED, MM_ENCUMBRANCE_PDA_SEED, MmEncumbrancePdaData,
+      MM_ACCOUNT_CONFIG_SEED, MM_ENCUMBRANCE_PDA_SEED, MM_INFO_SEED, MmEncumbrancePdaData,
       PORTFOLIO_MODE_STREAMING, PROOF_SESSION_SEED,
    },
 };
@@ -40,14 +41,16 @@ pub const V1_PACKET_DATA_SIZE: usize = 4_096;
 pub const V1_MAX_TX_BYTES: usize = 3_950;
 pub const LEGACY_MAX_TX_BYTES: usize = 1_180;
 pub const DEFAULT_MAX_DELTA_CHUNK_BYTES: usize = 3_200;
-pub const DEFAULT_MAX_STEP_CU: u64 = 900_000;
+pub const DEFAULT_MAX_STEP_CU: u64 = 1_300_000;
 pub const DEFAULT_MAX_STEP_BYTES: usize = 3_200;
-pub const DEFAULT_CU_LIMIT: u32 = 1_300_000;
+pub const DEFAULT_CU_LIMIT: u32 = 1_400_000;
 
 const SYSTEM_PROGRAM_BYTES: [u8; 32] = [0u8; 32];
 const RENT_SYSVAR_B58: &str = "SysvarRent111111111111111111111111111111111";
 const CLOCK_SYSVAR_B58: &str = "SysvarC1ock11111111111111111111111111111111";
 const COMPUTE_BUDGET_B58: &str = "ComputeBudget111111111111111111111111111111";
+const TOKEN_PROGRAM_B58: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const ATA_PROGRAM_B58: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 
 pub fn parse_address(b58: &str) -> Result<Address, String> {
    let bytes = bs58::decode(b58)
@@ -81,6 +84,24 @@ fn compute_budget_program_id() -> Address {
    parse_address(COMPUTE_BUDGET_B58).expect("valid compute budget id")
 }
 
+fn token_program_id() -> Address {
+   parse_address(TOKEN_PROGRAM_B58).expect("valid token program id")
+}
+
+fn ata_program_id() -> Address {
+   parse_address(ATA_PROGRAM_B58).expect("valid ata program id")
+}
+
+fn derive_ata(owner: &Address, mint: &Address) -> Address {
+   let token_prog = token_program_id();
+   let ata_prog = ata_program_id();
+   Address::find_program_address(
+      &[owner.as_ref(), token_prog.as_ref(), mint.as_ref()],
+      &ata_prog,
+   )
+   .0
+}
+
 /// All derived PDAs for one Mode 1 `(mm_program, mint)` vault.
 #[derive(Clone, Debug)]
 pub struct VaultPdas {
@@ -88,7 +109,10 @@ pub struct VaultPdas {
    pub mm_program: Address,
    pub mm_config_pda: Address,
    pub config_pda: Address,
+   pub mm_info_pda: Address,
    pub mm_encumbrance_pda: Address,
+   pub mm_token_account: Address,
+   pub mm_liability_token_account: Address,
    pub mint: Address,
    pub active_book_rows_pda: Address,
    pub active_book_legs_pda: Address,
@@ -103,10 +127,14 @@ pub fn derive_vault_pdas(
 ) -> VaultPdas {
    let (config_pda, _) = Address::find_program_address(&[CONFIG_PDA_SEED], program_id);
    let (mm_config_pda, _) = Address::find_program_address(&[MM_ACCOUNT_CONFIG_SEED], mm_program);
+   let (mm_info_pda, _) =
+      Address::find_program_address(&[MM_INFO_SEED, mm_program.as_ref()], program_id);
    let (mm_encumbrance_pda, _) = Address::find_program_address(
       &[MM_ENCUMBRANCE_PDA_SEED, mm_program.as_ref(), mint.as_ref()],
       program_id,
    );
+   let mm_token_account = derive_ata(&mm_config_pda, mint);
+   let mm_liability_token_account = derive_ata(&mm_encumbrance_pda, mint);
    let (active_book_rows_pda, _) = Address::find_program_address(
       &[ACTIVE_BOOK_ROWS_SEED, mm_program.as_ref(), mint.as_ref()],
       program_id,
@@ -128,7 +156,10 @@ pub fn derive_vault_pdas(
       mm_program: *mm_program,
       mm_config_pda,
       config_pda,
+      mm_info_pda,
       mm_encumbrance_pda,
+      mm_token_account,
+      mm_liability_token_account,
       mint: *mint,
       active_book_rows_pda,
       active_book_legs_pda,
@@ -470,6 +501,57 @@ pub fn push_delta_sync_ixs(
    }
 }
 
+pub fn ix_grow_proof_session(
+   pdas: &VaultPdas,
+   payer: &Address,
+   add_bytes: u32,
+) -> ProverInstruction {
+   let mut data = Vec::with_capacity(5);
+   data.push(GROW_PROOF_SESSION_IX_DISCRIMINATOR);
+   data.extend_from_slice(&add_bytes.to_le_bytes());
+   ProverInstruction::new(
+      "grow_proof_session",
+      &pdas.program_id,
+      vec![
+         meta_signer_rw(*payer),
+         meta_ro(pdas.mm_program),
+         meta_ro(pdas.mm_config_pda),
+         meta_ro(pdas.config_pda),
+         meta_ro(pdas.mm_encumbrance_pda),
+         meta_ro(pdas.mint),
+         meta_ro(pdas.active_book_rows_pda),
+         meta_rw(pdas.proof_session_pda),
+         meta_ro(rent_sysvar_id()),
+         meta_ro(system_program_id()),
+         meta_ro(clock_sysvar_id()),
+      ],
+      &data,
+   )
+}
+
+pub fn ix_close_proof_session(
+   pdas: &VaultPdas,
+   authority: &Address,
+   rent_recipient: &Address,
+) -> ProverInstruction {
+   ProverInstruction::new(
+      "close_proof_session",
+      &pdas.program_id,
+      vec![
+         meta_signer_ro(*authority),
+         meta_rw(*rent_recipient),
+         meta_ro(pdas.mm_program),
+         meta_ro(pdas.mm_config_pda),
+         meta_ro(pdas.config_pda),
+         meta_ro(pdas.mm_encumbrance_pda),
+         meta_ro(pdas.mint),
+         meta_rw(pdas.proof_session_pda),
+         meta_ro(system_program_id()),
+      ],
+      &[CLOSE_PROOF_SESSION_IX_DISCRIMINATOR],
+   )
+}
+
 pub fn ix_start_proof_session(pdas: &VaultPdas, payer: &Address) -> ProverInstruction {
    ProverInstruction::new(
       "start_proof_session",
@@ -556,7 +638,7 @@ pub fn ix_finalize_proof_session(
          meta_signer_ro(*authority),
          meta_rw(*session_payer),
          meta_ro(pdas.mm_program),
-         meta_ro(pdas.mm_config_pda),
+         meta_rw(pdas.mm_config_pda),
          meta_ro(pdas.config_pda),
          meta_rw(pdas.mm_encumbrance_pda),
          meta_ro(pdas.mint),
@@ -564,6 +646,10 @@ pub fn ix_finalize_proof_session(
          meta_rw(pdas.proof_session_pda),
          meta_ro(clock_sysvar_id()),
          meta_ro(system_program_id()),
+         meta_ro(pdas.mm_info_pda),
+         meta_rw(pdas.mm_token_account),
+         meta_rw(pdas.mm_liability_token_account),
+         meta_ro(token_program_id()),
       ],
       &[FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR],
    )
@@ -953,7 +1039,7 @@ pub fn build_proof_plan_from_state(
          weighted_ixs.push((ix_step_verify_tree(pdas, authority, &step_chunk), step_cu));
       }
    }
-   weighted_ixs.push((ix_finalize_proof_session(pdas, authority, authority), 15_000));
+   weighted_ixs.push((ix_finalize_proof_session(pdas, authority, authority), 50_000));
 
    let compact_rec = should_compact(&book, cfg);
    if compact_rec {
@@ -1108,7 +1194,7 @@ mod rpc_runner {
             .map(|d| d.as_secs())
             .unwrap_or(0);
          // Conservative 30s cushion behind wall clock so on-chain `started_at > rollback_deadline`.
-         finder.session_ts = now.saturating_sub(30).min(u32::MAX as u64) as u32;
+         finder.session_ts = now.saturating_sub(30);
       }
       finder
    }
@@ -1164,7 +1250,11 @@ mod rpc_runner {
          Some(ref sdata) if !sdata.is_empty() => {
             let sv = ProofSessionPdaData::view_checked(sdata)
                .map_err(|e| format!("ProofSessionPdaData: {e:?}"))?;
-            Some(*sv.payer())
+            if sv.session_active() != 0 {
+               Some(*sv.payer())
+            } else {
+               None
+            }
          }
          _ => None,
       };
@@ -1230,20 +1320,22 @@ mod rpc_runner {
       let pre_seq = enc_view.seq();
       let pre_hash: [u8; 32] = ZeroPod::own(enc_view.log_hash());
 
-      // 2. Abort any stale ProofSessionPda first.
+      // 2. Abort any stale active ProofSessionPda first.
       if let Some(sdata) = rpc.get_account_data(&pdas.proof_session_pda)? {
          if !sdata.is_empty() {
             let sv = ProofSessionPdaData::view_checked(&sdata)
                .map_err(|e| format!("ProofSessionPdaData: {e:?}"))?;
-            let session_payer = *sv.payer();
-            send_and_confirm_ix(
-               rpc,
-               payer,
-               ix_abort_proof_session(pdas, &authority, &session_payer),
-               15_000,
-               cfg,
-            )?;
-            txs_sent += 1;
+            if sv.session_active() != 0 {
+               let session_payer = *sv.payer();
+               send_and_confirm_ix(
+                  rpc,
+                  payer,
+                  ix_abort_proof_session(pdas, &authority, &session_payer),
+                  15_000,
+                  cfg,
+               )?;
+               txs_sent += 1;
+            }
          }
       }
 
@@ -1390,7 +1482,7 @@ mod rpc_runner {
             proof_items.push((ix_step_verify_tree(pdas, &authority, &step_chunk), step_cu));
          }
       }
-      proof_items.push((ix_finalize_proof_session(pdas, &authority, &authority), 15_000));
+      proof_items.push((ix_finalize_proof_session(pdas, &authority, &authority), 50_000));
 
       let compacted = should_compact(&book, cfg);
       if compacted {

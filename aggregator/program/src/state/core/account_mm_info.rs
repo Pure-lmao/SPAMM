@@ -18,16 +18,16 @@ pub const MM_INFO_DISCRIMINATOR: u8 = 13;
 pub const MM_INFO_RFQ_LINES: usize = 20;
 
 /// One consumed RFQ salt: `expiry` is the signed `offer_expiry`; `maker_salt` is the salt.
-/// Packed as `(u32, u64)` with no padding (12 bytes).
+/// Packed as `(u64, u64)` with no padding (16 bytes).
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
 pub struct RfqRegisterLine {
-   pub expiry: u32,
+   pub expiry: u64,
    pub maker_salt: u64,
 }
 
 assert_wire_fields!(RfqRegisterLine;
-   expiry: 4,
+   expiry: 8,
    maker_salt: 8,
 );
 
@@ -166,7 +166,7 @@ impl MmInfo {
 
    /// Zero-copy check for any non-expired maker salt directly over `mm_info` bytes.
    #[inline(always)]
-   pub fn has_active_lines_in_account(data: &[u8], now: u32) -> Result<bool, ProgramError> {
+   pub fn has_active_lines_in_account(data: &[u8], now: u64) -> Result<bool, ProgramError> {
       if unlikely(data.len() != MM_INFO_LEN || data[0] != MM_INFO_DISCRIMINATOR) {
          return Err(ProgramError::InvalidAccountData);
       }
@@ -187,8 +187,8 @@ impl MmInfo {
 #[inline(never)]
 pub fn consume_rfq_maker_salt(
    mm_info_pda: &mut AccountView,
-   now: u32,
-   offer_expiry: u32,
+   now: u64,
+   offer_expiry: u64,
    maker_salt: u64,
 ) -> ProgramResult {
    let mut data = mm_info_pda.try_borrow_mut()?;

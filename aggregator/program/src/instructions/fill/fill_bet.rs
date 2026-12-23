@@ -42,7 +42,7 @@ use crate::{
    constants::MAX_NUMBER_OF_MMS,
    errors::SpammError,
    helpers::{
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused,
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u64, ensure_pda_unused,
       fill_helpers::{
          compute_liability_shortfall, create_single_bet_account, parse_quote_return_for_mm,
          try_auction_liability_deposit, AuctionLiabilityRefund,
@@ -189,7 +189,7 @@ pub(crate) fn run_fill_bet(
    let event_game_state = parsed_data.event_game_state;
    let event_state_sequence = parsed_data.event_state_sequence;
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    let rollback_deadline = if market_id.is_pregame {
       0
    } else {
@@ -431,7 +431,13 @@ pub(crate) fn run_fill_bet(
    };
 
    // TODO: add actual routing system
-   valid_quotes.sort_unstable_by(|a, b| b.odds_scaled.cmp(&a.odds_scaled));
+   for i in 1..valid_quotes.len() {
+      let mut j = i;
+      while j > 0 && valid_quotes[j].odds_scaled > valid_quotes[j - 1].odds_scaled {
+         valid_quotes.swap(j, j - 1);
+         j -= 1;
+      }
+   }
 
    // we now know that the quotes are sorted and valid so we can fill up the bet from the best to the worst
 
@@ -511,6 +517,7 @@ pub(crate) fn run_fill_bet(
                side,
                amount_to_fill,
                gross_margin_u64,
+               rollback_deadline != 0,
             )
          }
       };
@@ -641,6 +648,7 @@ pub(crate) fn run_fill_bet(
             side,
             amount_to_fill,
             gross_margin_u64,
+            rollback_deadline != 0,
             feepayer,
             rent_sysvar,
          )?;
@@ -704,6 +712,7 @@ pub(crate) fn run_fill_bet(
       payout: filled_payout,
       timestamp: now,
       rollback_deadline,
+      mode0_live_cranked: false,
       promo_type: stake.promo_type,
       promo_account: stake.promo_account,
       event_state_sequence,

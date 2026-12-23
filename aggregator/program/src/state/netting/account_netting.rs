@@ -255,7 +255,13 @@ fn single_contrib_2x(
       BetResult::Won => stake.checked_add(profit)?.checked_mul(2),
       BetResult::HalfWon => stake.checked_mul(2)?.checked_add(profit),
       BetResult::Push | BetResult::Cancelled | BetResult::RolledBack => stake.checked_mul(2),
-      BetResult::HalfLost => Some(stake),
+      BetResult::HalfLost => {
+         if is_live_rollbackable {
+            stake.checked_mul(2)
+         } else {
+            Some(stake)
+         }
+      }
       BetResult::Lost => {
          if is_live_rollbackable {
             stake.checked_mul(2)
@@ -263,6 +269,17 @@ fn single_contrib_2x(
             Some(0)
          }
       }
+      _ => Some(0),
+   }
+}
+
+/// Difference in `2x` half-atom cell contribution between live-rollbackable (`true`) and
+/// non-rollbackable (`false`) states: `2 * stake` for `Lost`, `stake` for `HalfLost`, else `0`.
+#[inline(always)]
+fn live_rollback_delta_2x(res: BetResult, stake: u64) -> Option<u64> {
+   match res {
+      BetResult::Lost => stake.checked_mul(2),
+      BetResult::HalfLost => Some(stake),
       _ => Some(0),
    }
 }
@@ -505,6 +522,7 @@ pub fn preview_single_netting(
    side: u8,
    stake: u64,
    profit_on_win: u64,
+   is_live_rollbackable: bool,
 ) -> Option<u64> {
    let data =
       unsafe { core::slice::from_raw_parts(netting_pda.data_ptr(), netting_pda.data_len()) };
@@ -519,7 +537,7 @@ pub fn preview_single_netting(
    let period = market_id.period;
    let player = market_id.player;
    let mkt = market_id.mkt;
-   let is_live = !market_id.is_pregame;
+   let is_live = is_live_rollbackable;
    let old_cancel = read_u64(data, NETTING_CANCEL_PAYOUT_OFFSET);
    let new_cancel = old_cancel.checked_add(stake)?;
 
@@ -694,6 +712,222 @@ pub fn preview_single_netting(
    }
 }
 
+#[inline(always)]
+fn apply_cell_delta(cur: u64, delta: u64, is_add: bool) -> Result<u64, ProgramError> {
+   if delta == 0 {
+      Ok(cur)
+   } else if is_add {
+      cur.checked_add(delta).ok_or(ProgramError::ArithmeticOverflow)
+   } else {
+      cur.checked_sub(delta).ok_or(ProgramError::ArithmeticOverflow)
+   }
+}
+
+/// Apply a cell-level delta across any Mode 0 `NettingKind` on an already-sized account buffer.
+/// Used by both `mutate_single_netting` (fill/settle) and `mutate_single_live_reserve` (crank/restore).
+fn mutate_single_cells_on_bytes<F>(
+   data: &mut [u8],
+   kind: NettingKind,
+   market_id: &MarketId,
+   side: u8,
+   cancel_delta: u64,
+   is_add: bool,
+   mut delta_2x: F,
+) -> Result<(u64, u64), ProgramError>
+where
+   F: FnMut(BetResult) -> Option<u64>,
+{
+   let sport = market_id.event_id.sport;
+   let period = market_id.period;
+   let player = market_id.player;
+   let mkt = market_id.mkt;
+   let old_cancel = read_u64(data, NETTING_CANCEL_PAYOUT_OFFSET);
+   let new_cancel = apply_cell_delta(old_cancel, cancel_delta, is_add)?;
+
+   match kind {
+      NettingKind::FixedScorelineGrid => {
+         if unlikely(!fixed_grid_market_eligible(sport, period, player, mkt)) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         if unlikely(data.len() < FIXED_GRID_ACCOUNT_LEN) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let old_peak = read_u64(data, FIXED_GRID_PEAK_OFFSET);
+         let mut new_grid_peak = 0u64;
+         for idx in 0..FIXED_GRID_CELLS {
+            let off = FIXED_GRID_CELLS_OFFSET + idx * 8;
+            let cur = read_u64(data, off);
+            let (h, a) = fixed_grid_rep_score(idx);
+            let res = evaluate_score_market(mkt, side, h, a)?;
+            let delta = delta_2x(res).ok_or(ProgramError::ArithmeticOverflow)?;
+            let next = apply_cell_delta(cur, delta, is_add)?;
+            if delta != 0 {
+               write_u64(data, off, next);
+            }
+            if next > new_grid_peak {
+               new_grid_peak = next;
+            }
+         }
+         let new_peak = core::cmp::max(ceil_half_atoms(new_grid_peak), new_cancel);
+         if cancel_delta != 0 {
+            write_u64(data, NETTING_CANCEL_PAYOUT_OFFSET, new_cancel);
+         }
+         write_u64(data, FIXED_GRID_PEAK_OFFSET, new_peak);
+         Ok((old_peak, new_peak))
+      }
+      NettingKind::Dynamic2DStaircase => {
+         let _cuts = staircase_cuts_for_market(sport, period, player, mkt)
+            .ok_or(ProgramError::InvalidAccountData)?;
+         if unlikely(data.len() < DYN2D_CELLS_OFFSET + 8) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let num_m = data[DYN2D_NUM_M_OFFSET] as usize;
+         let num_t = data[DYN2D_NUM_T_OFFSET] as usize;
+         if unlikely(num_m > MAX_2D_MARGIN_CUTS || num_t > MAX_2D_TOTAL_CUTS) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let cols = num_m + 1;
+         let rows = num_t + 1;
+         if unlikely(data.len() < DYN2D_CELLS_OFFSET + rows * cols * 8) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let m_cuts = read_cuts_arr::<MAX_2D_MARGIN_CUTS>(data, DYN2D_M_CUTS_OFFSET, num_m);
+         let t_cuts = read_cuts_arr::<MAX_2D_TOTAL_CUTS>(data, DYN2D_T_CUTS_OFFSET, num_t);
+         let old_peak = read_u64(data, DYN2D_PEAK_OFFSET);
+         let mut new_grid_peak = 0u64;
+         for r in 0..=num_t {
+            let (t_lo, t_hi) = band_bounds(&t_cuts, num_t, r, true);
+            let t_rep = band_rep(t_lo, t_hi);
+            for c in 0..=num_m {
+               let (m_lo, m_hi) = band_bounds(&m_cuts, num_m, c, false);
+               let m_rep = band_rep(m_lo, m_hi);
+               let res = evaluate_margin_total_market(mkt, side, m_rep, t_rep)?;
+               let delta = delta_2x(res).ok_or(ProgramError::ArithmeticOverflow)?;
+               let off = DYN2D_CELLS_OFFSET + (r * cols + c) * 8;
+               let cur = read_u64(data, off);
+               let next = apply_cell_delta(cur, delta, is_add)?;
+               if delta != 0 {
+                  write_u64(data, off, next);
+               }
+               if !is_impossible_2d_box(m_lo, m_hi, t_lo, t_hi) && next > new_grid_peak {
+                  new_grid_peak = next;
+               }
+            }
+         }
+         let new_peak = core::cmp::max(ceil_half_atoms(new_grid_peak), new_cancel);
+         if cancel_delta != 0 {
+            write_u64(data, NETTING_CANCEL_PAYOUT_OFFSET, new_cancel);
+         }
+         write_u64(data, DYN2D_PEAK_OFFSET, new_peak);
+         Ok((old_peak, new_peak))
+      }
+      NettingKind::Separate1DStaircases => {
+         let cuts = staircase_cuts_for_market(sport, period, player, mkt)
+            .ok_or(ProgramError::InvalidAccountData)?;
+         if unlikely(data.len() < SEP1D_ACCOUNT_LEN) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let is_total = match (cuts.margin_len > 0, cuts.total_len > 0) {
+            (true, false) => false,
+            (false, true) => true,
+            _ => return Err(ProgramError::InvalidAccountData),
+         };
+         let (num_off, peak_off, cuts_off, cells_off) = if is_total {
+            (
+               SEP1D_NUM_T_OFFSET,
+               SEP1D_T_PEAK_OFFSET,
+               SEP1D_T_CUTS_OFFSET,
+               SEP1D_T_CELLS_OFFSET,
+            )
+         } else {
+            (
+               SEP1D_NUM_M_OFFSET,
+               SEP1D_M_PEAK_OFFSET,
+               SEP1D_M_CUTS_OFFSET,
+               SEP1D_M_CELLS_OFFSET,
+            )
+         };
+         let old_m_peak = read_u64(data, SEP1D_M_PEAK_OFFSET);
+         let old_t_peak = read_u64(data, SEP1D_T_PEAK_OFFSET);
+         let old_eff = core::cmp::max(
+            old_m_peak
+               .checked_add(old_t_peak)
+               .ok_or(ProgramError::ArithmeticOverflow)?,
+            old_cancel,
+         );
+         let num = data[num_off] as usize;
+         if unlikely(num > MAX_1D_CUTS) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let axis_cuts = read_cuts_arr::<MAX_1D_CUTS>(data, cuts_off, num);
+         let mut new_axis_peak = 0u64;
+         for idx in 0..=num {
+            let (lo, hi) = band_bounds(&axis_cuts, num, idx, is_total);
+            let rep = band_rep(lo, hi);
+            let (m_rep, t_rep) = if is_total { (0, rep) } else { (rep, 0) };
+            let res = evaluate_margin_total_market(mkt, side, m_rep, t_rep)?;
+            let delta = delta_2x(res).ok_or(ProgramError::ArithmeticOverflow)?;
+            let off = cells_off + idx * 8;
+            let cur = read_u64(data, off);
+            let next = apply_cell_delta(cur, delta, is_add)?;
+            if delta != 0 {
+               write_u64(data, off, next);
+            }
+            if next > new_axis_peak {
+               new_axis_peak = next;
+            }
+         }
+         let new_axis_atoms = ceil_half_atoms(new_axis_peak);
+         write_u64(data, peak_off, new_axis_atoms);
+         if cancel_delta != 0 {
+            write_u64(data, NETTING_CANCEL_PAYOUT_OFFSET, new_cancel);
+         }
+         let new_sum_peaks = if is_total {
+            old_m_peak
+               .checked_add(new_axis_atoms)
+               .ok_or(ProgramError::ArithmeticOverflow)?
+         } else {
+            new_axis_atoms
+               .checked_add(old_t_peak)
+               .ok_or(ProgramError::ArithmeticOverflow)?
+         };
+         let new_eff = core::cmp::max(new_sum_peaks, new_cancel);
+         Ok((old_eff, new_eff))
+      }
+      NettingKind::FightGrid => {
+         if unlikely(!fight_grid_market_eligible(sport, period, player, mkt, side)) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let n_cells = fight_grid_cell_count(sport);
+         if unlikely(n_cells == 0 || data.len() < FIGHT_GRID_CELLS_OFFSET + n_cells * 8) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let old_peak = read_u64(data, FIGHT_GRID_PEAK_OFFSET);
+         let mut new_grid_peak = 0u64;
+         for idx in 0..n_cells {
+            let off = FIGHT_GRID_CELLS_OFFSET + idx * 8;
+            let cur = read_u64(data, off);
+            let outcome = fight_grid_rep_outcome(sport, idx);
+            let res = evaluate_fight_market(mkt, side, outcome)?;
+            let delta = delta_2x(res).ok_or(ProgramError::ArithmeticOverflow)?;
+            let next = apply_cell_delta(cur, delta, is_add)?;
+            if delta != 0 {
+               write_u64(data, off, next);
+            }
+            if next > new_grid_peak {
+               new_grid_peak = next;
+            }
+         }
+         let new_peak = core::cmp::max(ceil_half_atoms(new_grid_peak), new_cancel);
+         if cancel_delta != 0 {
+            write_u64(data, NETTING_CANCEL_PAYOUT_OFFSET, new_cancel);
+         }
+         write_u64(data, FIGHT_GRID_PEAK_OFFSET, new_peak);
+         Ok((old_peak, new_peak))
+      }
+   }
+}
+
 /// Apply (+1) or unwind (-1) a single bet on a Mode 0 `NettingPda` (growing `Dynamic2DStaircase`
 /// via `feepayer` + `rent_sysvar` on add if needed). Returns `(old_effective_peak, new_effective_peak)`.
 pub fn mutate_single_netting(
@@ -702,6 +936,7 @@ pub fn mutate_single_netting(
    side: u8,
    stake: u64,
    profit_on_win: u64,
+   is_live_rollbackable: bool,
    is_add: bool,
    payer: Option<&AccountView>,
    rent_sysvar: Option<&AccountView>,
@@ -717,59 +952,15 @@ pub fn mutate_single_netting(
       NettingKind::from_u8(raw[2])?
    };
 
-   let sport = market_id.event_id.sport;
-   let period = market_id.period;
-   let player = market_id.player;
-   let mkt = market_id.mkt;
-   let is_live = !market_id.is_pregame;
-
-   match kind {
-      NettingKind::FixedScorelineGrid => {
-         if unlikely(!fixed_grid_market_eligible(sport, period, player, mkt)) {
-            return Err(ProgramError::InvalidAccountData);
-         }
-         let mut raw = netting_pda.try_borrow_mut()?;
-         let data = raw.as_mut();
-         if unlikely(data.len() < FIXED_GRID_ACCOUNT_LEN) {
-            return Err(ProgramError::InvalidAccountData);
-         }
-         let old_cancel = read_u64(data, NETTING_CANCEL_PAYOUT_OFFSET);
-         let new_cancel = if is_add {
-            old_cancel.checked_add(stake)
-         } else {
-            old_cancel.checked_sub(stake)
-         }
-         .ok_or(ProgramError::ArithmeticOverflow)?;
-         let old_peak = read_u64(data, FIXED_GRID_PEAK_OFFSET);
-         let mut new_grid_peak = 0u64;
-         for idx in 0..FIXED_GRID_CELLS {
-            let off = FIXED_GRID_CELLS_OFFSET + idx * 8;
-            let cur = read_u64(data, off);
-            let (h, a) = fixed_grid_rep_score(idx);
-            let res = evaluate_score_market(mkt, side, h, a)?;
-            let contrib = single_contrib_2x(res, stake, profit_on_win, is_live)
-               .ok_or(ProgramError::ArithmeticOverflow)?;
-            let next = if contrib == 0 {
-               cur
-            } else if is_add {
-               cur.checked_add(contrib).ok_or(ProgramError::ArithmeticOverflow)?
-            } else {
-               cur.checked_sub(contrib).ok_or(ProgramError::ArithmeticOverflow)?
-            };
-            write_u64(data, off, next);
-            if next > new_grid_peak {
-               new_grid_peak = next;
-            }
-         }
-         let new_peak = core::cmp::max(ceil_half_atoms(new_grid_peak), new_cancel);
-         write_u64(data, NETTING_CANCEL_PAYOUT_OFFSET, new_cancel);
-         write_u64(data, FIXED_GRID_PEAK_OFFSET, new_peak);
-         Ok((old_peak, new_peak))
-      }
-      NettingKind::Dynamic2DStaircase => {
-         let cuts = staircase_cuts_for_market(sport, period, player, mkt)
-            .ok_or(ProgramError::InvalidAccountData)?;
-         if is_add {
+   if is_add {
+      let sport = market_id.event_id.sport;
+      let period = market_id.period;
+      let player = market_id.player;
+      let mkt = market_id.mkt;
+      match kind {
+         NettingKind::Dynamic2DStaircase => {
+            let cuts = staircase_cuts_for_market(sport, period, player, mkt)
+               .ok_or(ProgramError::InvalidAccountData)?;
             let needed_len = {
                let raw = netting_pda.try_borrow()?;
                let data = raw.as_ref();
@@ -789,10 +980,8 @@ pub fn mutate_single_netting(
                let r = rent_sysvar.ok_or(ProgramError::NotEnoughAccountKeys)?;
                top_up_and_resize_pda(netting_pda, p, r, needed_len)?;
             }
-         }
-         let mut raw = netting_pda.try_borrow_mut()?;
-         let data = raw.as_mut();
-         if is_add {
+            let mut raw = netting_pda.try_borrow_mut()?;
+            let data = raw.as_mut();
             for i in 0..cuts.margin_len {
                dyn2d_insert_margin_cut_bytes(data, cuts.margin[i])?;
             }
@@ -800,63 +989,19 @@ pub fn mutate_single_netting(
                dyn2d_insert_total_cut_bytes(data, cuts.total[i])?;
             }
          }
-         let old_cancel = read_u64(data, NETTING_CANCEL_PAYOUT_OFFSET);
-         let new_cancel = if is_add {
-            old_cancel.checked_add(stake)
-         } else {
-            old_cancel.checked_sub(stake)
-         }
-         .ok_or(ProgramError::ArithmeticOverflow)?;
-         let num_m = data[DYN2D_NUM_M_OFFSET] as usize;
-         let num_t = data[DYN2D_NUM_T_OFFSET] as usize;
-         let m_cuts = read_cuts_arr::<MAX_2D_MARGIN_CUTS>(data, DYN2D_M_CUTS_OFFSET, num_m);
-         let t_cuts = read_cuts_arr::<MAX_2D_TOTAL_CUTS>(data, DYN2D_T_CUTS_OFFSET, num_t);
-         let cols = num_m + 1;
-         let old_peak = read_u64(data, DYN2D_PEAK_OFFSET);
-         let mut new_grid_peak = 0u64;
-         for r in 0..=num_t {
-            let (t_lo, t_hi) = band_bounds(&t_cuts, num_t, r, true);
-            let t_rep = band_rep(t_lo, t_hi);
-            for c in 0..=num_m {
-               let (m_lo, m_hi) = band_bounds(&m_cuts, num_m, c, false);
-               let m_rep = band_rep(m_lo, m_hi);
-               let res = evaluate_margin_total_market(mkt, side, m_rep, t_rep)?;
-               let contrib = single_contrib_2x(res, stake, profit_on_win, is_live)
-                  .ok_or(ProgramError::ArithmeticOverflow)?;
-               let off = DYN2D_CELLS_OFFSET + (r * cols + c) * 8;
-               let cur = read_u64(data, off);
-               let next = if contrib == 0 {
-                  cur
-               } else if is_add {
-                  cur.checked_add(contrib).ok_or(ProgramError::ArithmeticOverflow)?
-               } else {
-                  cur.checked_sub(contrib).ok_or(ProgramError::ArithmeticOverflow)?
-               };
-               write_u64(data, off, next);
-               if !is_impossible_2d_box(m_lo, m_hi, t_lo, t_hi) && next > new_grid_peak {
-                  new_grid_peak = next;
-               }
+         NettingKind::Separate1DStaircases => {
+            let cuts = staircase_cuts_for_market(sport, period, player, mkt)
+               .ok_or(ProgramError::InvalidAccountData)?;
+            let is_total = match (cuts.margin_len > 0, cuts.total_len > 0) {
+               (true, false) => false,
+               (false, true) => true,
+               _ => return Err(ProgramError::InvalidAccountData),
+            };
+            let mut raw = netting_pda.try_borrow_mut()?;
+            let data = raw.as_mut();
+            if unlikely(data.len() < SEP1D_ACCOUNT_LEN) {
+               return Err(ProgramError::InvalidAccountData);
             }
-         }
-         let new_peak = core::cmp::max(ceil_half_atoms(new_grid_peak), new_cancel);
-         write_u64(data, NETTING_CANCEL_PAYOUT_OFFSET, new_cancel);
-         write_u64(data, DYN2D_PEAK_OFFSET, new_peak);
-         Ok((old_peak, new_peak))
-      }
-      NettingKind::Separate1DStaircases => {
-         let cuts = staircase_cuts_for_market(sport, period, player, mkt)
-            .ok_or(ProgramError::InvalidAccountData)?;
-         let is_total = match (cuts.margin_len > 0, cuts.total_len > 0) {
-            (true, false) => false,
-            (false, true) => true,
-            _ => return Err(ProgramError::InvalidAccountData),
-         };
-         let mut raw = netting_pda.try_borrow_mut()?;
-         let data = raw.as_mut();
-         if unlikely(data.len() < SEP1D_ACCOUNT_LEN) {
-            return Err(ProgramError::InvalidAccountData);
-         }
-         if is_add {
             let (req, req_len) = if is_total {
                (&cuts.total[..], cuts.total_len)
             } else {
@@ -866,113 +1011,20 @@ pub fn mutate_single_netting(
                sep1d_insert_cut_bytes(data, is_total, req[i])?;
             }
          }
-         let old_cancel = read_u64(data, NETTING_CANCEL_PAYOUT_OFFSET);
-         let new_cancel = if is_add {
-            old_cancel.checked_add(stake)
-         } else {
-            old_cancel.checked_sub(stake)
-         }
-         .ok_or(ProgramError::ArithmeticOverflow)?;
-         let (num_off, peak_off, cuts_off, cells_off) = if is_total {
-            (
-               SEP1D_NUM_T_OFFSET,
-               SEP1D_T_PEAK_OFFSET,
-               SEP1D_T_CUTS_OFFSET,
-               SEP1D_T_CELLS_OFFSET,
-            )
-         } else {
-            (
-               SEP1D_NUM_M_OFFSET,
-               SEP1D_M_PEAK_OFFSET,
-               SEP1D_M_CUTS_OFFSET,
-               SEP1D_M_CELLS_OFFSET,
-            )
-         };
-         let old_m_peak = read_u64(data, SEP1D_M_PEAK_OFFSET);
-         let old_t_peak = read_u64(data, SEP1D_T_PEAK_OFFSET);
-         let old_eff = core::cmp::max(
-            old_m_peak.checked_add(old_t_peak).ok_or(ProgramError::ArithmeticOverflow)?,
-            old_cancel,
-         );
-         let num = data[num_off] as usize;
-         let axis_cuts = read_cuts_arr::<MAX_1D_CUTS>(data, cuts_off, num);
-         let mut new_axis_peak = 0u64;
-         for idx in 0..=num {
-            let (lo, hi) = band_bounds(&axis_cuts, num, idx, is_total);
-            let rep = band_rep(lo, hi);
-            let (m_rep, t_rep) = if is_total { (0, rep) } else { (rep, 0) };
-            let res = evaluate_margin_total_market(mkt, side, m_rep, t_rep)?;
-            let contrib = single_contrib_2x(res, stake, profit_on_win, is_live)
-               .ok_or(ProgramError::ArithmeticOverflow)?;
-            let off = cells_off + idx * 8;
-            let cur = read_u64(data, off);
-            let next = if contrib == 0 {
-               cur
-            } else if is_add {
-               cur.checked_add(contrib).ok_or(ProgramError::ArithmeticOverflow)?
-            } else {
-               cur.checked_sub(contrib).ok_or(ProgramError::ArithmeticOverflow)?
-            };
-            write_u64(data, off, next);
-            if next > new_axis_peak {
-               new_axis_peak = next;
-            }
-         }
-         let new_axis_atoms = ceil_half_atoms(new_axis_peak);
-         write_u64(data, peak_off, new_axis_atoms);
-         write_u64(data, NETTING_CANCEL_PAYOUT_OFFSET, new_cancel);
-         let new_sum_peaks = if is_total {
-            old_m_peak.checked_add(new_axis_atoms).ok_or(ProgramError::ArithmeticOverflow)?
-         } else {
-            new_axis_atoms.checked_add(old_t_peak).ok_or(ProgramError::ArithmeticOverflow)?
-         };
-         let new_eff = core::cmp::max(new_sum_peaks, new_cancel);
-         Ok((old_eff, new_eff))
-      }
-      NettingKind::FightGrid => {
-         if unlikely(!fight_grid_market_eligible(sport, period, player, mkt, side)) {
-            return Err(ProgramError::InvalidAccountData);
-         }
-         let n_cells = fight_grid_cell_count(sport);
-         let mut raw = netting_pda.try_borrow_mut()?;
-         let data = raw.as_mut();
-         if unlikely(n_cells == 0 || data.len() < FIGHT_GRID_CELLS_OFFSET + n_cells * 8) {
-            return Err(ProgramError::InvalidAccountData);
-         }
-         let old_cancel = read_u64(data, NETTING_CANCEL_PAYOUT_OFFSET);
-         let new_cancel = if is_add {
-            old_cancel.checked_add(stake)
-         } else {
-            old_cancel.checked_sub(stake)
-         }
-         .ok_or(ProgramError::ArithmeticOverflow)?;
-         let old_peak = read_u64(data, FIGHT_GRID_PEAK_OFFSET);
-         let mut new_grid_peak = 0u64;
-         for idx in 0..n_cells {
-            let off = FIGHT_GRID_CELLS_OFFSET + idx * 8;
-            let cur = read_u64(data, off);
-            let outcome = fight_grid_rep_outcome(sport, idx);
-            let res = evaluate_fight_market(mkt, side, outcome)?;
-            let contrib = single_contrib_2x(res, stake, profit_on_win, is_live)
-               .ok_or(ProgramError::ArithmeticOverflow)?;
-            let next = if contrib == 0 {
-               cur
-            } else if is_add {
-               cur.checked_add(contrib).ok_or(ProgramError::ArithmeticOverflow)?
-            } else {
-               cur.checked_sub(contrib).ok_or(ProgramError::ArithmeticOverflow)?
-            };
-            write_u64(data, off, next);
-            if next > new_grid_peak {
-               new_grid_peak = next;
-            }
-         }
-         let new_peak = core::cmp::max(ceil_half_atoms(new_grid_peak), new_cancel);
-         write_u64(data, NETTING_CANCEL_PAYOUT_OFFSET, new_cancel);
-         write_u64(data, FIGHT_GRID_PEAK_OFFSET, new_peak);
-         Ok((old_peak, new_peak))
+         NettingKind::FixedScorelineGrid | NettingKind::FightGrid => {}
       }
    }
+
+   let mut raw = netting_pda.try_borrow_mut()?;
+   mutate_single_cells_on_bytes(
+      raw.as_mut(),
+      kind,
+      market_id,
+      side,
+      stake,
+      is_add,
+      |res| single_contrib_2x(res, stake, profit_on_win, is_live_rollbackable),
+   )
 }
 
 /// Apply a single bet fill onto `netting_pda`.
@@ -982,6 +1034,7 @@ pub fn apply_fill_single_netting(
    side: u8,
    stake: u64,
    profit_on_win: u64,
+   is_live_rollbackable: bool,
    payer: &AccountView,
    rent_sysvar: &AccountView,
 ) -> Result<u64, ProgramError> {
@@ -991,6 +1044,7 @@ pub fn apply_fill_single_netting(
       side,
       stake,
       profit_on_win,
+      is_live_rollbackable,
       true,
       Some(payer),
       Some(rent_sysvar),
@@ -1005,6 +1059,7 @@ pub fn apply_settle_single_netting(
    side: u8,
    stake: u64,
    profit_on_win: u64,
+   is_live_rollbackable: bool,
 ) -> Result<u64, ProgramError> {
    let (old_peak, new_peak) = mutate_single_netting(
       netting_pda,
@@ -1012,11 +1067,283 @@ pub fn apply_settle_single_netting(
       side,
       stake,
       profit_on_win,
+      is_live_rollbackable,
       false,
       None,
       None,
    )?;
    old_peak.checked_sub(new_peak).ok_or(ProgramError::ArithmeticOverflow)
+}
+
+/// Preview the peak drop (`old_peak - new_peak`) for unwinding a single bet from a Mode 0
+/// `NettingPda` without mutating or resizing the account.
+pub fn preview_settle_single_netting(
+   netting_pda: &AccountView,
+   market_id: &MarketId,
+   side: u8,
+   stake: u64,
+   profit_on_win: u64,
+   is_live_rollbackable: bool,
+) -> Result<u64, ProgramError> {
+   let raw = netting_pda.try_borrow()?;
+   let data = raw.as_ref();
+   if unlikely(data.len() < NETTING_COMMON_HEADER_LEN || data[0] != NETTING_PDA_DISCRIMINATOR) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   if unlikely(data[3] != market_id.period) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   let kind = NettingKind::from_u8(data[2])?;
+   let sport = market_id.event_id.sport;
+   let period = market_id.period;
+   let player = market_id.player;
+   let mkt = market_id.mkt;
+   let is_live = is_live_rollbackable;
+   let old_cancel = read_u64(data, NETTING_CANCEL_PAYOUT_OFFSET);
+   let new_cancel = old_cancel
+      .checked_sub(stake)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+
+   match kind {
+      NettingKind::FixedScorelineGrid => {
+         if unlikely(!fixed_grid_market_eligible(sport, period, player, mkt)) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         if unlikely(data.len() < FIXED_GRID_ACCOUNT_LEN) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let old_peak = read_u64(data, FIXED_GRID_PEAK_OFFSET);
+         let mut new_grid_peak = 0u64;
+         for idx in 0..FIXED_GRID_CELLS {
+            let cur = read_u64(data, FIXED_GRID_CELLS_OFFSET + idx * 8);
+            let (h, a) = fixed_grid_rep_score(idx);
+            let res = evaluate_score_market(mkt, side, h, a)?;
+            let contrib = single_contrib_2x(res, stake, profit_on_win, is_live)
+               .ok_or(ProgramError::ArithmeticOverflow)?;
+            let next = if contrib == 0 {
+               cur
+            } else {
+               cur.checked_sub(contrib)
+                  .ok_or(ProgramError::ArithmeticOverflow)?
+            };
+            if next > new_grid_peak {
+               new_grid_peak = next;
+            }
+         }
+         let new_peak = core::cmp::max(ceil_half_atoms(new_grid_peak), new_cancel);
+         old_peak
+            .checked_sub(new_peak)
+            .ok_or(ProgramError::ArithmeticOverflow)
+      }
+      NettingKind::Dynamic2DStaircase => {
+         let cuts = staircase_cuts_for_market(sport, period, player, mkt)
+            .ok_or(ProgramError::InvalidAccountData)?;
+         let _ = cuts;
+         if unlikely(data.len() < DYN2D_CELLS_OFFSET + 8) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let num_m = data[DYN2D_NUM_M_OFFSET] as usize;
+         let num_t = data[DYN2D_NUM_T_OFFSET] as usize;
+         if unlikely(num_m > MAX_2D_MARGIN_CUTS || num_t > MAX_2D_TOTAL_CUTS) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let cols = num_m + 1;
+         let rows = num_t + 1;
+         if unlikely(data.len() < DYN2D_CELLS_OFFSET + rows * cols * 8) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let m_cuts = read_cuts_arr::<MAX_2D_MARGIN_CUTS>(data, DYN2D_M_CUTS_OFFSET, num_m);
+         let t_cuts = read_cuts_arr::<MAX_2D_TOTAL_CUTS>(data, DYN2D_T_CUTS_OFFSET, num_t);
+         let old_peak = read_u64(data, DYN2D_PEAK_OFFSET);
+         let mut new_grid_peak = 0u64;
+         for r in 0..=num_t {
+            let (t_lo, t_hi) = band_bounds(&t_cuts, num_t, r, true);
+            let t_rep = band_rep(t_lo, t_hi);
+            for c in 0..=num_m {
+               let (m_lo, m_hi) = band_bounds(&m_cuts, num_m, c, false);
+               if is_impossible_2d_box(m_lo, m_hi, t_lo, t_hi) {
+                  continue;
+               }
+               let m_rep = band_rep(m_lo, m_hi);
+               let res = evaluate_margin_total_market(mkt, side, m_rep, t_rep)?;
+               let contrib = single_contrib_2x(res, stake, profit_on_win, is_live)
+                  .ok_or(ProgramError::ArithmeticOverflow)?;
+               let cur = read_u64(data, DYN2D_CELLS_OFFSET + (r * cols + c) * 8);
+               let next = if contrib == 0 {
+                  cur
+               } else {
+                  cur.checked_sub(contrib)
+                     .ok_or(ProgramError::ArithmeticOverflow)?
+               };
+               if next > new_grid_peak {
+                  new_grid_peak = next;
+               }
+            }
+         }
+         let new_peak = core::cmp::max(ceil_half_atoms(new_grid_peak), new_cancel);
+         old_peak
+            .checked_sub(new_peak)
+            .ok_or(ProgramError::ArithmeticOverflow)
+      }
+      NettingKind::Separate1DStaircases => {
+         let cuts = staircase_cuts_for_market(sport, period, player, mkt)
+            .ok_or(ProgramError::InvalidAccountData)?;
+         if unlikely(data.len() < SEP1D_ACCOUNT_LEN) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let is_total = match (cuts.margin_len > 0, cuts.total_len > 0) {
+            (true, false) => false,
+            (false, true) => true,
+            _ => return Err(ProgramError::InvalidAccountData),
+         };
+         let (num_off, cuts_off, cells_off) = if is_total {
+            (SEP1D_NUM_T_OFFSET, SEP1D_T_CUTS_OFFSET, SEP1D_T_CELLS_OFFSET)
+         } else {
+            (SEP1D_NUM_M_OFFSET, SEP1D_M_CUTS_OFFSET, SEP1D_M_CELLS_OFFSET)
+         };
+         let num = data[num_off] as usize;
+         if unlikely(num > MAX_1D_CUTS) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let axis_cuts = read_cuts_arr::<MAX_1D_CUTS>(data, cuts_off, num);
+         let old_m_peak = read_u64(data, SEP1D_M_PEAK_OFFSET);
+         let old_t_peak = read_u64(data, SEP1D_T_PEAK_OFFSET);
+         let old_eff = core::cmp::max(
+            old_m_peak
+               .checked_add(old_t_peak)
+               .ok_or(ProgramError::ArithmeticOverflow)?,
+            old_cancel,
+         );
+         let mut new_axis_peak = 0u64;
+         for idx in 0..=num {
+            let (lo, hi) = band_bounds(&axis_cuts, num, idx, is_total);
+            let rep = band_rep(lo, hi);
+            let (m_rep, t_rep) = if is_total { (0, rep) } else { (rep, 0) };
+            let res = evaluate_margin_total_market(mkt, side, m_rep, t_rep)?;
+            let contrib = single_contrib_2x(res, stake, profit_on_win, is_live)
+               .ok_or(ProgramError::ArithmeticOverflow)?;
+            let cur = read_u64(data, cells_off + idx * 8);
+            let next = if contrib == 0 {
+               cur
+            } else {
+               cur.checked_sub(contrib)
+                  .ok_or(ProgramError::ArithmeticOverflow)?
+            };
+            if next > new_axis_peak {
+               new_axis_peak = next;
+            }
+         }
+         let new_axis_atoms = ceil_half_atoms(new_axis_peak);
+         let new_sum_peaks = if is_total {
+            old_m_peak
+               .checked_add(new_axis_atoms)
+               .ok_or(ProgramError::ArithmeticOverflow)?
+         } else {
+            new_axis_atoms
+               .checked_add(old_t_peak)
+               .ok_or(ProgramError::ArithmeticOverflow)?
+         };
+         let new_eff = core::cmp::max(new_sum_peaks, new_cancel);
+         old_eff
+            .checked_sub(new_eff)
+            .ok_or(ProgramError::ArithmeticOverflow)
+      }
+      NettingKind::FightGrid => {
+         if unlikely(!fight_grid_market_eligible(sport, period, player, mkt, side)) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let n_cells = fight_grid_cell_count(sport);
+         if unlikely(n_cells == 0 || data.len() < FIGHT_GRID_CELLS_OFFSET + n_cells * 8) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let old_peak = read_u64(data, FIGHT_GRID_PEAK_OFFSET);
+         let mut new_grid_peak = 0u64;
+         for idx in 0..n_cells {
+            let cur = read_u64(data, FIGHT_GRID_CELLS_OFFSET + idx * 8);
+            let outcome = fight_grid_rep_outcome(sport, idx);
+            let res = evaluate_fight_market(mkt, side, outcome)?;
+            let contrib = single_contrib_2x(res, stake, profit_on_win, is_live)
+               .ok_or(ProgramError::ArithmeticOverflow)?;
+            let next = if contrib == 0 {
+               cur
+            } else {
+               cur.checked_sub(contrib)
+                  .ok_or(ProgramError::ArithmeticOverflow)?
+            };
+            if next > new_grid_peak {
+               new_grid_peak = next;
+            }
+         }
+         let new_peak = core::cmp::max(ceil_half_atoms(new_grid_peak), new_cancel);
+         old_peak
+            .checked_sub(new_peak)
+            .ok_or(ProgramError::ArithmeticOverflow)
+      }
+   }
+}
+
+/// Adjust a single live bet's rollback reserve on a Mode 0 `NettingPda` without changing
+/// `cancel_payout` or resizing cuts.
+/// - `is_restore == false` (deadline crank): subtracts `2 * stake` from `Lost` cells and
+///   `stake` from `HalfLost` cells (`2x` half-atoms).
+/// - `is_restore == true` (late rollback after crank): adds `2 * stake` to `Lost` cells and
+///   `stake` to `HalfLost` cells (`2x` half-atoms).
+/// Returns `(old_effective_peak, new_effective_peak)`.
+pub fn mutate_single_live_reserve(
+   netting_pda: &mut AccountView,
+   market_id: &MarketId,
+   side: u8,
+   stake: u64,
+   is_restore: bool,
+) -> Result<(u64, u64), ProgramError> {
+   let mut raw = netting_pda.try_borrow_mut()?;
+   let data = raw.as_mut();
+   if unlikely(data.len() < NETTING_COMMON_HEADER_LEN || data[0] != NETTING_PDA_DISCRIMINATOR) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   if unlikely(data[3] != market_id.period) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   let kind = NettingKind::from_u8(data[2])?;
+   mutate_single_cells_on_bytes(
+      data,
+      kind,
+      market_id,
+      side,
+      0,
+      is_restore,
+      |res| live_rollback_delta_2x(res, stake),
+   )
+}
+
+/// Drop the live-rollback reserve on a Mode 0 `NettingPda` after `now > rollback_deadline`.
+/// Returns the peak drop (`old_peak - new_peak`).
+pub fn apply_expire_live_single_netting(
+   netting_pda: &mut AccountView,
+   market_id: &MarketId,
+   side: u8,
+   stake: u64,
+) -> Result<u64, ProgramError> {
+   let (old_peak, new_peak) =
+      mutate_single_live_reserve(netting_pda, market_id, side, stake, false)?;
+   old_peak
+      .checked_sub(new_peak)
+      .ok_or(ProgramError::ArithmeticOverflow)
+}
+
+/// Restore the live-rollback reserve on a Mode 0 `NettingPda` during a late rollback on an
+/// already-cranked live ticket. Returns the peak bump (`new_peak - old_peak`).
+pub fn apply_restore_live_single_netting(
+   netting_pda: &mut AccountView,
+   market_id: &MarketId,
+   side: u8,
+   stake: u64,
+) -> Result<u64, ProgramError> {
+   let (old_peak, new_peak) =
+      mutate_single_live_reserve(netting_pda, market_id, side, stake, true)?;
+   new_peak
+      .checked_sub(old_peak)
+      .ok_or(ProgramError::ArithmeticOverflow)
 }
 
 // ============================================================================

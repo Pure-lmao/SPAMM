@@ -67,7 +67,7 @@ pub fn verify_boost_before_fill(
    stake: u64,
    num_legs: u8,
    operators: &[Address],
-   now: u32,
+   now: u64,
 ) -> ProgramResult {
    if unlikely(boost.state != PromoState::Available) {
       return Err(SpammError::BoostNotAvailable.into());
@@ -165,8 +165,8 @@ pub fn mark_boost_used(boost_pda: &mut AccountView) -> ProgramResult {
    Ok(())
 }
 
-fn reinstate_boost(boost_pda: &mut AccountView, now: u32) -> ProgramResult {
-   let expiry = now.checked_add(FREEBET_REINSTATE_SECS).ok_or(ProgramError::ArithmeticOverflow)?;
+fn reinstate_boost(boost_pda: &mut AccountView, now: u64) -> ProgramResult {
+   let expiry = now.checked_add(FREEBET_REINSTATE_SECS as u64).ok_or(ProgramError::ArithmeticOverflow)?;
    let mut data = boost_pda.try_borrow_mut()?;
    let header = BoostAccountData::header_view_mut(data.as_mut())?;
    header.set_expiry(expiry)?;
@@ -197,7 +197,7 @@ pub fn apply_boost_settle_state(
    result: BetResult,
    actual_profit: u64,
    boost_bps: u32,
-   now: u32,
+   now: u64,
    allow_escape_hatch: bool,
    boost_pda: &mut AccountView,
    issuer_pda: &mut AccountView,

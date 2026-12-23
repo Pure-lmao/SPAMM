@@ -43,7 +43,7 @@ pub struct EventResultPdaData {
    pub status: u8,
    pub home_score: u16,
    pub away_score: u16,
-   pub finalized_at: u32,
+   pub finalized_at: u64,
 }
 
 assert_wire_fields!(EventResultPdaData;
@@ -52,7 +52,7 @@ assert_wire_fields!(EventResultPdaData;
    status: 1,
    home_score: 2,
    away_score: 2,
-   finalized_at: 4,
+   finalized_at: 8,
 );
 
 pub const EVENT_RESULT_LEN: usize = match EventResultPdaData::SIZE {
@@ -76,7 +76,7 @@ pub struct MarketResultPdaData {
    pub bump: u8,
    pub status: u8,
    pub winning_side: u8,
-   pub finalized_at: u32,
+   pub finalized_at: u64,
 }
 
 assert_wire_fields!(MarketResultPdaData;
@@ -84,7 +84,7 @@ assert_wire_fields!(MarketResultPdaData;
    bump: 1,
    status: 1,
    winning_side: 1,
-   finalized_at: 4,
+   finalized_at: 8,
 );
 
 pub const MARKET_RESULT_LEN: usize = match MarketResultPdaData::SIZE {
@@ -587,8 +587,9 @@ pub fn evaluate_result_account(
    }
 }
 
-/// Validate `result_pda` is a valid `EventResultPda` or `MarketResultPda` and return its `finalized_at`.
-pub fn read_result_pda_finalized_at(result_pda: &AccountView) -> Result<u32, ProgramError> {
+/// Validate `result_pda` is a valid `EventResultPda`, `MarketResultPda`, or `EventSeqPda` and
+/// return its `finalized_at` / `updated_at`.
+pub fn read_result_pda_finalized_at(result_pda: &AccountView) -> Result<u64, ProgramError> {
    if unlikely(!result_pda.owned_by(&ID) || result_pda.is_data_empty()) {
       return Err(ProgramError::InvalidAccountOwner);
    }
@@ -597,6 +598,9 @@ pub fn read_result_pda_finalized_at(result_pda: &AccountView) -> Result<u32, Pro
    match data[0] {
       EVENT_RESULT_DISCRIMINATOR => Ok(EventResultPdaData::decode(data)?.finalized_at),
       MARKET_RESULT_DISCRIMINATOR => Ok(MarketResultPdaData::decode(data)?.finalized_at),
+      super::account_event_seq::EVENT_SEQ_DISCRIMINATOR => {
+         Ok(super::account_event_seq::EventSeqPdaHeader::decode(data)?.updated_at)
+      }
       _ => Err(ProgramError::InvalidAccountData),
    }
 }

@@ -31,7 +31,7 @@ use pinocchio_log::log;
 
 use crate::{
    helpers::{
-      clock_unix_timestamp_u32,
+      clock_unix_timestamp_u64,
       freebet_helpers::{
          apply_freebet_settle_state, require_is_freebet, verify_freebet_settle_preamble,
       },
@@ -64,6 +64,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       mm_liability_token_account,
       mm_netting_pda,
       result_pda,
+      event_seq_pdas @ ..,
    ] = accounts else {
       log!("settle_freebet_parlay: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -105,13 +106,14 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       None,
       mm_netting_pda,
       result_pda,
+      event_seq_pdas,
       data,
       true,
       Some(ticket),
    )?;
    let min_stake = min_amount_for_decimals(decimals);
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    apply_freebet_settle_state(
       result,
       amount,

@@ -1,38 +1,30 @@
-//! Suite 1: Result PDAs, deterministic score/market evaluation, immutability, live rollbacks, and PDA migrations.
+//! Suite 1: Result PDAs, deterministic score/market evaluation, immutability, and live rollbacks.
 
-use solana_account::Account;
 use solana_program_error::ProgramError;
 use solana_pubkey::Pubkey;
 
 use spamm_aggregator::constants::{MAX_RFQ_PARLAY_LEGS, RESULT_PDA_HOLD_OPEN_SECS};
 use spamm_aggregator::errors::SpammError;
-use spamm_aggregator::helpers::calc_potential_profit;
 use spamm_aggregator::instructions::{FillBetIxData, FillParlayIxData, FillRfqParlayIxData};
 use spamm_aggregator::state::account_bet::BetResult;
-use spamm_aggregator::state::{
-   CONFIG_PDA_DISCRIMINATOR, CONFIG_PDA_LEGACY_LEN, CONFIG_PDA_LEN, ConfigPdaData,
-   MM_ENCUMBRANCE_PDA_DISCRIMINATOR, MM_ENCUMBRANCE_PDA_LEGACY_LEN, MM_ENCUMBRANCE_PDA_LEN,
-   MmEncumbrancePdaData,
-};
 use spamm_aggregator::state::{
    EventGameState, EventId, EventResultStatus, MarketId, MarketResultStatus,
 };
 
 use crate::common::{
-   admin, agg_program_id, apply_results_to_parlay_instruction,
-   assert_account_closed_or_system_empty, assert_ok_record_cu, assert_program_err,
-   assert_spamm_err, bet_pda_for, bet_token_ata, close_old_result_instruction, config_pda,
-   decode_parlay_bet, encumbrance_pda, event_id_basketball, event_id_soccer, event_id_soccer_b,
-   event_result_pda, fill_bet_instruction, fill_bet_netting_placeholder, fill_parlay_instruction,
-   fill_rfq_parlay_instruction, market_ml_pregame, market_operator, market_result_pda,
-   market_spread_pregame, migrate_config_pda_instruction, migrate_mm_encumbrance_instruction,
-   mint_pubkey, oracle_body_three_outcome, oracle_body_two_outcome, parlay_bet_pda_for, parlay_leg,
+   admin, apply_results_to_parlay_instruction, assert_account_closed_or_system_empty,
+   assert_ok_record_cu, assert_program_err, assert_spamm_err, bet_pda_for, bet_token_ata,
+   close_old_result_instruction, decode_parlay_bet, encumbrance_pda, event_id_basketball,
+   event_id_soccer, event_id_soccer_b, event_result_pda, fill_bet_instruction,
+   fill_bet_netting_placeholder, fill_parlay_instruction, fill_rfq_parlay_instruction,
+   market_ml_pregame, market_operator, market_result_pda, market_spread_pregame, mint_pubkey,
+   oracle_body_three_outcome, oracle_body_two_outcome, parlay_bet_pda_for, parlay_leg,
    parlay_legs_fill, post_event_result_instruction, post_market_result_instruction,
-   read_config_authority_status, read_encumbrance, read_token_balance, rfq_max_leg_markets_odds,
-   rfq_parlay_legs_from_markets, rollback_bet_instruction, settle_bet_instruction_with_result,
-   settle_parlay_instruction, settle_parlay_instruction_for, sign_rfq_parlay_quote,
-   system_owned_empty, uniform_parlay_combined_odds, user, user_collateral_ata, wrong_signer, Env,
-   MmKeys, RFQ_OFFER_EXPIRY,
+   read_encumbrance, read_token_balance, rfq_max_leg_markets_odds, rfq_parlay_legs_from_markets,
+   rollback_bet_instruction, settle_bet_instruction_with_result, settle_parlay_instruction,
+   settle_parlay_instruction_for, sign_rfq_parlay_quote, system_owned_empty,
+   uniform_parlay_combined_odds, user, user_collateral_ata, wrong_signer, Env, MmKeys,
+   RFQ_OFFER_EXPIRY,
 };
 
 fn soccer_mkt(eid: EventId, mkt: u16, period: u8) -> MarketId {
@@ -611,69 +603,4 @@ fn live_rollback_continues_parlay_as_modified_win() {
    assert!(r_settle.program_result.is_ok(), "{:?}", r_settle);
    assert_eq!(read_token_balance(&env, &user_collateral_ata()), pre_u + 12_000_000);
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
-}
-
-/// 7. Temporary migration instructions (`250` & `251`) resize legacy PDAs while preserving values.
-#[test]
-fn migrate_legacy_config_and_mm_encumbrance_preserves_state() {
-   let mut env = Env::new();
-   env.bootstrap_default_mm_spread();
-
-   // Replace ConfigPda with a legacy 38-byte account (status=1, authority=admin, delay=45)
-   let mut legacy_cfg = vec![0u8; CONFIG_PDA_LEGACY_LEN];
-   legacy_cfg[0] = CONFIG_PDA_DISCRIMINATOR;
-   legacy_cfg[1] = 1;
-   legacy_cfg[2..34].copy_from_slice(admin().as_ref());
-   legacy_cfg[34..38].copy_from_slice(&45u32.to_le_bytes());
-   let old_lamports = env.get_account(&config_pda()).unwrap().lamports;
-   env.upsert(
-      config_pda(),
-      Account {
-         lamports: old_lamports / 2,
-         data: legacy_cfg,
-         owner: agg_program_id(),
-         executable: false,
-         rent_epoch: 0,
-      },
-   );
-
-   let r_cfg = env.run_ix(migrate_config_pda_instruction(admin()));
-   assert_ok_record_cu("migrate_config_pda", &r_cfg);
-   let cfg_acct = env.get_account(&config_pda()).unwrap();
-   assert_eq!(cfg_acct.data.len(), CONFIG_PDA_LEN);
-   let (auth, status) = read_config_authority_status(&env, &config_pda());
-   assert_eq!(auth, admin());
-   assert_eq!(status, 1);
-   assert_eq!(ConfigPdaData::read_live_cashout_delay(&cfg_acct.data).unwrap(), 45);
-
-   // Replace MmEncumbrancePda with a legacy 14-byte account (encumbrance=123_456, open_cashouts=3)
-   let enc_pk = encumbrance_pda();
-   let (_, bump) = Pubkey::find_program_address(
-      &[b"encumbrance", crate::common::mm_program_id().as_ref(), mint_pubkey().as_ref()],
-      &agg_program_id(),
-   );
-   let mut legacy_enc = vec![0u8; MM_ENCUMBRANCE_PDA_LEGACY_LEN];
-   legacy_enc[0] = MM_ENCUMBRANCE_PDA_DISCRIMINATOR;
-   legacy_enc[1] = bump;
-   legacy_enc[2..10].copy_from_slice(&123_456u64.to_le_bytes());
-   legacy_enc[10..14].copy_from_slice(&3u32.to_le_bytes());
-   env.upsert(
-      enc_pk,
-      Account {
-         lamports: 1_000_000,
-         data: legacy_enc,
-         owner: agg_program_id(),
-         executable: false,
-         rent_epoch: 0,
-      },
-   );
-
-   let r_enc = env.run_ix(migrate_mm_encumbrance_instruction(admin(), &MmKeys::default_mm()));
-   assert_ok_record_cu("migrate_mm_encumbrance", &r_enc);
-   let enc_acct = env.get_account(&enc_pk).unwrap();
-   assert_eq!(enc_acct.data.len(), MM_ENCUMBRANCE_PDA_LEN);
-   assert_eq!(MmEncumbrancePdaData::read_encumbrance(&enc_acct.data).unwrap(), 123_456);
-   assert_eq!(MmEncumbrancePdaData::read_open_cashout_tickets(&enc_acct.data).unwrap(), 3);
-   assert_eq!(MmEncumbrancePdaData::read_portfolio_mode(&enc_acct.data).unwrap(), 0);
-   let _ = calc_potential_profit(1_000_000, 20_000);
 }

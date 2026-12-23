@@ -473,7 +473,7 @@ fn craft_rfq_parlay_wire_with_num_legs(
    amount: u64,
    max_stake: u64,
    odds_scaled: u32,
-   offer_expiry: u32,
+   offer_expiry: u64,
    num_legs: u8,
    legs: [ParlayLegQuoted; MAX_RFQ_PARLAY_LEGS],
    signature: &[u8; 64],

@@ -1,11 +1,23 @@
 //! Shared parlay odds layout, ticket folding, and modified-win settlement math.
 
-use pinocchio::{error::ProgramError, hint::unlikely};
+use pinocchio::{AccountView, Address, error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
+use zeropod::ZeroPod;
 
 use crate::{
-   constants::{MAX_RFQ_PARLAY_LEGS, ODDS_SCALE}, errors::SpammError, state::{
-      MarketId, account_bet::BetResult, account_cashout_parlay::CashoutParlayAccountData, account_parlay_bet::{ParlayBetAccountData, ParlayLegSettleView}, ids::{EventId, INVALID_SPORT}, mm_parlay_quote::{ParlayLegQuoted, ParlayLegSel, ParlayLegWire},
+   constants::{MAX_RFQ_PARLAY_LEGS, ODDS_SCALE},
+   errors::SpammError,
+   helpers::verify_netting_pda_for_address,
+   state::{
+      GridLegSpec, MarketId,
+      account_bet::BetResult,
+      account_cashout_parlay::CashoutParlayAccountData,
+      account_netting::apply_settle_sgp_netting,
+      account_parlay_bet::{ParlayBetAccountData, ParlayLegSettleView},
+      account_portfolio::compute_parlay_ticket_type_hash_with,
+      ids::{EventId, INVALID_SPORT},
+      mm_parlay_quote::{ParlayLegQuoted, ParlayLegSel, ParlayLegWire},
+      parlay_leg_rollback_deadline,
    },
 };
 
@@ -52,6 +64,159 @@ impl ParlayLegOddsView for ParlayLegWire {
    fn odds_scaled(&self) -> u32 {
       self.odds_scaled
    }
+}
+
+/// Read `(market_id, side, odds_scaled)` from leg `i` of a validated `Parlay` or `CashoutParlay`.
+///
+/// # Safety
+/// Caller must have validated `acc_data` layout and `i < num_legs`.
+#[inline(always)]
+pub unsafe fn read_parlay_leg_tuple(
+   acc_data: &[u8],
+   is_cashout: bool,
+   i: usize,
+) -> (MarketId, u8, u32) {
+   if is_cashout {
+      let leg = unsafe { CashoutParlayAccountData::leg_view_unchecked(acc_data, i) };
+      (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
+   } else {
+      let leg = unsafe { ParlayBetAccountData::leg_view_unchecked(acc_data, i) };
+      (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
+   }
+}
+
+/// Read `(market_id, side, event_state_sequence, result)` from leg `i` of a validated
+/// `Parlay` or `CashoutParlay`.
+///
+/// # Safety
+/// Caller must have validated `acc_data` layout and `i < num_legs`.
+#[inline(always)]
+pub unsafe fn read_parlay_leg_settle_meta(
+   acc_data: &[u8],
+   is_cashout: bool,
+   i: usize,
+) -> (MarketId, u8, u16, BetResult) {
+   if is_cashout {
+      let leg = unsafe { CashoutParlayAccountData::leg_view_unchecked(acc_data, i) };
+      (
+         MarketId::own(leg.market_id()),
+         leg.side(),
+         leg.cashout_event_state_sequence(),
+         BetResult::own(leg.result()),
+      )
+   } else {
+      let leg = unsafe { ParlayBetAccountData::leg_view_unchecked(acc_data, i) };
+      (
+         MarketId::own(leg.market_id()),
+         leg.side(),
+         leg.event_state_sequence(),
+         BetResult::own(leg.result()),
+      )
+   }
+}
+
+/// Compute Mode 1 `ticket_type_hash` directly from a validated `Parlay` or `CashoutParlay` buffer.
+///
+/// # Safety
+/// Caller must have validated `acc_data` layout and `num_legs`.
+#[inline(always)]
+pub unsafe fn compute_parlay_tth_from_account(
+   acc_data: &[u8],
+   is_cashout: bool,
+   num_legs: usize,
+   rollback_deadline: u64,
+   late_rolled_back_mask: u64,
+) -> Result<[u8; 32], ProgramError> {
+   compute_parlay_ticket_type_hash_with(num_legs, |i| {
+      let (mid, side, odds) = unsafe { read_parlay_leg_tuple(acc_data, is_cashout, i) };
+      let leg_deadline = parlay_leg_rollback_deadline(
+         mid.is_pregame,
+         rollback_deadline,
+         late_rolled_back_mask,
+         i,
+      );
+      Ok((mid, side, leg_deadline, odds))
+   })
+}
+
+/// Unwind a Mode 0 SGP netted `Parlay` or `CashoutParlay` on settle or self-fill cashout.
+#[inline(never)]
+pub fn unwind_parlay_mode0_sgp(
+   bet_account: &AccountView,
+   is_cashout: bool,
+   num_legs: usize,
+   amount: u64,
+   mm_address: &Address,
+   mm_netting_pda: &mut AccountView,
+   netted_grid_profit: u64,
+) -> Result<u64, ProgramError> {
+   let empty_leg = GridLegSpec {
+      sport: 0,
+      period: 0,
+      player: 0,
+      mkt: 0,
+      side: 0,
+      is_pregame: true,
+      odds_scaled: 0,
+   };
+   let mut legs = [empty_leg; MAX_RFQ_PARLAY_LEGS];
+   let mut all_pregame = true;
+   let (event_wire, period, operator, mint) = {
+      let raw = bet_account.try_borrow()?;
+      let acc_data = raw.as_ref();
+      let mut first_mid = None;
+      for i in 0..num_legs {
+         // SAFETY: layout validated by caller.
+         let (mid, side, odds) = unsafe { read_parlay_leg_tuple(acc_data, is_cashout, i) };
+         if i == 0 {
+            first_mid = Some(mid);
+         }
+         if !mid.is_pregame {
+            all_pregame = false;
+         }
+         legs[i] = GridLegSpec {
+            sport: mid.event_id.sport,
+            period: mid.period,
+            player: mid.player,
+            mkt: mid.mkt,
+            side,
+            is_pregame: mid.is_pregame,
+            odds_scaled: odds,
+         };
+      }
+      let first = first_mid.ok_or(ProgramError::InvalidAccountData)?;
+      (
+         first.event_id.as_wire_bytes(),
+         first.period,
+         first.operator,
+         first.mint,
+      )
+   };
+
+   let cancel_payout = if all_pregame { amount } else { 0 };
+   if netted_grid_profit == 0 && cancel_payout == 0 {
+      return Ok(0);
+   }
+
+   if unlikely(!verify_netting_pda_for_address(
+      mm_netting_pda,
+      mm_address,
+      &event_wire,
+      period,
+      &operator,
+      &mint,
+   )) {
+      log!("unwind_parlay_mode0_sgp: invalid Mode 0 SGP netting pda");
+      return Err(ProgramError::InvalidAccountData);
+   }
+
+   apply_settle_sgp_netting(
+      mm_netting_pda,
+      period,
+      &legs[..num_legs],
+      netted_grid_profit,
+      cancel_payout,
+   )
 }
 
 /// Fold ticket result from per-leg result bytes already on the account.

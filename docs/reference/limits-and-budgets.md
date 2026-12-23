@@ -20,10 +20,11 @@ regression guard compares against.
 | `MAX_NUMBER_OF_MMS_PROXY` | 20 | MMs in a quote-only proxy |
 | `MAX_PARLAY_LEGS` | 20 | auction fill / cashout legs |
 | `MAX_RFQ_PARLAY_LEGS` | 40 | RFQ fill / cashout / signed-message legs |
-| `MAX_BOOK_ROWS` | 4,096 | Mode 1 active book rows |
+| `MAX_BOOK_ROWS` | 65,535 | Mode 1 active book rows |
 | `MAX_ISLAND_ROWS` | 256 | rows per proof island |
-| `MAX_STACK_DEPTH` | 24 | Mode 1 DFS stack frames |
-| `MAX_CLIQUE_GROUPS` | 8 | groups in `LeafCliques` |
+| `MAX_STACK_DEPTH` | 48 | Mode 1 DFS stack frames |
+| `MAX_CLIQUE_GROUPS` | 16 | groups in `LeafCliques` |
+| `FRAC_WEIGHT_DENOM` | 10,000 | fractional row-splitting denominator (bps) |
 | `MAX_BOOK_OPERATORS` | 8 | operator slots in the active book |
 | `MAX_SINGLE_REALLOC_BYTES` | 10,240 | one `grow_active_book` growth |
 | `MAX_APPROVED_NETTING_OPERATORS` | 32 | config-approved operators |
@@ -68,7 +69,7 @@ regression guard compares against.
 | `Cashout` (max) | 513 |
 | `CashoutParlay` (max, 40 legs) | 4,709 |
 | `CashoutEscrow` | 175 |
-| `ProofSessionPda` | 4,550 |
+| `ProofSessionPda` | 8,015 + 2 × rows |
 | `DeltaStagePda` | 127 + `ops_len` |
 | `ActiveBookRowsPda` | 308 + 64 × rows |
 | `ActiveBookLegsPda` | 2 + 32 × legs |
@@ -149,8 +150,6 @@ regression guard compares against.
 | `get_cashout_quote_proxy` | 2 | 9,376 | 9,642 |
 | `get_parlay_cashout_quote_proxy` | 1 | 12,601 | 12,601 |
 | `message` | 1 | 77 | 77 |
-| `migrate_mm_encumbrance` | 1 | 1,896 | 1,896 |
-| `migrate_config_pda` | 1 | 1,577 | 1,577 |
 | `write_arbitrary_data` | 1 | 193 | 193 |
 | `force_close_pda` | 1 | 216 | 216 |
 
@@ -175,7 +174,7 @@ The prover packs instructions against two profiles in `portfolio_prover/src/runn
 | `legacy()` (1,232 B packet) | 1,180 | 680 | 680 | 1,300,000 |
 | `RunCycleConfig::default()` | 3,800 | 3,200 | 3,200 | 1,300,000 |
 
-`DEFAULT_MAX_STEP_CU = 900,000` caps a single proof step before the runner splits it.
+`DEFAULT_MAX_STEP_CU = 1,300,000` (with `DEFAULT_CU_LIMIT = 1,400,000`) caps a single proof step before the runner splits it.
 `priority_fee_micro_lamports` defaults to 1,000.
 
 Practical packing rules:
@@ -196,7 +195,9 @@ Practical packing rules:
 - `compact_active_book` strips rows with `reserved_profit == 0` and compacts the leg
   pool; it does not shrink the account.
 - `close_active_book` refunds rent only when the book is empty.
-- `ProofSessionPda` is fixed at 4,550 bytes; `start_proof_session` pays its rent once.
+- `ProofSessionPda` is persistent (`8,015 + 2 × rows` bytes); `start_proof_session` auto-grows
+  by up to `MAX_SINGLE_REALLOC_BYTES`, larger books pre-grow via `grow_proof_session` (`151`),
+  and `close_proof_session` (`152`) reclaims rent when idle.
 
 ## Related pages
 

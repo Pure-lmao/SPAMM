@@ -26,6 +26,7 @@ import {
    type MarketId,
    type ParlayBetAccountData,
    type PostEventResultIxData,
+   type PostEventSeqIxData,
    type PostMarketResultIxData,
    type StartIslandIxData,
    type TreeOp,
@@ -40,8 +41,6 @@ import {
    getInitMmMintVaultIx,
    getInitProgramIx,
    getMessageIx,
-   getMigrateConfigPdaIx,
-   getMigrateMmEncumbranceIx,
    getRegisterMmIx,
    getSetLiveCashoutDelayIx,
    getSetLiveRollbackBucketSecsIx,
@@ -97,6 +96,7 @@ import {
    getApplyResultsToParlayIx,
    getCloseOldResultIx,
    getPostEventResultIx,
+   getPostEventSeqIx,
    getPostMarketResultIx,
    getRollbackBetIx,
 } from './grading.js';
@@ -110,15 +110,18 @@ import {
 } from './settle.js';
 import {
    getCloseNettingAccountIx,
+   getCrankLiveNettingIx,
    getCreateNettingAccountIx,
 } from './netting.js';
 import {
    getAbortProofSessionIx,
    getApplyLogDeltaIx,
    getCloseActiveBookIx,
+   getCloseProofSessionIx,
    getCompactActiveBookIx,
    getFinalizeProofSessionIx,
    getGrowActiveBookIx,
+   getGrowProofSessionIx,
    getSnapshotPortfolioIx,
    getStartIslandIx,
    getStartProofSessionIx,
@@ -363,12 +366,13 @@ export type AggregatorInstructionInput =
      }
    | { kind: 'postEventResult'; authority: Address; data: PostEventResultIxData }
    | { kind: 'postMarketResult'; authority: Address; data: PostMarketResultIxData }
+   | { kind: 'postEventSeq'; authority: Address; data: PostEventSeqIxData }
    | {
         kind: 'rollbackBet';
         authority: Address;
         ticketAccount: Address;
         legIndices?: Uint8Array;
-        fillers?: readonly { mmProgram: Address; mint: Address }[];
+        fillers?: readonly { mmProgram: Address; mint: Address; nettingPda?: Address }[];
      }
    | {
         kind: 'applyResultsToParlay';
@@ -437,6 +441,11 @@ export type AggregatorInstructionInput =
         nettingKind: NettingKind;
         mmAdmin: Address;
         mmProgram: Address;
+     }
+   | {
+        kind: 'crankLiveNetting';
+        ticketAccount: Address;
+        fillers: readonly { mmProgram: Address; mint: Address; nettingPda: Address }[];
      }
    | {
         kind: 'closeNettingAccount';
@@ -513,6 +522,20 @@ export type AggregatorInstructionInput =
         mint: Address;
      }
    | {
+        kind: 'growProofSession';
+        payer: Address;
+        mmProgram: Address;
+        mint: Address;
+        addBytes: number;
+     }
+   | {
+        kind: 'closeProofSession';
+        authority: Address;
+        rentRecipient: Address;
+        mmProgram: Address;
+        mint: Address;
+     }
+   | {
         kind: 'setMmBlacklist';
         authority: Address;
         mmProgram: Address;
@@ -520,8 +543,6 @@ export type AggregatorInstructionInput =
      }
    | { kind: 'withdrawFromLiabilityAccount'; amount: bigint; mmAdmin: Address; mmProgram: Address; mint: Address }
    | { kind: 'message'; marketOperator: Address; message: Uint8Array }
-   | { kind: 'migrateMmEncumbrance'; authority: Address; mmProgram: Address; mint: Address }
-   | { kind: 'migrateConfigPda'; authority: Address }
    | { kind: 'writeArbitraryData'; admin: Address; account: Address; data: Uint8Array }
    | { kind: 'forceClosePda'; admin: Address; pda: Address };
 
@@ -763,6 +784,8 @@ export async function getInstructionIx(
          return getPostEventResultIx(input.authority, input.data);
       case 'postMarketResult':
          return getPostMarketResultIx(input.authority, input.data);
+      case 'postEventSeq':
+         return getPostEventSeqIx(input.authority, input.data);
       case 'rollbackBet':
          return getRollbackBetIx(
             input.authority,
@@ -817,6 +840,8 @@ export async function getInstructionIx(
             input.mmAdmin,
             input.mmProgram,
          );
+      case 'crankLiveNetting':
+         return getCrankLiveNettingIx(input.ticketAccount, input.fillers);
       case 'closeNettingAccount':
          return getCloseNettingAccountIx(
             input.eventId,
@@ -860,14 +885,19 @@ export async function getInstructionIx(
          return getFinalizeProofSessionIx(input.authority, input.payer, input.mmProgram, input.mint);
       case 'abortProofSession':
          return getAbortProofSessionIx(input.authority, input.payer, input.mmProgram, input.mint);
+      case 'growProofSession':
+         return getGrowProofSessionIx(input.payer, input.mmProgram, input.mint, input.addBytes);
+      case 'closeProofSession':
+         return getCloseProofSessionIx(
+            input.authority,
+            input.rentRecipient,
+            input.mmProgram,
+            input.mint,
+         );
       case 'setMmBlacklist':
          return getSetMmBlacklistIx(input.authority, input.mmProgram, input.blacklisted);
       case 'withdrawFromLiabilityAccount':
          return getWithdrawFromLiabilityAccountIx(input.mmAdmin, input.mmProgram, input.mint, input.amount);
-      case 'migrateMmEncumbrance':
-         return getMigrateMmEncumbranceIx(input.authority, input.mmProgram, input.mint);
-      case 'migrateConfigPda':
-         return getMigrateConfigPdaIx(input.authority);
       case 'message':
          return getMessageIx(input.marketOperator, input.message);
       case 'writeArbitraryData':

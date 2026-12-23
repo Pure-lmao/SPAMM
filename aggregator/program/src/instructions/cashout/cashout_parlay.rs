@@ -1,6 +1,6 @@
 //! Single-MM cashout of a parlay ticket.
 //!
-//! Accounts: **16** then **6 + 2 × L** (`L` = `num_legs`, 2..=20).
+//! Accounts: **16** then **7 + 2 × L** (`L` = `num_legs`, 2..=20).
 //!
 //! **Fixed (16)**
 //! 0. `feepayer` (writable signer)
@@ -20,18 +20,19 @@
 //! 14. `system_program` (readonly)
 //! 15. `clock_sysvar` (readonly)
 //!
-//! **MM (6 + 2 × L)**
+//! **MM (7 + 2 × L)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
 //! 2. `mm_encumbrance_pda` (writable)
 //! 3. `mm_liability_token_account` (writable)
 //! 4. `mm_token_account` (writable)
 //! 5. `mm_info_pda` (writable) — checked `!blacklisted`, signs fill CPI, tracks `open_cashout_tickets`
-//! 6+2*i. `mm_market_data` (readonly),
+//! 6. `mm_netting_pda` (writable) — Mode 0 SGP netting PDA if netted self-fill, else system program
+//! 7+2*i. `mm_market_data` (readonly),
 //!    `mm_event_state` (readonly) per leg *i*
 
 use pinocchio::{
-   AccountView, ProgramResult, cpi::{Seed, Signer, invoke_signed},
+   address::address_eq, AccountView, ProgramResult, cpi::{Seed, Signer, invoke_signed},
    error::ProgramError, instruction::{InstructionAccount, InstructionView},
 };
 use pinocchio_log::log;
@@ -40,12 +41,12 @@ use crate::{
    constants::MAX_PARLAY_LEGS,
    errors::SpammError,
    helpers::{frontend_cpi_account, 
-      clock_unix_timestamp_u32, get_token_account_balance, verify_mm_config_pda, verify_mm_info_pda,
+      clock_unix_timestamp_u64, get_token_account_balance, verify_mm_config_pda, verify_mm_info_pda,
       verify_mm_program_executable, verify_token_account,
       cashout_helpers::{
          accept_cashout_payment, cashout_payment_dest, cpi_get_cashout_quote_parlay, finish_cashout_parlay,
          maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow, parse_cashout_quote_return_for_mm, pay_cashout_from_free_liability,
-         validate_parlay_cashout_orig_ticket, verify_cashout_fill_preamble, CashoutFillPreamble, verify_cashout_mm_encumbrance,
+         unwind_pregame_parlay_self_fill, validate_parlay_cashout_orig_ticket, verify_cashout_fill_preamble, CashoutFillPreamble, verify_cashout_mm_encumbrance,
          verify_ticket_feepayer, ParlayCashoutOrigTicket,
       },
    },
@@ -133,7 +134,7 @@ fn validate_mm_and_ticket_for_parlay_cashout(
    };
    let num_legs = ix_data_meta.num_legs as usize;
    snapshots_out[..num_legs].copy_from_slice(&parsed.snapshots[..num_legs]);
-   let mm_fixed = 6;
+   let mm_fixed = 7;
    if mm_accounts.len() != mm_fixed + 2 * num_legs {
       return Err(ProgramError::NotEnoughAccountKeys);
    }
@@ -212,14 +213,20 @@ fn finish_fill_parlay_cashout_after_ticket(
    let frontend = frontend_cpi_account(frontend, system_program);
 
    let num_legs = ix_data_meta.num_legs as usize;
-   let mm_fixed = 6;
-   let mm_program = &mm_accounts[0];
-   let mm_config = &mm_accounts[1];
-   let mm_encumbrance_pda = &mm_accounts[2];
-   let mm_liability_token_account = &mm_accounts[3];
-   let mm_token_account = &mm_accounts[4];
-   let mm_info_pda = &mm_accounts[5];
-   let leg_accounts = &mm_accounts[mm_fixed..];
+   let mm_fixed = 7;
+   let (mm_head, leg_accounts) = mm_accounts.split_at_mut(mm_fixed);
+   let [
+      mm_program,
+      mm_config,
+      mm_encumbrance_pda,
+      mm_liability_token_account,
+      mm_token_account,
+      mm_info_pda,
+      mm_netting_pda,
+   ] = mm_head
+   else {
+      return Err(ProgramError::NotEnoughAccountKeys);
+   };
 
    let max_payment = quote_parlay_cashout_mm(
       user,
@@ -235,7 +242,7 @@ fn finish_fill_parlay_cashout_after_ticket(
       snapshots,
       ticket.payout_removed,
    )?;
-   let timestamp = clock_unix_timestamp_u32(clock_sysvar)?;
+   let timestamp = clock_unix_timestamp_u64(clock_sysvar)?;
    maybe_open_live_cashout_escrow(&mut OpenLiveCashoutEscrow {
       delay: ticket.delay,
       feepayer,
@@ -255,6 +262,23 @@ fn finish_fill_parlay_cashout_after_ticket(
       market_maker: mm_program.address(),
       is_parlay: true,
    })?;
+
+   let self_fill_burned = !ticket.delay && address_eq(&ticket.orig_filler, mm_program.address());
+   let precomputed_grid_split = if self_fill_burned {
+      Some(unwind_pregame_parlay_self_fill(
+         mm_encumbrance_pda,
+         mm_netting_pda,
+         mm_program.address(),
+         bet_pda,
+         num_legs,
+         ticket.orig_amount,
+         ticket.orig_payout,
+         ix_data_meta.amount,
+         ticket.payout_removed,
+      )?)
+   } else {
+      None
+   };
 
    let payment_dest: &AccountView = cashout_payment_dest(ticket.delay, escrow_ata, user_ata);
    let payment_before = get_token_account_balance(payment_dest)?;
@@ -307,6 +331,8 @@ fn finish_fill_parlay_cashout_after_ticket(
       escrow_ata,
       payment_before,
       max_payment,
+      self_fill_burned,
+      precomputed_grid_split,
    )
 }
 

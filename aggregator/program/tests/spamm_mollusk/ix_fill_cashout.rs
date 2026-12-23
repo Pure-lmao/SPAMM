@@ -13,7 +13,7 @@ use spamm_aggregator::state::EventGameState;
 
 use crate::common::{
    agg_program_id, assert_account_closed_or_system_empty, assert_ok_record_cu, assert_program_err, assert_spamm_err,
-   bet_pda_for, bet_token_ata, cashout_escrow_placeholder, cashout_pda_for, credit_liability_free, decode_bet, decode_cashout,
+   bet_pda_for, bet_token_ata, cashout_escrow_placeholder, cashout_pda_for, credit_liability_free, decode_bet,
    encumbrance_pda, expected_cashout_payment, event_id_soccer, fill_bet_instruction, fill_bet_netting_placeholder,
    fill_cashout_instruction, fill_cashout_metas_one_mm, liability_token_ata, market_spread_pregame, mm_collateral_ata,
    mm_program_id, oracle_body_two_outcome, read_encumbrance, read_token_balance, system_owned_empty, upsert_cashout_accounts,
@@ -77,19 +77,17 @@ fn fill_cashout_pregame_full_success() {
    ));
    assert_ok_record_cu("fill_cashout/pregame_full", &r);
    assert_account_closed_or_system_empty(&env, &bet);
-   let co_d = decode_cashout(&env, &co);
-   assert_eq!(co_d.amount, stake);
-   assert_eq!(co_d.orig_owner.as_ref(), user().as_ref());
-   assert!(matches!(co_d.result, BetResult::Pending));
+   assert_account_closed_or_system_empty(&env, &co);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
    assert_eq!(
       read_token_balance(&env, &user_collateral_ata()),
       pre_u + expected_c
    );
-   assert_eq!(read_token_balance(&env, &liability_token_ata()), pre_liab);
    assert_eq!(
-      read_token_balance(&env, &mm_collateral_ata()),
-      pre_mm - expected_c
+      read_token_balance(&env, &liability_token_ata()),
+      pre_liab - expected_c
    );
+   assert_eq!(read_token_balance(&env, &mm_collateral_ata()), pre_mm);
 }
 
 #[test]
@@ -123,8 +121,8 @@ fn fill_cashout_pregame_partial_remaining_pending() {
    let rem = decode_bet(&env, &bet);
    assert!(matches!(rem.result, BetResult::Pending));
    assert_eq!(rem.amount, stake - cash_amt);
-   let co_d = decode_cashout(&env, &co);
-   assert_eq!(co_d.amount, cash_amt);
+   assert_account_closed_or_system_empty(&env, &co);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), rem.payout as i64);
 }
 
 #[test]
@@ -416,27 +414,54 @@ fn fill_cashout_skips_unregistered_mm() {
       metas,
    ));
    assert!(r.program_result.is_ok(), "dead MM skipped: {:?}", r);
-   let header = decode_cashout(&env, &co);
-   assert_eq!(header.amount, 2_000_000);
-   assert_eq!(header.mm, pinocchio::Address::new_from_array(*mm_program_id().as_array()));
+   assert_account_closed_or_system_empty(&env, &bet);
+   assert_account_closed_or_system_empty(&env, &co);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }
 
 #[test]
 fn fill_cashout_unpaid_when_mm_ata_empty() {
    let mut env = Env::new();
-   env.bootstrap_default_mm_spread();
+   let mut mid = market_spread_pregame(event_id_soccer());
+   mid.is_pregame = false;
+   let body = oracle_body_two_outcome(20_000, 20_000);
+   let _ = env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
+   env.patch_event_state_sequence(&event_id_soccer(), 2);
+
    let bet_id = 888u64;
-   let (bet, _bat, mid) = fill_open_bet(&mut env, bet_id, 2_000_000);
+   let stake = 2_000_000u64;
+   let bet = bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let fill = FillBetIxData {
+      bet_id,
+      market_id: mid,
+      side: 0,
+      amount: stake,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 2,
+      event_game_state: EventGameState::zeroed(),
+   };
+   assert!(env
+      .run_ix(fill_bet_instruction(
+         &fill,
+         bet,
+         &mid,
+         fill_bet_netting_placeholder(),
+      ))
+      .program_result
+      .is_ok());
+
    env.patch_spl_token_balance(mm_collateral_ata(), 0);
    let cashout_id = 9888u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
-   upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
+   let escrow = crate::common::cashout_escrow_pda_for(&user(), bet_id, false);
+   upsert_cashout_accounts(&mut env, co, escrow);
    let payload = FillCashoutIxData {
       orig_bet_id: bet_id,
       cashout_id,
-      amount: 2_000_000,
+      amount: stake,
       min_payout: 1,
-      event_state_sequence: 1,
+      event_state_sequence: 2,
       event_game_state: EventGameState::zeroed(),
    };
    let snap = env.snapshot_accounts(&[
@@ -448,8 +473,8 @@ fn fill_cashout_unpaid_when_mm_ata_empty() {
       &payload,
       bet,
       co,
-      cashout_escrow_placeholder(),
-      cashout_escrow_placeholder(),
+      escrow,
+      bet_token_ata(&escrow),
       &mid,
    ));
    assert_program_err(&r, ProgramError::Custom(1));
@@ -473,7 +498,6 @@ fn fill_cashout_full_free_liability_amount_to_send_zero() {
    let pre_u = read_token_balance(&env, &user_collateral_ata());
    let pre_liab = read_token_balance(&env, &liability_token_ata());
    let pre_mm = read_token_balance(&env, &mm_collateral_ata());
-   let pre_enc = read_encumbrance(&env, &encumbrance_pda());
    let data = FillCashoutIxData {
       orig_bet_id: bet_id,
       cashout_id,
@@ -500,7 +524,7 @@ fn fill_cashout_full_free_liability_amount_to_send_zero() {
       pre_liab - expected_c
    );
    assert_eq!(read_token_balance(&env, &mm_collateral_ata()), pre_mm);
-   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), pre_enc);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }
 
 #[test]
@@ -513,7 +537,6 @@ fn fill_cashout_partial_free_liability() {
    let bd = decode_bet(&env, &bet);
    let expected_c = expected_cashout_payment(stake, bd.payout, 20_000);
    let amount_from_liability = expected_c / 2;
-   let amount_to_send = expected_c - amount_from_liability;
    credit_liability_free(&mut env, amount_from_liability);
    let cashout_id = 9011u64;
    let co = cashout_pda_for(&mm_program_id(), cashout_id);
@@ -521,7 +544,6 @@ fn fill_cashout_partial_free_liability() {
    let pre_u = read_token_balance(&env, &user_collateral_ata());
    let pre_liab = read_token_balance(&env, &liability_token_ata());
    let pre_mm = read_token_balance(&env, &mm_collateral_ata());
-   let pre_enc = read_encumbrance(&env, &encumbrance_pda());
    let data = FillCashoutIxData {
       orig_bet_id: bet_id,
       cashout_id,
@@ -545,13 +567,10 @@ fn fill_cashout_partial_free_liability() {
    );
    assert_eq!(
       read_token_balance(&env, &liability_token_ata()),
-      pre_liab - amount_from_liability
+      pre_liab - expected_c
    );
-   assert_eq!(
-      read_token_balance(&env, &mm_collateral_ata()),
-      pre_mm - amount_to_send
-   );
-   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), pre_enc);
+   assert_eq!(read_token_balance(&env, &mm_collateral_ata()), pre_mm);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }
 
 #[test]

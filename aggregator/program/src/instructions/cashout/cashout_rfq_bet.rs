@@ -1,6 +1,6 @@
 //! RFQ cashout of a single bet.
 //!
-//! Accounts: **16** fixed + **8** MM.
+//! Accounts: **16** fixed + **9** MM.
 //!
 //! **Fixed (16)**
 //! 0. `feepayer` (writable signer)
@@ -20,7 +20,7 @@
 //! 14. `system_program` (readonly)
 //! 15. `clock_sysvar` (readonly)
 //!
-//! **MM (8)**
+//! **MM (9)**
 //! 0. `mm_program` (readonly)
 //! 1. `mm_config_pda` (writable)
 //! 2. `mm_event_state` (writable)
@@ -29,6 +29,7 @@
 //! 5. `mm_liability_token_account` (writable)
 //! 6. `mm_token_account` (writable)
 //! 7. `mm_info_pda` (writable)
+//! 8. `mm_netting_pda` (writable) — Mode 0 netting PDA if netted self-fill, else system program
 //!
 //! Data: [`FillRfqCashoutIxData`] + ed25519 signature.
 
@@ -43,8 +44,8 @@ use pinocchio_log::log;
 use crate::{
    constants::MAX_NUMBER_OF_MMS, errors::SpammError, helpers::{frontend_cpi_account, 
       cashout_helpers::{
-         CashoutFillPreamble, FinishCashoutSingle, OpenLiveCashoutEscrow, accept_cashout_payment, cashout_payment_dest, cashout_requires_delay, finish_cashout_single, maybe_open_live_cashout_escrow, pay_cashout_from_free_liability, require_cashout_sequence_at_least, split_fillers, validate_cashout_size, verify_cashout_fill_preamble, verify_cashout_mm_encumbrance, verify_ticket_feepayer,
-      }, clock_unix_timestamp_u32, freebet_helpers::require_not_promo, get_token_account_balance, verify_bet_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_info_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_token_account,
+         CashoutFillPreamble, FinishCashoutSingle, OpenLiveCashoutEscrow, accept_cashout_payment, cashout_payment_dest, cashout_requires_delay, compute_cashout_payment_split, find_self_fill_filler, finish_cashout_single, maybe_open_live_cashout_escrow, preview_single_self_fill_drop, require_cashout_sequence_at_least, split_fillers, transfer_from_mm_liability, unwind_single_self_fill, validate_cashout_size, verify_cashout_fill_preamble, verify_cashout_mm_encumbrance, verify_ticket_feepayer,
+      }, clock_unix_timestamp_u64, freebet_helpers::require_not_promo, get_token_account_balance, require_exact_token_increase, verify_bet_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_info_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_token_account,
    }, rfq_verify::verify_rfq_ed25519_signature, state::{
       BetAccountData, BetAccountHeader, FILL_CASHOUT_RFQ_IX_DISCRIMINATOR, FillRfqCashoutIxData, FillRfqIxData, MM_INFO_SEED, MmAccountConfig, RFQ_CASHOUT_MESSAGE_LEN, account_bet::{BetFiller, BetResult}, account_mm_info::consume_rfq_maker_salt, build_rfq_cashout_message,
    },
@@ -79,6 +80,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       mm_liability_token_account,
       mm_token_account,
       mm_info_pda,
+      mm_netting_pda,
    ] = accounts else {
       log!("fill_rfq_cashout: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -151,7 +153,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::InvalidAccountData);
    };
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    if parsed.offer_expiry < now {
       return Err(SpammError::QuoteExpired.into());
    }
@@ -174,7 +176,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       core::slice::from_raw_parts(remaining_buf.as_ptr().cast::<BetFiller>(), num)
    };
    let cashed = unsafe {
-      core::slice::from_raw_parts(cashed_buf.as_ptr().cast::<BetFiller>(), num)
+      core::slice::from_raw_parts_mut(cashed_buf.as_mut_ptr().cast::<BetFiller>(), num)
    };
    if !accept_cashout_payment(parsed.max_payment, parsed.min_payout, payout_removed) {
       return Err(SpammError::SlippageExceeded.into());
@@ -214,13 +216,27 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    {
       let payment_dest: &AccountView = cashout_payment_dest(delay, escrow_ata, user_ata);
       let payment_before = get_token_account_balance(payment_dest)?;
-      let amount_to_send = pay_cashout_from_free_liability(
-         mm_encumbrance_pda,
-         encumbrance_pda_bump,
-         mm_program.address(),
-         mint.address(),
+      let self_fill_idx = if !delay {
+         find_self_fill_filler(cashed, &filling_mm)
+      } else {
+         None
+      };
+      let projected_drop = match self_fill_idx {
+         Some(idx) => preview_single_self_fill_drop(
+            mm_encumbrance_pda,
+            mm_netting_pda,
+            &filling_mm,
+            &orig.market_id,
+            orig.side,
+            orig.mode0_live_cranked,
+            &cashed[idx],
+         )?,
+         None => 0,
+      };
+      let (amount_from_liability, amount_to_send) = compute_cashout_payment_split(
          mm_liability_token_account,
-         payment_dest,
+         mm_encumbrance_pda,
+         projected_drop,
          parsed.max_payment,
       )?;
       let cpi = FillRfqIxData {
@@ -267,6 +283,29 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          ],
          &[Signer::from(&seeds)],
       )?;
+      require_exact_token_increase(payment_dest, payment_before, amount_to_send)?;
+      if let Some(idx) = self_fill_idx {
+         unwind_single_self_fill(
+            mm_encumbrance_pda,
+            mm_netting_pda,
+            &filling_mm,
+            &orig.market_id,
+            orig.side,
+            orig.rollback_deadline,
+            orig.mode0_live_cranked,
+            &cashed[idx],
+         )?;
+      }
+      transfer_from_mm_liability(
+         mm_encumbrance_pda,
+         encumbrance_pda_bump,
+         mm_program.address(),
+         mint.address(),
+         mm_liability_token_account,
+         payment_dest,
+         amount_from_liability,
+      )?;
+      require_exact_token_increase(payment_dest, payment_before, parsed.max_payment)?;
       finish_cashout_single(&mut FinishCashoutSingle {
          feepayer,
          ticket_feepayer,
@@ -284,12 +323,13 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          cashout_event_state_sequence: parsed.event_state_sequence,
          cashout_event_game_state: parsed.event_game_state,
          remaining: &remaining,
-         cashed: &cashed,
+         cashed,
          delay,
          escrow_ata,
          payment_before,
          payment: parsed.max_payment,
-         payment_verified: false,
+         payment_verified: true,
+         self_fill_zero_idx: self_fill_idx,
       })?;
    }
    Ok(())

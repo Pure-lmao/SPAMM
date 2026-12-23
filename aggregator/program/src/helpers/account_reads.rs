@@ -103,9 +103,9 @@ pub fn clock_unix_timestamp(clock: &AccountView) -> Result<i64, ProgramError> {
    Ok(unsafe { Clock::from_bytes_unchecked(clock.borrow_unchecked()) }.unix_timestamp)
 }
 
-/// Unix timestamp as `u32` (errors if out of range).
+/// Unix timestamp as `u64` (errors if negative).
 #[inline(always)]
-pub fn clock_unix_timestamp_u32(clock: &AccountView) -> Result<u32, ProgramError> {
+pub fn clock_unix_timestamp_u64(clock: &AccountView) -> Result<u64, ProgramError> {
    // SAFETY: clock id verified by caller; account is not mutably borrowed.
    let now_i64 = clock_unix_timestamp(clock)?;
    now_i64.try_into().map_err(|_| ProgramError::InvalidAccountData)

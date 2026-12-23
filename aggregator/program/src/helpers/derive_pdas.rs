@@ -334,6 +334,38 @@ pub fn find_event_result_pda(
 }
 
 #[inline(always)]
+pub fn derive_event_seq_pda(
+   operator: &Address,
+   event_id_wire: &[u8; EventId::WIRE_SIZE],
+   bump: u8,
+) -> Address {
+   Address::derive_address(
+      &[
+         crate::state::EVENT_SEQ_SEED,
+         operator.as_ref(),
+         event_id_wire.as_slice(),
+      ],
+      Some(bump),
+      &ID,
+   )
+}
+
+#[inline(always)]
+pub fn find_event_seq_pda(
+   operator: &Address,
+   event_id_wire: &[u8; EventId::WIRE_SIZE],
+) -> (Address, u8) {
+   Address::find_program_address(
+      &[
+         crate::state::EVENT_SEQ_SEED,
+         operator.as_ref(),
+         event_id_wire.as_slice(),
+      ],
+      &ID,
+   )
+}
+
+#[inline(always)]
 pub fn derive_market_result_pda(
    operator: &Address,
    event_id_wire: &[u8; EventId::WIRE_SIZE],

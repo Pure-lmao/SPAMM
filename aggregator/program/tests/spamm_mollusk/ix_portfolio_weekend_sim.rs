@@ -301,17 +301,17 @@ fn ensure_mm_market_initialized(env: &mut Env, mm: &MmKeys, mid: &MarketId) {
    }
 }
 
-fn current_clock_ts(env: &Env) -> u32 {
+fn current_clock_ts(env: &Env) -> u64 {
    let acct = env.get_account(&clock_sysvar_pubkey());
    match acct {
       Some(a) if a.data.len() >= 40 => {
-         i64::from_le_bytes(a.data[32..40].try_into().unwrap()).max(0) as u32
+         i64::from_le_bytes(a.data[32..40].try_into().unwrap()).max(0) as u64
       }
       _ => 0,
    }
 }
 
-fn next_rfq_expiry(env: &mut Env) -> u32 {
+fn next_rfq_expiry(env: &mut Env) -> u64 {
    let now = current_clock_ts(env).max(1_000);
    env.set_clock_unix_timestamp((now + 1) as i64);
    now + 6
@@ -327,7 +327,7 @@ fn fill_rfq_single_for_mm(
    odds: u32,
    netting_pda: Pubkey,
 ) -> (Pubkey, Pubkey, u64) {
-   let expiry = next_rfq_expiry(env);
+   let expiry: u64 = next_rfq_expiry(env);
    let seq = if mid.is_pregame { 1 } else { 2 };
    let gs = EventGameState::zeroed();
    let bet = bet_pda_for(&user(), bet_id);
@@ -390,7 +390,7 @@ fn fill_rfq_parlay_for_mm(
    stake: u64,
    netting_pda: Pubkey,
 ) -> (Pubkey, Pubkey, u64, u32) {
-   let expiry = next_rfq_expiry(env);
+   let expiry: u64 = next_rfq_expiry(env);
    let combined = product_odds(legs);
    let gs = EventGameState::zeroed();
    let quoted: Vec<_> = legs
@@ -446,7 +446,7 @@ fn fill_boosted_rfq_parlay_mm1(
    legs: &[(MarketId, u8, u32)],
    stake: u64,
 ) -> (Pubkey, Pubkey, u64, u32) {
-   let expiry = next_rfq_expiry(env);
+   let expiry: u64 = next_rfq_expiry(env);
    let combined = product_odds(legs);
    let gs = EventGameState::zeroed();
    let quoted: Vec<_> = legs
@@ -532,6 +532,7 @@ fn settle_bet_for_mm_ix(
          AccountMeta::new_readonly(cashout_escrow_pda_for(&user(), bet_id, false), false),
          AccountMeta::new_readonly(user(), false),
          AccountMeta::new_readonly(result_pda, false),
+         AccountMeta::new_readonly(sys_id(), false),
          AccountMeta::new_readonly(mm.program_id, false),
          AccountMeta::new_readonly(mm.config, false),
          AccountMeta::new(mm.encumbrance(), false),
@@ -653,7 +654,7 @@ struct TrackedTicket {
    cashout_child: Option<(Pubkey, Pubkey, u64, u64)>,
    cashout_settled: bool,
    /// Clock at fill time; live legs derive their rollback deadline from it.
-   fill_ts: u32,
+   fill_ts: u64,
 }
 
 impl TrackedTicket {
@@ -726,7 +727,7 @@ impl TrackedTicket {
    }
 
    /// Mirror legs as currently keyed on chain: live legs carry the fill-time rollback deadline,
-   /// rolled-back legs carry ¤u32::MAX¤.
+   /// rolled-back legs carry ¤u64::MAX¤.
    fn legs_in(&self) -> Vec<crate::common::portfolio_finder::MirrorLegInput> {
       self.legs
          .iter()
@@ -734,7 +735,7 @@ impl TrackedTicket {
          .map(|(i, (m, s, o))| {
             let mut l = leg_input_from_market_at(m, *s, *o, self.fill_ts);
             if self.rolled_back_legs.contains(&i) {
-               l.rollback_deadline = u32::MAX;
+               l.rollback_deadline = u64::MAX;
             }
             l
          })
@@ -1546,7 +1547,7 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
       next_bet_id += 1;
       let (pda, _ata, prof, _) =
          fill_rfq_parlay_for_mm(&mut env, &mm1, bid, &legs, 10_000_000, sys_id());
-      let fill_ts = current_clock_ts(&env);
+      let fill_ts: u64 = current_clock_ts(&env);
       mm1_pending_deltas.push(delta_add_parlay(
          legs.iter().map(|(m, s, o)| leg_input_from_market_at(m, *s, *o, fill_ts)).collect(),
          10_000_000,
@@ -1610,7 +1611,7 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
       let bet_fbs = bet_pda_for(&user(), bid_fbs);
       env.upsert(bet_fbs, system_owned_empty());
       ensure_mm_market_initialized(&mut env, &mm1, &m_fb);
-      let fbs_expiry = next_rfq_expiry(&mut env);
+      let fbs_expiry: u64 = next_rfq_expiry(&mut env);
       let fbs_ix = FillRfqBetIxData {
          bet_id: bid_fbs,
          market_id: m_fb,
@@ -1679,7 +1680,7 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
          .map(|(m, s, o)| parlay_leg(*m, *s, 1, EventGameState::zeroed()).with_odds(*o))
          .collect();
       let table_fbp = parlay_legs_rfq(&quoted_fbp);
-      let fbp_expiry = next_rfq_expiry(&mut env);
+      let fbp_expiry: u64 = next_rfq_expiry(&mut env);
       let fbp_sig = sign_rfq_parlay_quote_with_salt(
          &user(),
          &mm1.program_id,
@@ -2150,7 +2151,6 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
          let pd = decode_parlay_bet(&env, &t.pda);
          let co_id = 90_000 + co_done as u64;
          let co_pda = cashout_parlay_pda_for(&mm1.program_id, co_id);
-         let co_ata = bet_token_ata(&co_pda);
          upsert_cashout_accounts(&mut env, co_pda, cashout_escrow_placeholder());
          let snaps = [
             CashoutSnapshot {
@@ -2162,7 +2162,7 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
          let qlegs = cashout_parlay_quote_legs(&pd.legs, &snaps);
          let co_amount = 4_000_000u64; // 40% of 10M stake
          let max_payment = 5_000_000u64;
-         let co_expiry = next_rfq_expiry(&mut env);
+         let co_expiry: u64 = next_rfq_expiry(&mut env);
          let sig = sign_rfq_cashout_parlay_quote_with_salt(
             &user(),
             &mm1.program_id,
@@ -2202,7 +2202,10 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
          ));
          assert!(r_co.program_result.is_ok(), "rfq parlay cashout {co_id} failed: {:?}", r_co);
          let co_profit = (t.reserved_profit as u128 * co_amount as u128 / t.stake as u128) as u64;
-         t.cashout_child = Some((co_pda, co_ata, co_amount, co_profit));
+         // Pregame self-fill burns the cashed-out slice directly on `t.pda` and logs LOG_OP_REMOVE.
+         mm1_pending_deltas.push(delta_remove_parlay(t.legs_in(), co_amount, co_profit));
+         t.stake -= co_amount;
+         t.reserved_profit -= co_profit;
          co_done += 1;
       }
    }
@@ -2213,11 +2216,24 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
       let t = &mut tickets[ti];
       let r = env.run_ix(rollback_bet_instruction(op_sports(), t.pda, &[0]));
       assert!(r.program_result.is_ok(), "live rollback_bet failed: {:?}", r);
-      // Mode 1 re-keys the ticket on chain: REMOVE(old legs) + ADD(leg 0 deadline = u32::MAX).
+      // Mode 1 atomically re-keys the ticket on chain via LOG_OP_ROLLBACK.
       let old_legs = t.legs_in();
+      let old_tth = spamm_aggregator::state::compute_parlay_ticket_type_hash_with(
+         t.legs.len(),
+         |i| {
+            let (mid, side, odds) = t.legs[i];
+            Ok((mid, side, old_legs[i].rollback_deadline, odds))
+         },
+      )
+      .expect("old parlay tth");
       t.rolled_back_legs.push(0);
-      mm1_pending_deltas.push(delta_remove_parlay(old_legs, t.stake, t.reserved_profit));
-      mm1_pending_deltas.push(delta_add_parlay(t.legs_in(), t.stake, t.reserved_profit));
+      mm1_pending_deltas.push(DeltaEvent::Rollback {
+         from_ticket_type_hash: old_tth,
+         kind: spamm_aggregator::state::TICKET_KIND_PARLAY,
+         stake: t.stake,
+         reserved_profit: t.reserved_profit,
+         legs: t.legs_in(),
+      });
    }
 
    // (d) Settle half of EPL-only tickets mid-proof (mixing winners-first & losers-first!).

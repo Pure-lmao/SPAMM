@@ -1,8 +1,9 @@
-//! Off-chain Mode 1 Smart Finder: connected-component island decomposition with cluster-aware
-//! oversized splitting, randomized rollout + 1-flip hill-climbing lower-bound probing, binary
-//! search over exact on-chain verification primitives, and CU-aware `step_verify_tree` chunking.
+//! Off-chain Mode 1 Smart Finder: single-pass best-first (max-heap) proof tree builder over exact
+//! on-chain verification primitives, paired with single-event + balanced-pivot + parallel greedy
+//! island merging and CU-aware `step_verify_tree` chunking.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use pinocchio::Address;
 use spamm_aggregator::{
@@ -11,14 +12,14 @@ use spamm_aggregator::{
       TREE_OP_LEAF_FIGHT_GRID, TREE_OP_LEAF_SUM, TREE_OP_SPLIT_MARKET,
    },
    state::{
-      BOOK_ROW_FLAG_IS_MULTI_EVENT, BookLeg, BookRow, EventId, MAX_CLIQUE_GROUPS, MAX_ISLAND_ROWS,
-      MAX_STACK_DEPTH, StackFrame, build_split_children, eval_leaf_cliques, eval_leaf_event_grid,
-      eval_leaf_event_staircase, eval_leaf_fight_grid, eval_leaf_sum, leg_is_rollbackable,
-      legs_strictly_conflict, mask_get, mask_set,
+      BookLeg, BookRow, EventId, FRAC_WEIGHT_DENOM, ISLAND_MASK_BYTES, ISLAND_MASK_WORDS,
+      MAX_CLIQUE_GROUPS, MAX_ISLAND_ROWS, MAX_STACK_DEPTH, StackFrame, build_split_children,
+      eval_leaf_cliques, eval_leaf_event_grid, eval_leaf_event_staircase, eval_leaf_fight_grid,
+      eval_leaf_sum, leg_is_rollbackable, legs_strictly_conflict, mask_get, mask_set,
       netting_grids::{
          fight_grid_market_eligible, fixed_grid_market_eligible, staircase_cuts_for_market,
       },
-      same_market_key, split_market_info,
+      same_market_key, scale_book_row_ceil, split_market_info,
    },
 };
 
@@ -33,13 +34,12 @@ fn row_gross_payout(row: &BookRow) -> u64 {
 #[derive(Clone, Debug)]
 pub struct FinderConfig {
    pub max_ops_per_island: usize,
-   /// Stop binary search once `hi - lo <= max(1, hi * rel_tolerance_bps / 10_000)`.
-   /// `0` searches to exact integer optimality; `20` corresponds to `0.2%` (`hi / 500`).
+   /// Retained for API compatibility; best-first builder computes exact cap in a single pass.
    pub rel_tolerance_bps: u16,
-   /// Number of randomized rollout + 1-flip local hill-climbing trials to estimate a tight cap.
+   /// Retained for API compatibility.
    pub max_rollouts: usize,
    /// Proof session timestamp (`<= on-chain started_at`) used to check live rollback expiry.
-   pub session_ts: u32,
+   pub session_ts: u64,
 }
 
 impl FinderConfig {
@@ -61,7 +61,7 @@ impl FinderConfig {
       }
    }
 
-   pub fn with_session_ts(mut self, session_ts: u32) -> Self {
+   pub fn with_session_ts(mut self, session_ts: u64) -> Self {
       self.session_ts = session_ts;
       self
    }
@@ -70,24 +70,24 @@ impl FinderConfig {
 #[derive(Clone, Debug)]
 pub enum FinderTreeOp {
    SplitMarket {
-      local_row: u8,
+      local_row: u16,
       leg_idx: u8,
    },
    LeafSum,
    LeafCliques {
       num_groups: u8,
-      group_masks: [[u64; 4]; MAX_CLIQUE_GROUPS],
+      group_masks: [[u64; ISLAND_MASK_WORDS]; MAX_CLIQUE_GROUPS],
    },
    LeafEventGrid {
-      local_row: u8,
+      local_row: u16,
       leg_idx: u8,
    },
    LeafEventStaircase {
-      local_row: u8,
+      local_row: u16,
       leg_idx: u8,
    },
    LeafFightGrid {
-      local_row: u8,
+      local_row: u16,
       leg_idx: u8,
    },
 }
@@ -97,7 +97,7 @@ impl FinderTreeOp {
       match *self {
          Self::SplitMarket { local_row, leg_idx } => {
             out.push(TREE_OP_SPLIT_MARKET);
-            out.push(local_row);
+            out.extend_from_slice(&local_row.to_le_bytes());
             out.push(leg_idx);
          }
          Self::LeafSum => out.push(TREE_OP_LEAF_SUM),
@@ -108,24 +108,24 @@ impl FinderTreeOp {
             out.push(TREE_OP_LEAF_CLIQUES);
             out.push(num_groups);
             for g in 0..(num_groups as usize) {
-               for w in 0..4 {
+               for w in 0..ISLAND_MASK_WORDS {
                   out.extend_from_slice(&group_masks[g][w].to_le_bytes());
                }
             }
          }
          Self::LeafEventGrid { local_row, leg_idx } => {
             out.push(TREE_OP_LEAF_EVENT_GRID);
-            out.push(local_row);
+            out.extend_from_slice(&local_row.to_le_bytes());
             out.push(leg_idx);
          }
          Self::LeafEventStaircase { local_row, leg_idx } => {
             out.push(TREE_OP_LEAF_EVENT_STAIRCASE);
-            out.push(local_row);
+            out.extend_from_slice(&local_row.to_le_bytes());
             out.push(leg_idx);
          }
          Self::LeafFightGrid { local_row, leg_idx } => {
             out.push(TREE_OP_LEAF_FIGHT_GRID);
-            out.push(local_row);
+            out.extend_from_slice(&local_row.to_le_bytes());
             out.push(leg_idx);
          }
       }
@@ -136,9 +136,9 @@ impl FinderTreeOp {
          Self::SplitMarket { .. }
          | Self::LeafEventGrid { .. }
          | Self::LeafEventStaircase { .. }
-         | Self::LeafFightGrid { .. } => 3,
+         | Self::LeafFightGrid { .. } => 4,
          Self::LeafSum => 1,
-         Self::LeafCliques { num_groups, .. } => 2 + (num_groups as usize) * 32,
+         Self::LeafCliques { num_groups, .. } => 2 + (num_groups as usize) * ISLAND_MASK_BYTES,
       }
    }
 }
@@ -146,18 +146,41 @@ impl FinderTreeOp {
 #[derive(Clone, Debug)]
 pub struct IslandProof {
    pub global_rows: Vec<u16>,
+   pub row_weights: Vec<u16>,
    pub cap_c: u64,
    pub ops: Vec<FinderTreeOp>,
 }
 
 impl IslandProof {
-   /// Encode `start_island` ix payload.
+   /// Encode `start_island` ix payload. Automatically emits the compact unweighted format when
+   /// all rows have full `FRAC_WEIGHT_DENOM` (`10_000` bps) weight, and the weighted format when
+   /// any row is fractionally split.
    pub fn encode_start_island(&self) -> Vec<u8> {
+      if self.row_weights.len() == self.global_rows.len()
+         && self.row_weights.iter().any(|&w| w != FRAC_WEIGHT_DENOM)
+      {
+         return self.encode_start_island_weighted(&self.row_weights);
+      }
       let mut out = Vec::with_capacity(10 + self.global_rows.len() * 2);
       out.extend_from_slice(&self.cap_c.to_le_bytes());
       out.extend_from_slice(&(self.global_rows.len() as u16).to_le_bytes());
       for &r in &self.global_rows {
          out.extend_from_slice(&r.to_le_bytes());
+      }
+      out
+   }
+
+   /// Encode fractional `start_island` ix payload with explicit per-row weights (`1..=10_000` bps).
+   pub fn encode_start_island_weighted(&self, weights_bps: &[u16]) -> Vec<u8> {
+      debug_assert_eq!(weights_bps.len(), self.global_rows.len());
+      let mut out = Vec::with_capacity(10 + self.global_rows.len() * 4);
+      out.extend_from_slice(&self.cap_c.to_le_bytes());
+      out.extend_from_slice(&(self.global_rows.len() as u16).to_le_bytes());
+      for &r in &self.global_rows {
+         out.extend_from_slice(&r.to_le_bytes());
+      }
+      for &w in weights_bps {
+         out.extend_from_slice(&w.to_le_bytes());
       }
       out
    }
@@ -190,7 +213,7 @@ impl IslandProof {
    }
 
    /// Chunk `ops` into `(step_verify_tree_payload, estimated_cu)` tuples staying under
-   /// `max_cu_per_tx` (e.g. `900_000`) and `max_bytes_per_tx` (e.g. `3_200` V1 or `680` legacy).
+   /// `max_cu_per_tx` (e.g. `1_400_000`) and `max_bytes_per_tx` (e.g. `3_200` V1 or `680` legacy).
    pub fn encode_step_chunks_with_cu(
       &self,
       book: &BookMirror,
@@ -212,14 +235,14 @@ impl IslandProof {
 
       for op in &self.ops {
          let est_cu = match op {
-            FinderTreeOp::SplitMarket { .. } => 6_000 + (n_rows as u64) * avg_legs * 180,
-            FinderTreeOp::LeafSum => 2_000 + (n_rows as u64) * 80,
+            FinderTreeOp::SplitMarket { .. } => 8_000 + (n_rows as u64) * avg_legs * 280,
+            FinderTreeOp::LeafSum => 3_000 + (n_rows as u64) * 140,
             FinderTreeOp::LeafCliques { num_groups, .. } => {
-               20_000 + (n_rows as u64) * (*num_groups as u64).max(1) * avg_legs * 200
+               30_000 + (n_rows as u64) * (*num_groups as u64).max(1) * avg_legs * 350
             }
-            FinderTreeOp::LeafEventGrid { .. } => 60_000 + (n_rows as u64) * avg_legs * 350,
-            FinderTreeOp::LeafEventStaircase { .. } => 65_000 + (n_rows as u64) * avg_legs * 350,
-            FinderTreeOp::LeafFightGrid { .. } => 70_000 + (n_rows as u64) * avg_legs * 400,
+            FinderTreeOp::LeafEventGrid { .. } => 70_000 + (n_rows as u64) * avg_legs * 480,
+            FinderTreeOp::LeafEventStaircase { .. } => 75_000 + (n_rows as u64) * avg_legs * 480,
+            FinderTreeOp::LeafFightGrid { .. } => 80_000 + (n_rows as u64) * avg_legs * 520,
          };
          let op_len = op.encoded_len();
          if !cur.is_empty()
@@ -274,8 +297,8 @@ pub fn find_portfolio_proof(
    )
 }
 
-/// Partition live rows into `<= 256`-row islands (with cluster-aware oversized splitting) and find
-/// an on-chain verifiable proof plan using rollout LB probing + binary search.
+/// Partition live rows into `<= MAX_ISLAND_ROWS` islands and find an on-chain verifiable proof
+/// plan using a single-pass best-first tree builder + hybrid greedy island merging.
 pub fn find_portfolio_proof_with_config(
    book: &BookMirror,
    approved_operators: &HashSet<Address>,
@@ -336,33 +359,50 @@ pub fn find_portfolio_proof_with_config(
       groups.entry(root).or_default().push(gi as u16);
    }
 
-   // 2. Decompose wide or oversized connected components into compact subadditive islands.
+   // 2. Decompose wide or oversized connected components in parallel.
+   let comp_vec: Vec<Vec<u16>> = groups.into_values().collect();
+   let comp_results: Vec<Vec<IslandProof>> = par_map(&comp_vec, |rows| {
+      decompose_and_solve_component(book, &op_approved, rows.clone(), config)
+   });
    let mut raw_islands = Vec::new();
-   for (_, rows) in groups {
-      raw_islands.extend(decompose_and_solve_component(book, &op_approved, rows, config));
+   for part in comp_results {
+      raw_islands.extend(part);
    }
 
-   // 3. Coalesce trivial `LeafSum`-only islands (e.g. unapproved ops or one-sided longtails)
-   //    into `<= MAX_ISLAND_ROWS` batches to avoid paying 2 txs per unnetted row.
+   // 3. Coalesce trivial `LeafSum`-only islands into `<= MAX_ISLAND_ROWS` batches (without
+   //    duplicating any global row inside a single island).
    let mut islands = Vec::with_capacity(raw_islands.len());
    let mut leaf_sum_rows: Vec<u16> = Vec::new();
+   let mut leaf_sum_weights: Vec<u16> = Vec::new();
+   let mut leaf_sum_seen: HashSet<u16> = HashSet::new();
    let mut leaf_sum_cap: u64 = 0;
 
    for proof in raw_islands {
       let is_trivial_leaf_sum =
          proof.ops.len() == 1 && matches!(proof.ops[0], FinderTreeOp::LeafSum);
       if is_trivial_leaf_sum {
+         let has_dup = proof.global_rows.iter().any(|r| leaf_sum_seen.contains(r));
          if !leaf_sum_rows.is_empty()
-            && leaf_sum_rows.len() + proof.global_rows.len() > MAX_ISLAND_ROWS
+            && (has_dup || leaf_sum_rows.len() + proof.global_rows.len() > MAX_ISLAND_ROWS)
          {
             islands.push(IslandProof {
                global_rows: std::mem::take(&mut leaf_sum_rows),
+               row_weights: std::mem::take(&mut leaf_sum_weights),
                cap_c: leaf_sum_cap,
                ops: vec![FinderTreeOp::LeafSum],
             });
+            leaf_sum_seen.clear();
             leaf_sum_cap = 0;
          }
+         for &r in &proof.global_rows {
+            leaf_sum_seen.insert(r);
+         }
          leaf_sum_rows.extend_from_slice(&proof.global_rows);
+         if proof.row_weights.len() == proof.global_rows.len() {
+            leaf_sum_weights.extend_from_slice(&proof.row_weights);
+         } else {
+            leaf_sum_weights.resize(leaf_sum_rows.len(), FRAC_WEIGHT_DENOM);
+         }
          leaf_sum_cap += proof.cap_c;
       } else {
          islands.push(proof);
@@ -371,6 +411,7 @@ pub fn find_portfolio_proof_with_config(
    if !leaf_sum_rows.is_empty() {
       islands.push(IslandProof {
          global_rows: leaf_sum_rows,
+         row_weights: leaf_sum_weights,
          cap_c: leaf_sum_cap,
          ops: vec![FinderTreeOp::LeafSum],
       });
@@ -381,8 +422,8 @@ pub fn find_portfolio_proof_with_config(
 }
 
 type ApprovedEventKey = (u8, [u8; 11]);
+type PivotMarketKey = (u8, [u8; 11], u64, u16, u8);
 
-/// Extract sorted, deduplicated approved event keys touched by global row `gi`.
 fn row_approved_events(
    book: &BookMirror,
    op_approved: &[bool],
@@ -404,60 +445,84 @@ fn row_approved_events(
    events
 }
 
-fn union_events(a: &[ApprovedEventKey], b: &[ApprovedEventKey]) -> Vec<ApprovedEventKey> {
-   let mut out = a.to_vec();
-   for k in b {
-      if !out.contains(k) {
-         out.push(*k);
+fn collect_row_splittable_sides(
+   book: &BookMirror,
+   op_approved: &[bool],
+   gi: u16,
+) -> Vec<(PivotMarketKey, u8)> {
+   let row = book.rows[gi as usize];
+   let start = row.leg_start as usize;
+   let mut out = Vec::new();
+   for l in 0..(row.num_legs as usize) {
+      let leg = book.legs[start + l];
+      if !op_approved.get(leg.operator_idx as usize).copied().unwrap_or(false) {
+         continue;
       }
+      if split_market_info(leg.event_id.sport, leg.player, leg.mkt).is_none() {
+         continue;
+      }
+      let key = (
+         leg.operator_idx,
+         leg.event_id.as_wire_bytes(),
+         leg.player,
+         leg.mkt,
+         leg.period,
+      );
+      out.push((key, leg.side));
    }
-   out.sort_unstable();
    out
 }
 
-fn shared_event_count(a: &[ApprovedEventKey], b: &[ApprovedEventKey]) -> usize {
-   a.iter().filter(|k| b.contains(k)).count()
-}
-
-fn is_event_subset(sub: &[ApprovedEventKey], sup: &[ApprovedEventKey]) -> bool {
-   sub.iter().all(|k| sup.contains(k))
-}
-
 struct IslandCluster {
-   core_events: Vec<ApprovedEventKey>,
-   all_events: Vec<ApprovedEventKey>,
    proof: IslandProof,
+   mkt_sides: HashMap<PivotMarketKey, u16>,
 }
 
 impl IslandCluster {
-   fn new(
-      core_events: Vec<ApprovedEventKey>,
-      all_events: Vec<ApprovedEventKey>,
-      proof: IslandProof,
+   fn build(
+      book: &BookMirror,
+      op_approved: &[bool],
+      global_rows: Vec<u16>,
+      config: &FinderConfig,
    ) -> Self {
-      Self {
-         core_events,
-         all_events,
-         proof,
+      let row_weights = vec![FRAC_WEIGHT_DENOM; global_rows.len()];
+      Self::build_weighted(book, op_approved, global_rows, row_weights, config)
+   }
+
+   fn build_weighted(
+      book: &BookMirror,
+      op_approved: &[bool],
+      global_rows: Vec<u16>,
+      row_weights: Vec<u16>,
+      config: &FinderConfig,
+   ) -> Self {
+      let proof = solve_island_best_first(book, op_approved, global_rows, row_weights, config);
+      let mut mkt_sides: HashMap<PivotMarketKey, u16> = HashMap::new();
+      for &gi in &proof.global_rows {
+         for (key, side) in collect_row_splittable_sides(book, op_approved, gi) {
+            if side < 16 {
+               *mkt_sides.entry(key).or_insert(0) |= 1u16 << side;
+            }
+         }
       }
+      Self { proof, mkt_sides }
    }
 }
 
 /// Decompose a connected component into compact, high-leverage subadditive islands.
 ///
-/// Small components (`<= max_events` distinct events and `<= MAX_ISLAND_ROWS` rows) solve directly
-/// as a single island. Wide components (e.g. multi-league books bridged by cross-league parlays or
-/// longshots) are factored into dense event-set clusters, greedily merged only where merging
-/// strictly reduces the verified cap, and bridge rows are absorbed wherever marginal cost beats
-/// standalone collateral.
+/// Small components (`<= 5` events and `<= MAX_ISLAND_ROWS` rows) solve directly as one island.
+/// Wide components use:
+/// 1. Single-event exact buckets (unlocking `LeafEventGrid` / `LeafEventStaircase`).
+/// 2. Balanced-payout compact pivot seeds (`<= 24` rows) across remaining multi-event parlays
+///    without abandoning leftover heavy-side rows.
+/// 3. Multi-round parallel greedy island merging across opposing markets.
 fn decompose_and_solve_component(
    book: &BookMirror,
    op_approved: &[bool],
    rows: Vec<u16>,
    config: &FinderConfig,
 ) -> Vec<IslandProof> {
-   let max_events = if config.max_ops_per_island >= 512 { 5 } else { 4 };
-
    let mut comp_events: HashSet<ApprovedEventKey> = HashSet::new();
    let mut row_events: HashMap<u16, Vec<ApprovedEventKey>> = HashMap::with_capacity(rows.len());
    for &gi in &rows {
@@ -468,547 +533,509 @@ fn decompose_and_solve_component(
       row_events.insert(gi, evs);
    }
 
-   // Fast path: compact component fits comfortably inside a single DFS tree.
-   if rows.len() <= MAX_ISLAND_ROWS && comp_events.len() <= max_events {
-      return vec![solve_island(book, op_approved, rows, config)];
+   if rows.len() <= MAX_ISLAND_ROWS && comp_events.len() <= 5 {
+      let weights = vec![FRAC_WEIGHT_DENOM; rows.len()];
+      return vec![solve_island_best_first(book, op_approved, rows, weights, config)];
    }
 
-   // Phase A: Bucket rows by exact approved event-set.
-   let mut buckets: BTreeMap<Vec<ApprovedEventKey>, Vec<u16>> = BTreeMap::new();
-   let mut bridge_rows: Vec<u16> = Vec::new();
-   for &gi in &rows {
+   let n = rows.len();
+   let mut used = vec![false; n];
+   let mut initial_groups: Vec<Vec<u16>> = Vec::new();
+
+   // Step 1: Single-event exact buckets
+   let mut single_ev: BTreeMap<ApprovedEventKey, Vec<usize>> = BTreeMap::new();
+   for (pos, &gi) in rows.iter().enumerate() {
       let evs = &row_events[&gi];
-      if evs.is_empty() || evs.len() > max_events {
-         bridge_rows.push(gi);
-      } else {
-         buckets.entry(evs.clone()).or_default().push(gi);
+      if evs.len() == 1 {
+         single_ev.entry(evs[0]).or_default().push(pos);
       }
    }
-
-   // Multi-event singletons have zero internal netting on their own; route them through
-   // bridge absorption so they can attach to the highest-leverage core island.
-   let mut clusters: Vec<IslandCluster> = Vec::new();
-   for (evs, mut b_rows) in buckets {
-      if evs.len() >= 2 && b_rows.len() == 1 {
-         bridge_rows.push(b_rows[0]);
-         continue;
-      }
-      if b_rows.len() > MAX_ISLAND_ROWS {
-         b_rows.sort_by(|&a, &b| {
-            row_gross_payout(&book.rows[b as usize]).cmp(&row_gross_payout(&book.rows[a as usize]))
+   for (_ev, mut list) in single_ev {
+      if list.len() >= 2 {
+         list.sort_by(|&a, &b| {
+            row_gross_payout(&book.rows[rows[b] as usize])
+               .cmp(&row_gross_payout(&book.rows[rows[a] as usize]))
          });
-         for chunk in b_rows.chunks(MAX_ISLAND_ROWS) {
-            let proof = solve_island(book, op_approved, chunk.to_vec(), config);
-            clusters.push(IslandCluster::new(evs.clone(), evs.clone(), proof));
+         for chunk in list.chunks(MAX_ISLAND_ROWS) {
+            let mut g = Vec::with_capacity(chunk.len());
+            for &pos in chunk {
+               used[pos] = true;
+               g.push(rows[pos]);
+            }
+            initial_groups.push(g);
          }
-      } else {
-         let proof = solve_island(book, op_approved, b_rows, config);
-         clusters.push(IslandCluster::new(evs.clone(), evs.clone(), proof));
       }
    }
 
-   // Phase B: Merge core clusters sharing events while `|E_a U E_b| <= max_events` and strictly saving.
-   greedy_merge_clusters(book, op_approved, &mut clusters, max_events, config, 128);
+   // Step 2: Balanced-payout compact pivot seeds (`<= 24` rows) on remaining rows
+   let mut mkt_side_rows: HashMap<PivotMarketKey, HashMap<u8, Vec<usize>>> = HashMap::new();
+   let row_payouts: Vec<u64> = rows
+      .iter()
+      .map(|&gi| row_gross_payout(&book.rows[gi as usize]))
+      .collect();
+   for (pos, &gi) in rows.iter().enumerate() {
+      if used[pos] {
+         continue;
+      }
+      let mut seen = HashSet::new();
+      for (key, side) in collect_row_splittable_sides(book, op_approved, gi) {
+         if seen.insert(key) {
+            mkt_side_rows
+               .entry(key)
+               .or_default()
+               .entry(side)
+               .or_default()
+               .push(pos);
+         }
+      }
+   }
+   for sides in mkt_side_rows.values_mut() {
+      for list in sides.values_mut() {
+         list.sort_by(|&a, &b| row_payouts[b].cmp(&row_payouts[a]));
+      }
+   }
 
-   // Phase C: Absorb bridge rows (largest total payout first) into whichever core island minimizes
-   // marginal cap increase (`marginal < row.stake + row.reserved_profit`).
-   bridge_rows.sort_by(|&a, &b| {
-      row_gross_payout(&book.rows[b as usize]).cmp(&row_gross_payout(&book.rows[a as usize]))
-   });
+   let seed_cap = MAX_ISLAND_ROWS.min(24);
+   loop {
+      let mut best_mkt: Option<PivotMarketKey> = None;
+      let mut best_cancel: u64 = 0;
 
-   let mut unabsorbed: Vec<u16> = Vec::new();
-   for gi in bridge_rows {
-      let row_payout = row_gross_payout(&book.rows[gi as usize]);
-      let evs = &row_events[&gi];
-      if evs.is_empty() {
-         unabsorbed.push(gi);
+      for (&key, sides) in &mkt_side_rows {
+         let mut tot = 0u64;
+         let mut mx = 0u64;
+         let mut active = 0usize;
+         for list in sides.values() {
+            let mut s_sum = 0u64;
+            for &pos in list {
+               if !used[pos] {
+                  s_sum = s_sum.saturating_add(row_payouts[pos]);
+               }
+            }
+            if s_sum > 0 {
+               active += 1;
+               tot = tot.saturating_add(s_sum);
+               if s_sum > mx {
+                  mx = s_sum;
+               }
+            }
+         }
+         if active >= 2 {
+            let cancel = tot.saturating_sub(mx);
+            if cancel > best_cancel {
+               best_cancel = cancel;
+               best_mkt = Some(key);
+            }
+         }
+      }
+
+      let Some(pivot) = best_mkt else {
+         break;
+      };
+      let side_lists: Vec<Vec<usize>> = mkt_side_rows[&pivot]
+         .values()
+         .map(|list| list.iter().copied().filter(|&p| !used[p]).collect())
+         .filter(|list: &Vec<usize>| !list.is_empty())
+         .collect();
+      if side_lists.len() < 2 {
+         mkt_side_rows.remove(&pivot);
          continue;
       }
 
-      // Rank candidate clusters by shared core events (descending), then total shared events.
-      let mut cand_indices: Vec<(usize, usize, usize)> = clusters
-         .iter()
-         .enumerate()
-         .filter(|(_, c)| c.proof.global_rows.len() < MAX_ISLAND_ROWS)
-         .filter_map(|(idx, c)| {
-            let core_shared = shared_event_count(evs, &c.core_events);
-            let all_shared = shared_event_count(evs, &c.all_events);
-            if all_shared > 0 {
-               Some((idx, core_shared, all_shared))
-            } else {
-               None
+      let ns = side_lists.len();
+      let mut cursors = vec![0usize; ns];
+      let mut side_sums = vec![0u64; ns];
+      let mut island: Vec<usize> = Vec::with_capacity(seed_cap);
+
+      while island.len() < seed_cap {
+         let mut pick_s: Option<usize> = None;
+         let mut min_sum = u64::MAX;
+         for s in 0..ns {
+            while cursors[s] < side_lists[s].len() && used[side_lists[s][cursors[s]]] {
+               cursors[s] += 1;
             }
-         })
-         .collect();
-      cand_indices.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
-      cand_indices.truncate(4);
-
-      let mut best_absorption: Option<(usize, IslandProof, u64)> = None;
-      for (idx, _, _) in cand_indices {
-         let old_cap = clusters[idx].proof.cap_c;
-         let mut trial_rows = clusters[idx].proof.global_rows.clone();
-         trial_rows.push(gi);
-
-         let max_allowed = old_cap.saturating_add(row_payout).saturating_sub(1);
-         let Some(trial_proof) = try_solve_island_at_most(
-            book,
-            op_approved,
-            trial_rows,
-            config,
-            old_cap,
-            max_allowed,
-         ) else {
-            continue;
+            if cursors[s] < side_lists[s].len() && side_sums[s] < min_sum {
+               min_sum = side_sums[s];
+               pick_s = Some(s);
+            }
+         }
+         let Some(s) = pick_s else {
+            break;
          };
-         let marginal = trial_proof.cap_c.saturating_sub(old_cap);
-         if best_absorption.as_ref().map(|b| marginal < b.2).unwrap_or(true) {
-            best_absorption = Some((idx, trial_proof, marginal));
-            if marginal == 0 {
+         let active_remaining = (0..ns)
+            .filter(|&k| {
+               let mut c = cursors[k];
+               while c < side_lists[k].len() && used[side_lists[k][c]] {
+                  c += 1;
+               }
+               c < side_lists[k].len()
+            })
+            .count();
+         if active_remaining < 2 && side_sums[s] > 0 {
+            let max_s = *side_sums.iter().max().unwrap_or(&0);
+            if side_sums[s] >= max_s {
                break;
             }
          }
+         let pos = side_lists[s][cursors[s]];
+         cursors[s] += 1;
+         used[pos] = true;
+         side_sums[s] = side_sums[s].saturating_add(row_payouts[pos]);
+         island.push(pos);
       }
 
-      if let Some((idx, new_proof, _)) = best_absorption {
-         clusters[idx].all_events = union_events(&clusters[idx].all_events, evs);
-         clusters[idx].proof = new_proof;
+      if island.len() >= 2 {
+         initial_groups.push(island.into_iter().map(|p| rows[p]).collect());
       } else {
-         unabsorbed.push(gi);
+         if let Some(&pos) = island.first() {
+            used[pos] = false;
+         }
+         mkt_side_rows.remove(&pivot);
       }
    }
 
-   // Phase D: Group remaining unabsorbed bridge rows by conflicting shared approved markets so
-   // opposing cross-league parlays still net against each other.
-   if !unabsorbed.is_empty() {
-      let mut residual_clusters = group_conflicting_residual_rows(
-         book,
-         op_approved,
-         &unabsorbed,
-         &row_events,
-         config,
-      );
-      clusters.append(&mut residual_clusters);
+   for (pos, &gi) in rows.iter().enumerate() {
+      if !used[pos] {
+         initial_groups.push(vec![gi]);
+      }
    }
 
-   // Phase E: Final bounded merge pass across small clusters whose combined core events fit.
-   greedy_merge_clusters(book, op_approved, &mut clusters, max_events, config, 64);
+   // Solve initial clusters in parallel
+   let mut clusters: Vec<IslandCluster> = par_map(&initial_groups, |g| {
+      IslandCluster::build(book, op_approved, g.clone(), config)
+   });
+
+   // Step 3: Multi-round parallel greedy island merging
+   let mut total_cap_est: u64 = clusters.iter().map(|c| c.proof.cap_c).sum();
+   for _round in 0..60 {
+      let nc = clusters.len();
+      if nc < 2 {
+         break;
+      }
+
+      let mut mkt_to_clusters: HashMap<PivotMarketKey, Vec<(usize, u16)>> = HashMap::new();
+      for (ci, c) in clusters.iter().enumerate() {
+         for (&mk, &sm) in &c.mkt_sides {
+            mkt_to_clusters.entry(mk).or_default().push((ci, sm));
+         }
+      }
+
+      let mut pair_opp_count: HashMap<(usize, usize), usize> = HashMap::new();
+      for list in mkt_to_clusters.values() {
+         if list.len() < 2 {
+            continue;
+         }
+         let mut sorted = list.clone();
+         sorted.sort_by(|a, b| clusters[b.0].proof.cap_c.cmp(&clusters[a.0].proof.cap_c));
+         sorted.truncate(40);
+         for a in 0..sorted.len() {
+            let (ci, sm_i) = sorted[a];
+            for b in (a + 1)..sorted.len() {
+               let (cj, sm_j) = sorted[b];
+               if (sm_i | sm_j).count_ones() >= 2 && (sm_i != sm_j || sm_i.count_ones() >= 2) {
+                  if clusters[ci].proof.global_rows.len() + clusters[cj].proof.global_rows.len()
+                     <= MAX_ISLAND_ROWS
+                  {
+                     let key = if ci < cj { (ci, cj) } else { (cj, ci) };
+                     *pair_opp_count.entry(key).or_insert(0) += 1;
+                  }
+               }
+            }
+         }
+      }
+
+      if pair_opp_count.is_empty() {
+         break;
+      }
+
+      let mut cand_pairs: Vec<(usize, usize, u64, usize)> = pair_opp_count
+         .into_iter()
+         .map(|((i, j), opp)| {
+            (
+               i,
+               j,
+               clusters[i].proof.cap_c.min(clusters[j].proof.cap_c),
+               opp,
+            )
+         })
+         .collect();
+      cand_pairs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
+      cand_pairs.truncate(256);
+
+      let probes: Vec<Option<(usize, usize, IslandCluster, u64)>> =
+         par_map(&cand_pairs, |&(i, j, _, _)| {
+            let sum_cap = clusters[i]
+               .proof
+               .cap_c
+               .saturating_add(clusters[j].proof.cap_c);
+            let mut merged_rows = Vec::with_capacity(
+               clusters[i].proof.global_rows.len() + clusters[j].proof.global_rows.len(),
+            );
+            merged_rows.extend_from_slice(&clusters[i].proof.global_rows);
+            merged_rows.extend_from_slice(&clusters[j].proof.global_rows);
+            let merged = IslandCluster::build(book, op_approved, merged_rows, config);
+            if merged.proof.cap_c < sum_cap {
+               let sav = sum_cap - merged.proof.cap_c;
+               Some((i, j, merged, sav))
+            } else {
+               None
+            }
+         });
+
+      let mut winners: Vec<(usize, usize, IslandCluster, u64)> =
+         probes.into_iter().flatten().collect();
+      if winners.is_empty() {
+         break;
+      }
+      winners.sort_by(|a, b| b.3.cmp(&a.3));
+
+      let mut merged_flag = vec![false; nc];
+      let mut next_clusters: Vec<IslandCluster> = Vec::with_capacity(nc);
+      let mut merges_done = 0usize;
+      let mut round_saved = 0u64;
+      for (i, j, merged_c, sav) in winners {
+         if !merged_flag[i] && !merged_flag[j] {
+            merged_flag[i] = true;
+            merged_flag[j] = true;
+            next_clusters.push(merged_c);
+            merges_done += 1;
+            round_saved = round_saved.saturating_add(sav);
+         }
+      }
+      if merges_done == 0 {
+         break;
+      }
+      for (ci, c) in clusters.into_iter().enumerate() {
+         if !merged_flag[ci] {
+            next_clusters.push(c);
+         }
+      }
+      clusters = next_clusters;
+      total_cap_est = total_cap_est.saturating_sub(round_saved);
+      if round_saved.saturating_mul(2_000) < total_cap_est {
+         break;
+      }
+   }
+
+   // Step 4: Multi-round parallel fractional row-splitting across opposing islands.
+   // Splits heavy rows across multiple islands (in bps, summing strictly to 10_000 bps per row)
+   // so large singles or popular parlays can simultaneously offset opposing exposure in multiple
+   // MAX_ISLAND_ROWS-bounded islands.
+   for _frac_round in 0..12 {
+      let nc = clusters.len();
+      if nc < 2 {
+         break;
+      }
+
+      let mut mkt_to_clusters: HashMap<PivotMarketKey, Vec<(usize, u16)>> = HashMap::new();
+      for (ci, c) in clusters.iter().enumerate() {
+         for (&mk, &sm) in &c.mkt_sides {
+            mkt_to_clusters.entry(mk).or_default().push((ci, sm));
+         }
+      }
+      for list in mkt_to_clusters.values_mut() {
+         list.sort_by(|a, b| clusters[b.0].proof.cap_c.cmp(&clusters[a.0].proof.cap_c));
+         list.truncate(24);
+      }
+
+      // Best (src_ci, local_idx, dst_cj) per ordered (src_ci, dst_cj) pair
+      let mut best_pair: HashMap<(usize, usize), (usize, u64)> = HashMap::new();
+      for (ci, c) in clusters.iter().enumerate() {
+         for (li, (&gi, &w_orig)) in c
+            .proof
+            .global_rows
+            .iter()
+            .zip(c.proof.row_weights.iter())
+            .enumerate()
+         {
+            if w_orig < 200 {
+               continue;
+            }
+            let Ok(scaled) = scale_book_row_ceil(book.rows[gi as usize], w_orig) else {
+               continue;
+            };
+            let row_gross = row_gross_payout(&scaled);
+            if row_gross == 0 {
+               continue;
+            }
+            for (mk, side) in collect_row_splittable_sides(book, op_approved, gi) {
+               if side >= 16 {
+                  continue;
+               }
+               let side_bit = 1u16 << side;
+               let Some(dsts) = mkt_to_clusters.get(&mk) else {
+                  continue;
+               };
+               for &(cj, sm_j) in dsts {
+                  if cj == ci {
+                     continue;
+                  }
+                  if (sm_j & !side_bit) == 0 {
+                     continue;
+                  }
+                  if clusters[cj].proof.global_rows.len() >= MAX_ISLAND_ROWS {
+                     continue;
+                  }
+                  if clusters[cj].proof.global_rows.contains(&gi) {
+                     continue;
+                  }
+                  let est = row_gross.min(clusters[cj].proof.cap_c);
+                  if est == 0 {
+                     continue;
+                  }
+                  best_pair
+                     .entry((ci, cj))
+                     .and_modify(|e| {
+                        if est > e.1 {
+                           *e = (li, est);
+                        }
+                     })
+                     .or_insert((li, est));
+               }
+            }
+         }
+      }
+
+      if best_pair.is_empty() {
+         break;
+      }
+
+      let mut cands: Vec<(usize, usize, usize, u64)> = best_pair
+         .into_iter()
+         .map(|((ci, cj), (li, est))| (ci, li, cj, est))
+         .collect();
+      cands.sort_by(|a, b| b.3.cmp(&a.3));
+      cands.truncate(64);
+
+      let probes: Vec<Option<(usize, usize, IslandCluster, IslandCluster, u64)>> =
+         par_map(&cands, |&(ci, li, cj, _)| {
+            let src = &clusters[ci].proof;
+            let dst = &clusters[cj].proof;
+            let gi = src.global_rows[li];
+            let w_orig = src.row_weights[li];
+            let scaled = scale_book_row_ceil(book.rows[gi as usize], w_orig).ok()?;
+            let row_gross = row_gross_payout(&scaled).max(1);
+            let old_sum = src.cap_c.saturating_add(dst.cap_c);
+
+            let max_move = w_orig - 100;
+            let w1 = ((w_orig as u128 * dst.cap_c as u128) / (row_gross as u128))
+               .clamp(100, max_move as u128) as u16;
+            let w2 = (w_orig / 2).clamp(100, max_move);
+            let mut try_ws = [w1, 0u16];
+            let n_try = if w1.abs_diff(w2) >= 300 {
+               try_ws[1] = w2;
+               2
+            } else {
+               1
+            };
+
+            let mut best: Option<(IslandCluster, IslandCluster, u64)> = None;
+            for &move_bps in &try_ws[..n_try] {
+               let mut src_weights = src.row_weights.clone();
+               src_weights[li] = w_orig - move_bps;
+               let mut dst_rows = Vec::with_capacity(dst.global_rows.len() + 1);
+               dst_rows.extend_from_slice(&dst.global_rows);
+               dst_rows.push(gi);
+               let mut dst_weights = Vec::with_capacity(dst.row_weights.len() + 1);
+               dst_weights.extend_from_slice(&dst.row_weights);
+               dst_weights.push(move_bps);
+
+               let new_src = IslandCluster::build_weighted(
+                  book,
+                  op_approved,
+                  src.global_rows.clone(),
+                  src_weights,
+                  config,
+               );
+               let new_dst = IslandCluster::build_weighted(
+                  book,
+                  op_approved,
+                  dst_rows,
+                  dst_weights,
+                  config,
+               );
+               let new_sum = new_src.proof.cap_c.saturating_add(new_dst.proof.cap_c);
+               if new_sum < old_sum {
+                  let sav = old_sum - new_sum;
+                  if best.as_ref().map(|b| sav > b.2).unwrap_or(true) {
+                     best = Some((new_src, new_dst, sav));
+                  }
+               }
+            }
+            best.map(|(ns, nd, sav)| (ci, cj, ns, nd, sav))
+         });
+
+      let mut winners: Vec<(usize, usize, IslandCluster, IslandCluster, u64)> =
+         probes.into_iter().flatten().collect();
+      if winners.is_empty() {
+         break;
+      }
+      winners.sort_by(|a, b| b.4.cmp(&a.4));
+
+      let mut touched = vec![false; nc];
+      let mut splits_done = 0usize;
+      let mut round_saved = 0u64;
+      for (ci, cj, new_src, new_dst, sav) in winners {
+         if !touched[ci] && !touched[cj] {
+            touched[ci] = true;
+            touched[cj] = true;
+            clusters[ci] = new_src;
+            clusters[cj] = new_dst;
+            splits_done += 1;
+            round_saved = round_saved.saturating_add(sav);
+         }
+      }
+      if splits_done == 0 {
+         break;
+      }
+      total_cap_est = total_cap_est.saturating_sub(round_saved);
+      if round_saved.saturating_mul(2_000) < total_cap_est {
+         break;
+      }
+   }
 
    clusters.into_iter().map(|c| c.proof).collect()
 }
 
-fn greedy_merge_clusters(
-   book: &BookMirror,
-   op_approved: &[bool],
-   clusters: &mut Vec<IslandCluster>,
-   max_events: usize,
-   config: &FinderConfig,
-   mut probe_budget: usize,
-) {
-   loop {
-      if probe_budget == 0 || clusters.len() < 2 {
-         break;
-      }
-
-      // Collect candidate pairs sharing >= 1 core event within the event & row limits.
-      let mut pairs: Vec<(usize, usize, bool, u64)> = Vec::new();
-      for i in 0..clusters.len() {
-         for j in (i + 1)..clusters.len() {
-            if clusters[i].proof.global_rows.len() + clusters[j].proof.global_rows.len()
-               > MAX_ISLAND_ROWS
-            {
-               continue;
-            }
-            if shared_event_count(&clusters[i].core_events, &clusters[j].core_events) == 0 {
-               continue;
-            }
-            let merged_core = union_events(&clusters[i].core_events, &clusters[j].core_events);
-            if merged_core.len() > max_events {
-               continue;
-            }
-            let is_subset = is_event_subset(&clusters[i].core_events, &clusters[j].core_events)
-               || is_event_subset(&clusters[j].core_events, &clusters[i].core_events);
-            let potential = clusters[i].proof.cap_c.min(clusters[j].proof.cap_c);
-            pairs.push((i, j, is_subset, potential));
-         }
-      }
-
-      if pairs.is_empty() {
-         break;
-      }
-
-      // Prioritize subset merges (zero added tree depth) and highest potential savings.
-      pairs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
-
-      let mut best_merge: Option<(usize, usize, IslandProof, u64)> = None;
-      for (i, j, _, _) in pairs.into_iter().take(24) {
-         if probe_budget == 0 {
-            break;
-         }
-         probe_budget -= 1;
-
-         let sum_cap = clusters[i].proof.cap_c.saturating_add(clusters[j].proof.cap_c);
-         if sum_cap == 0 {
-            continue;
-         }
-         let mut merged_rows = Vec::with_capacity(
-            clusters[i].proof.global_rows.len() + clusters[j].proof.global_rows.len(),
-         );
-         merged_rows.extend_from_slice(&clusters[i].proof.global_rows);
-         merged_rows.extend_from_slice(&clusters[j].proof.global_rows);
-
-         let max_allowed = sum_cap.saturating_sub(1);
-         let min_possible = clusters[i].proof.cap_c.max(clusters[j].proof.cap_c);
-         let Some(proof) = try_solve_island_at_most(
-            book,
-            op_approved,
-            merged_rows,
-            config,
-            min_possible,
-            max_allowed,
-         ) else {
-            continue;
-         };
-         let savings = sum_cap.saturating_sub(proof.cap_c);
-         if best_merge.as_ref().map(|b| savings > b.3).unwrap_or(true) {
-            best_merge = Some((i, j, proof, savings));
-         }
-      }
-
-      let Some((i, j, merged_proof, _)) = best_merge else {
-         break;
-      };
-      let merged_core = union_events(&clusters[i].core_events, &clusters[j].core_events);
-      let merged_all = union_events(&clusters[i].all_events, &clusters[j].all_events);
-      clusters[i] = IslandCluster::new(merged_core, merged_all, merged_proof);
-      clusters.swap_remove(j);
+fn par_map<T: Sync, R: Send, F: Fn(&T) -> R + Sync>(items: &[T], f: F) -> Vec<R> {
+   let n = items.len();
+   if n <= 1 {
+      return items.iter().map(f).collect();
    }
-}
-
-/// Group unabsorbed bridge rows into small islands whenever two rows strictly conflict on an
-/// approved market (or share a splittable approved market on opposing sides).
-fn group_conflicting_residual_rows(
-   book: &BookMirror,
-   op_approved: &[bool],
-   residual: &[u16],
-   row_events: &HashMap<u16, Vec<ApprovedEventKey>>,
-   config: &FinderConfig,
-) -> Vec<IslandCluster> {
-   let mut used = vec![false; residual.len()];
-   let mut out = Vec::new();
-
-   for i in 0..residual.len() {
-      if used[i] {
-         continue;
-      }
-      used[i] = true;
-      let mut group = vec![residual[i]];
-      let mut group_events = row_events[&residual[i]].clone();
-
-      for j in (i + 1)..residual.len() {
-         if used[j] || group.len() >= 16 {
-            continue;
-         }
-         let gi_j = residual[j];
-         let opposes_group = group
-            .iter()
-            .any(|&gi_g| rows_oppose_on_splittable_market(book, op_approved, gi_g as usize, gi_j as usize));
-         if opposes_group {
-            used[j] = true;
-            group.push(gi_j);
-            group_events = union_events(&group_events, &row_events[&gi_j]);
-         }
-      }
-
-      let proof = solve_island(book, op_approved, group, config);
-      out.push(IslandCluster::new(group_events.clone(), group_events, proof));
+   let workers = std::thread::available_parallelism()
+      .map(|p| p.get())
+      .unwrap_or(1)
+      .min(n);
+   if workers <= 1 {
+      return items.iter().map(f).collect();
    }
-
-   out
-}
-
-fn rows_oppose_on_splittable_market(
-   book: &BookMirror,
-   op_approved: &[bool],
-   ga: usize,
-   gb: usize,
-) -> bool {
-   let ra = book.rows[ga];
-   let rb = book.rows[gb];
-   for la_i in 0..(ra.num_legs as usize) {
-      let la = book.legs[ra.leg_start as usize + la_i];
-      if !op_approved.get(la.operator_idx as usize).copied().unwrap_or(false) {
-         continue;
+   let chunk_size = (n + workers - 1) / workers;
+   let mut parts: Vec<Vec<R>> = Vec::with_capacity(workers);
+   std::thread::scope(|s| {
+      let handles: Vec<_> = items
+         .chunks(chunk_size)
+         .map(|chunk| s.spawn(|| chunk.iter().map(&f).collect::<Vec<R>>()))
+         .collect();
+      for h in handles {
+         parts.push(h.join().expect("par_map worker panicked"));
       }
-      if split_market_info(la.event_id.sport, la.player, la.mkt).is_none() {
-         continue;
-      }
-      for lb_i in 0..(rb.num_legs as usize) {
-         let lb = book.legs[rb.leg_start as usize + lb_i];
-         if same_market_key(&la, &lb) && la.side != lb.side {
-            return true;
-         }
-      }
-   }
-   false
+   });
+   parts.into_iter().flatten().collect()
 }
 
 fn eval_frame_sum(
    book: &BookMirror,
-   global_rows: &[u16],
+   scaled_rows: &[BookRow],
    frame: &StackFrame,
-   session_ts: u32,
+   session_ts: u64,
 ) -> u64 {
    eval_leaf_sum(
       frame,
-      global_rows.len(),
+      scaled_rows.len(),
       session_ts,
-      |li| Ok(book.rows[global_rows[li] as usize]),
+      |li| Ok(scaled_rows[li]),
       |leg_i| Ok(book.legs[leg_i as usize]),
    )
    .unwrap_or(u64::MAX)
-}
-
-/// Try to close `frame` with `LeafEventGrid` if `>= 1` eligible row touches one approved event/period.
-fn try_leaf_event_grid(
-   book: &BookMirror,
-   op_approved: &[bool],
-   global_rows: &[u16],
-   frame: &StackFrame,
-   cap_c: u64,
-   session_ts: u32,
-) -> Option<FinderTreeOp> {
-   let mut candidates: Vec<(u8, u8, u8, EventId, u8)> = Vec::new();
-   let mut seen: HashSet<(u8, [u8; 11], u8)> = HashSet::new();
-   for (li, &gi) in global_rows.iter().enumerate() {
-      if !mask_get(&frame.full_mask, li) {
-         continue;
-      }
-      let row = book.rows[gi as usize];
-      for l in 0..(row.num_legs as usize) {
-         let leg = book.legs[row.leg_start as usize + l];
-         if !op_approved.get(leg.operator_idx as usize).copied().unwrap_or(false) {
-            continue;
-         }
-         if !fixed_grid_market_eligible(leg.event_id.sport, leg.period, leg.player, leg.mkt) {
-            continue;
-         }
-         let key = (leg.operator_idx, leg.event_id.as_wire_bytes(), leg.period);
-         if seen.insert(key) {
-            candidates.push((li as u8, l as u8, leg.operator_idx, leg.event_id, leg.period));
-         }
-      }
-   }
-
-   for (local_row, leg_idx, op_idx, eid, period) in candidates {
-      let Ok(val) = eval_leaf_event_grid(
-         frame,
-         global_rows.len(),
-         op_idx,
-         &eid,
-         period,
-         session_ts,
-         |li| Ok(book.rows[global_rows[li] as usize]),
-         |leg_i| Ok(book.legs[leg_i as usize]),
-      ) else {
-         continue;
-      };
-      if val <= cap_c {
-         return Some(FinderTreeOp::LeafEventGrid { local_row, leg_idx });
-      }
-   }
-   None
-}
-
-/// Try to close `frame` with `LeafEventStaircase` (2D Margin x Total staircase for NBA/NFL/cross-line).
-fn try_leaf_event_staircase(
-   book: &BookMirror,
-   op_approved: &[bool],
-   global_rows: &[u16],
-   frame: &StackFrame,
-   cap_c: u64,
-   session_ts: u32,
-) -> Option<FinderTreeOp> {
-   let mut candidates: Vec<(u8, u8, u8, EventId, u8)> = Vec::new();
-   let mut seen: HashSet<(u8, [u8; 11], u8)> = HashSet::new();
-   for (li, &gi) in global_rows.iter().enumerate() {
-      if !mask_get(&frame.full_mask, li) {
-         continue;
-      }
-      let row = book.rows[gi as usize];
-      for l in 0..(row.num_legs as usize) {
-         let leg = book.legs[row.leg_start as usize + l];
-         if !op_approved.get(leg.operator_idx as usize).copied().unwrap_or(false) {
-            continue;
-         }
-         if staircase_cuts_for_market(leg.event_id.sport, leg.period, leg.player, leg.mkt).is_none()
-         {
-            continue;
-         }
-         let key = (leg.operator_idx, leg.event_id.as_wire_bytes(), leg.period);
-         if seen.insert(key) {
-            candidates.push((li as u8, l as u8, leg.operator_idx, leg.event_id, leg.period));
-         }
-      }
-   }
-
-   for (local_row, leg_idx, op_idx, eid, period) in candidates {
-      let Ok(val) = eval_leaf_event_staircase(
-         frame,
-         global_rows.len(),
-         op_idx,
-         &eid,
-         period,
-         session_ts,
-         |li| Ok(book.rows[global_rows[li] as usize]),
-         |leg_i| Ok(book.legs[leg_i as usize]),
-      ) else {
-         continue;
-      };
-      if val <= cap_c {
-         return Some(FinderTreeOp::LeafEventStaircase { local_row, leg_idx });
-      }
-   }
-   None
-}
-
-/// Try to close `frame` with `LeafFightGrid` for Combat (MMA / Boxing) events.
-fn try_leaf_fight_grid(
-   book: &BookMirror,
-   op_approved: &[bool],
-   global_rows: &[u16],
-   frame: &StackFrame,
-   cap_c: u64,
-   session_ts: u32,
-) -> Option<FinderTreeOp> {
-   let mut candidates: Vec<(u8, u8, u8, EventId, u8)> = Vec::new();
-   let mut seen: HashSet<(u8, [u8; 11], u8)> = HashSet::new();
-   for (li, &gi) in global_rows.iter().enumerate() {
-      if !mask_get(&frame.full_mask, li) {
-         continue;
-      }
-      let row = book.rows[gi as usize];
-      for l in 0..(row.num_legs as usize) {
-         let leg = book.legs[row.leg_start as usize + l];
-         if !op_approved.get(leg.operator_idx as usize).copied().unwrap_or(false) {
-            continue;
-         }
-         if !fight_grid_market_eligible(
-            leg.event_id.sport,
-            leg.period,
-            leg.player,
-            leg.mkt,
-            leg.side,
-         ) {
-            continue;
-         }
-         let key = (leg.operator_idx, leg.event_id.as_wire_bytes(), leg.period);
-         if seen.insert(key) {
-            candidates.push((li as u8, l as u8, leg.operator_idx, leg.event_id, leg.period));
-         }
-      }
-   }
-
-   for (local_row, leg_idx, op_idx, eid, period) in candidates {
-      let Ok(val) = eval_leaf_fight_grid(
-         frame,
-         global_rows.len(),
-         op_idx,
-         &eid,
-         period,
-         session_ts,
-         |li| Ok(book.rows[global_rows[li] as usize]),
-         |leg_i| Ok(book.legs[leg_i as usize]),
-      ) else {
-         continue;
-      };
-      if val <= cap_c {
-         return Some(FinderTreeOp::LeafFightGrid { local_row, leg_idx });
-      }
-   }
-   None
-}
-
-/// Try greedy clique packing into `<= MAX_CLIQUE_GROUPS` groups.
-fn try_leaf_cliques(
-   book: &BookMirror,
-   op_approved: &[bool],
-   global_rows: &[u16],
-   frame: &StackFrame,
-   cap_c: u64,
-   session_ts: u32,
-) -> Option<FinderTreeOp> {
-   let mut full_rows: Vec<(usize, u64)> = Vec::new();
-   let mut mod_rows: Vec<usize> = Vec::new();
-   for (li, &gi) in global_rows.iter().enumerate() {
-      if mask_get(&frame.full_mask, li) {
-         full_rows.push((li, row_gross_payout(&book.rows[gi as usize])));
-      } else if mask_get(&frame.mod_mask, li) {
-         mod_rows.push(li);
-      }
-   }
-   if full_rows.len() < 2 {
-      return None;
-   }
-   full_rows.sort_by(|a, b| b.1.cmp(&a.1));
-
-   let mut groups: Vec<Vec<usize>> = Vec::new();
-   for (li, _) in full_rows {
-      let mut placed = false;
-      for g in &mut groups {
-         let conflicts_all = g.iter().all(|&other| {
-            rows_strictly_conflict(
-               book,
-               op_approved,
-               global_rows[li] as usize,
-               global_rows[other] as usize,
-               session_ts,
-            )
-         });
-         if conflicts_all {
-            g.push(li);
-            placed = true;
-            break;
-         }
-      }
-      if !placed {
-         groups.push(vec![li]);
-      }
-   }
-   for m in mod_rows {
-      groups.push(vec![m]);
-   }
-   if groups.is_empty() || groups.len() > MAX_CLIQUE_GROUPS {
-      return None;
-   }
-   if !groups.iter().any(|g| g.len() >= 2) {
-      return None;
-   }
-
-   let mut group_masks = [[0u64; 4]; MAX_CLIQUE_GROUPS];
-   for (gi, members) in groups.iter().enumerate() {
-      for &li in members {
-         mask_set(&mut group_masks[gi], li);
-      }
-   }
-   let total = eval_leaf_cliques(
-      frame,
-      global_rows.len(),
-      groups.len(),
-      &group_masks,
-      session_ts,
-      |li| Ok(book.rows[global_rows[li] as usize]),
-      |leg_i| Ok(book.legs[leg_i as usize]),
-      |op_idx| Ok(op_approved.get(op_idx as usize).copied().unwrap_or(false)),
-   )
-   .ok()?;
-   if total <= cap_c {
-      Some(FinderTreeOp::LeafCliques {
-         num_groups: groups.len() as u8,
-         group_masks,
-      })
-   } else {
-      None
-   }
 }
 
 fn rows_strictly_conflict(
@@ -1016,7 +1043,7 @@ fn rows_strictly_conflict(
    op_approved: &[bool],
    ga: usize,
    gb: usize,
-   session_ts: u32,
+   session_ts: u64,
 ) -> bool {
    let ra = book.rows[ga];
    let rb = book.rows[gb];
@@ -1037,536 +1064,703 @@ fn rows_strictly_conflict(
    false
 }
 
-/// Fast randomized outcome rollouts + 1-flip local hill-climbing to estimate a tight worst-case
-/// total payout `lb_guess` (used to warm-start binary search cleanly).
-fn estimate_rollout_cap(
-   book: &BookMirror,
-   op_approved: &[bool],
-   global_rows: &[u16],
-   max_rollouts: usize,
-   session_ts: u32,
-) -> u64 {
-   if max_rollouts == 0 || global_rows.len() <= 1 {
-      return 0;
-   }
+struct IslandMarketEntry {
+   local_row: u16,
+   leg_idx: u8,
+   leg: BookLeg,
+   global_leg_idx: u32,
+   side_masks: Vec<[u64; ISLAND_MASK_WORDS]>,
+   side_survive: Vec<[u64; ISLAND_MASK_WORDS]>,
+}
 
-   // Collect unique approved splittable markets and per-row leg-to-market bindings.
-   let mut markets: Vec<(BookLeg, u8, bool)> = Vec::new();
-   let mut row_bindings: Vec<Vec<(usize, u8, bool)>> = vec![Vec::new(); global_rows.len()];
+/// Precomputed per-island metadata for fast best-first tree building.
+struct IslandCtx {
+   n: usize,
+   scaled_rows: Vec<BookRow>,
+   grosses: Vec<u64>,
+   conflict_adj: Vec<[u64; ISLAND_MASK_WORDS]>,
+   markets: Vec<IslandMarketEntry>,
+   // Eligible specialized leaf event candidates: (local_row, leg_idx, op_idx, EventId, period, touch_mask, kind)
+   // kind: 0 = EventGrid, 1 = EventStaircase, 2 = FightGrid
+   event_leaves: Vec<(u16, u8, u8, EventId, u8, [u64; ISLAND_MASK_WORDS], u8)>,
+}
 
-   for (li, &gi) in global_rows.iter().enumerate() {
-      let row = book.rows[gi as usize];
-      let start = row.leg_start as usize;
-      for l in 0..(row.num_legs as usize) {
-         let leg = book.legs[start + l];
-         if !op_approved.get(leg.operator_idx as usize).copied().unwrap_or(false) {
-            continue;
+impl IslandCtx {
+   fn build(
+      book: &BookMirror,
+      op_approved: &[bool],
+      global_rows: &[u16],
+      row_weights: &[u16],
+      session_ts: u64,
+   ) -> Self {
+      let n = global_rows.len();
+      let scaled_rows: Vec<BookRow> = global_rows
+         .iter()
+         .zip(row_weights.iter())
+         .map(|(&gi, &w)| {
+            scale_book_row_ceil(book.rows[gi as usize], w).expect("valid fractional row weight")
+         })
+         .collect();
+      let grosses: Vec<u64> = scaled_rows.iter().map(row_gross_payout).collect();
+
+      let mut conflict_adj = vec![[0u64; ISLAND_MASK_WORDS]; n];
+      for i in 0..n {
+         for j in (i + 1)..n {
+            if rows_strictly_conflict(
+               book,
+               op_approved,
+               global_rows[i] as usize,
+               global_rows[j] as usize,
+               session_ts,
+            ) {
+               mask_set(&mut conflict_adj[i], j);
+               mask_set(&mut conflict_adj[j], i);
+            }
          }
-         let Some(info) = split_market_info(leg.event_id.sport, leg.player, leg.mkt) else {
-            continue;
-         };
-         let m_idx = if let Some(pos) = markets.iter().position(|(m, _, _)| same_market_key(m, &leg)) {
-            pos
-         } else {
-            let pos = markets.len();
-            markets.push((leg, info.num_sides, info.has_push));
-            pos
-         };
-         row_bindings[li].push((m_idx, leg.side, leg_is_rollbackable(&leg, session_ts)));
       }
-   }
 
-   if markets.is_empty() {
-      return 0;
-   }
+      let mut all_ones = [0u64; ISLAND_MASK_WORDS];
+      for li in 0..n {
+         mask_set(&mut all_ones, li);
+      }
 
-   // Outcome encoding per market: `0..num_sides` = winning side, `num_sides` = Cancel/Push.
-   let eval_assignment = |assign: &[u8]| -> u64 {
-      let mut total = 0u64;
+      let mut markets: Vec<IslandMarketEntry> = Vec::new();
+      let mut event_leaves: Vec<(u16, u8, u8, EventId, u8, [u64; ISLAND_MASK_WORDS], u8)> =
+         Vec::new();
+      let mut seen_ev_leaf: HashMap<(u8, [u8; 11], u8, u8), usize> = HashMap::new();
+
       for (li, &gi) in global_rows.iter().enumerate() {
          let row = book.rows[gi as usize];
-         let mut dead = false;
-         let mut stake_only = false;
-         let mut dropped = false;
-         let is_multi = (row.flags & BOOK_ROW_FLAG_IS_MULTI_EVENT) != 0;
-         for &(m_idx, side, is_rb) in &row_bindings[li] {
-            let out = assign[m_idx];
-            let num_sides = markets[m_idx].1;
-            if out == num_sides {
-               if row.num_legs == 1 || (!is_multi && row.modified_win_max_profit == 0) {
-                  stake_only = true;
-               } else {
-                  dropped = true;
-               }
-            } else if out != side {
-               if !is_rb {
-                  dead = true;
-                  break;
-               } else if row.num_legs == 1 || row.modified_win_max_profit == 0 {
-                  stake_only = true;
-               } else {
-                  dropped = true;
-               }
+         for l in 0..(row.num_legs as usize) {
+            let leg = book.legs[row.leg_start as usize + l];
+            if !op_approved.get(leg.operator_idx as usize).copied().unwrap_or(false) {
+               continue;
             }
-         }
-         if !dead {
-            total += if stake_only {
-               row.stake
-            } else if dropped {
-               row.stake.saturating_add(row.modified_win_max_profit)
-            } else {
-               row_gross_payout(&row)
-            };
-         }
-      }
-      total
-   };
-
-   let mut rng: u64 = 0x9e37_79b9_7f4a_7c15 ^ (global_rows.len() as u64);
-   let next_u64 = |state: &mut u64| -> u64 {
-      let mut x = *state;
-      x ^= x << 13;
-      x ^= x >> 7;
-      x ^= x << 17;
-      *state = x;
-      x
-   };
-
-   let mut best = 0u64;
-   let mut assign = vec![0u8; markets.len()];
-   let trials = max_rollouts.min(256);
-
-   for trial in 0..trials {
-      for (m_idx, &(_, num_sides, pushable)) in markets.iter().enumerate() {
-         let choices = num_sides + u8::from(pushable || (trial % 8 == 7));
-         assign[m_idx] = (next_u64(&mut rng) % (choices as u64)) as u8;
-      }
-      let mut cur_val = eval_assignment(&assign);
-
-      // 1-flip local hill-climbing (bounded to keep runtime sub-millisecond).
-      if markets.len() <= 32 {
-         for _pass in 0..2 {
-            let mut improved = false;
-            for m_idx in 0..markets.len() {
-               let num_sides = markets[m_idx].1;
-               let choices = num_sides + 1;
-               let orig = assign[m_idx];
-               let mut best_choice = orig;
-               for cand in 0..choices {
-                  if cand == orig {
-                     continue;
-                  }
-                  assign[m_idx] = cand;
-                  let v = eval_assignment(&assign);
-                  if v > cur_val {
-                     cur_val = v;
-                     best_choice = cand;
-                     improved = true;
+            if let Some(info) = split_market_info(leg.event_id.sport, leg.player, leg.mkt) {
+               let pos = if let Some(p) = markets.iter().position(|m| same_market_key(&m.leg, &leg)) {
+                  p
+               } else {
+                  let p = markets.len();
+                  let global_leg_idx = row.leg_start + l as u32;
+                  let ns = info.num_sides as usize;
+                  markets.push(IslandMarketEntry {
+                     local_row: li as u16,
+                     leg_idx: l as u8,
+                     leg,
+                     global_leg_idx,
+                     side_masks: vec![[0u64; ISLAND_MASK_WORDS]; ns],
+                     side_survive: vec![all_ones; ns],
+                  });
+                  p
+               };
+               let s = leg.side as usize;
+               let m = &mut markets[pos];
+               if s < m.side_masks.len() {
+                  mask_set(&mut m.side_masks[s], li);
+                  for other_s in 0..m.side_survive.len() {
+                     if other_s != s {
+                        m.side_survive[other_s][li >> 6] &= !(1u64 << (li & 63));
+                     }
                   }
                }
-               assign[m_idx] = best_choice;
             }
-            if !improved {
-               break;
+
+            // Track eligible specialized event-level leaves
+            let ev_wire = leg.event_id.as_wire_bytes();
+            if fixed_grid_market_eligible(leg.event_id.sport, leg.period, leg.player, leg.mkt) {
+               let k = (leg.operator_idx, ev_wire, leg.period, 0u8);
+               let idx = *seen_ev_leaf.entry(k).or_insert_with(|| {
+                  let id = event_leaves.len();
+                  event_leaves.push((
+                     li as u16,
+                     l as u8,
+                     leg.operator_idx,
+                     leg.event_id,
+                     leg.period,
+                     [0u64; ISLAND_MASK_WORDS],
+                     0,
+                  ));
+                  id
+               });
+               mask_set(&mut event_leaves[idx].5, li);
+            }
+            if staircase_cuts_for_market(leg.event_id.sport, leg.period, leg.player, leg.mkt)
+               .is_some()
+            {
+               let k = (leg.operator_idx, ev_wire, leg.period, 1u8);
+               let idx = *seen_ev_leaf.entry(k).or_insert_with(|| {
+                  let id = event_leaves.len();
+                  event_leaves.push((
+                     li as u16,
+                     l as u8,
+                     leg.operator_idx,
+                     leg.event_id,
+                     leg.period,
+                     [0u64; ISLAND_MASK_WORDS],
+                     1,
+                  ));
+                  id
+               });
+               mask_set(&mut event_leaves[idx].5, li);
+            }
+            if fight_grid_market_eligible(
+               leg.event_id.sport,
+               leg.period,
+               leg.player,
+               leg.mkt,
+               leg.side,
+            ) {
+               let k = (leg.operator_idx, ev_wire, leg.period, 2u8);
+               let idx = *seen_ev_leaf.entry(k).or_insert_with(|| {
+                  let id = event_leaves.len();
+                  event_leaves.push((
+                     li as u16,
+                     l as u8,
+                     leg.operator_idx,
+                     leg.event_id,
+                     leg.period,
+                     [0u64; ISLAND_MASK_WORDS],
+                     2,
+                  ));
+                  id
+               });
+               mask_set(&mut event_leaves[idx].5, li);
             }
          }
       }
 
-      if cur_val > best {
-         best = cur_val;
+      // Only keep event leaves touched by >= 2 rows
+      event_leaves.retain(|e| e.5.iter().map(|w| w.count_ones()).sum::<u32>() >= 2);
+
+      Self {
+         n,
+         scaled_rows,
+         grosses,
+         conflict_adj,
+         markets,
+         event_leaves,
       }
    }
-
-   best
 }
 
-fn build_proof_tree(
+/// Evaluate the tightest single-op leaf closing `frame` (`LeafSum`, `LeafCliques`, `LeafEventGrid`,
+/// `LeafEventStaircase`, or `LeafFightGrid`) using exact on-chain evaluators.
+fn eval_best_leaf(
    book: &BookMirror,
    op_approved: &[bool],
-   global_rows: &[u16],
+   ctx: &IslandCtx,
    frame: &StackFrame,
-   cap_c: u64,
-   session_ts: u32,
+   session_ts: u64,
+) -> (u64, u64, FinderTreeOp) {
+   let raw_sum = eval_frame_sum(book, &ctx.scaled_rows, frame, session_ts);
+   let mut best_val = raw_sum;
+   let mut best_op = FinderTreeOp::LeafSum;
+
+   let full_count: u32 = frame.full_mask.iter().map(|w| w.count_ones()).sum();
+   if full_count < 2 {
+      return (best_val, raw_sum, best_op);
+   }
+
+   // 1. Fast precomputed-adjacency greedy clique packing
+   let mut full_rows: Vec<(usize, u64)> = Vec::with_capacity(full_count as usize);
+   let mut mod_rows: Vec<usize> = Vec::new();
+   for li in 0..ctx.n {
+      if mask_get(&frame.full_mask, li) {
+         full_rows.push((li, ctx.grosses[li]));
+      } else if mask_get(&frame.mod_mask, li) {
+         mod_rows.push(li);
+      }
+   }
+   full_rows.sort_by(|a, b| b.1.cmp(&a.1));
+
+   let mut groups: Vec<Vec<usize>> = Vec::new();
+   let mut clique_possible = true;
+   for (li, _) in &full_rows {
+      let mut placed = false;
+      for g in &mut groups {
+         if g.iter().all(|&other| mask_get(&ctx.conflict_adj[*li], other)) {
+            g.push(*li);
+            placed = true;
+            break;
+         }
+      }
+      if !placed {
+         if groups.len() + mod_rows.len() >= MAX_CLIQUE_GROUPS {
+            clique_possible = false;
+            break;
+         }
+         groups.push(vec![*li]);
+      }
+   }
+   if clique_possible {
+      for m in mod_rows {
+         groups.push(vec![m]);
+      }
+      if !groups.is_empty()
+         && groups.len() <= MAX_CLIQUE_GROUPS
+         && groups.iter().any(|g| g.len() >= 2)
+      {
+         let mut group_masks = [[0u64; ISLAND_MASK_WORDS]; MAX_CLIQUE_GROUPS];
+         for (gi, members) in groups.iter().enumerate() {
+            for &li in members {
+               mask_set(&mut group_masks[gi], li);
+            }
+         }
+         if let Ok(total) = eval_leaf_cliques(
+            frame,
+            ctx.n,
+            groups.len(),
+            &group_masks,
+            session_ts,
+            |li| Ok(ctx.scaled_rows[li]),
+            |leg_i| Ok(book.legs[leg_i as usize]),
+            |op_idx| Ok(op_approved.get(op_idx as usize).copied().unwrap_or(false)),
+         ) {
+            if total < best_val {
+               best_val = total;
+               best_op = FinderTreeOp::LeafCliques {
+                  num_groups: groups.len() as u8,
+                  group_masks,
+               };
+            }
+         }
+      }
+   }
+
+   // 2. Specialized single-event leaves.
+   //    For compact islands (`<= 4` event leaves), check all eligible events.
+   //    For wide multi-event islands, only check the single dominant event touching >= 30% of `raw_sum`.
+   let wide_island = ctx.event_leaves.len() > 4;
+   let mut best_wide_ev: Option<(usize, u64)> = None;
+   for (ei, &(_, _, _, _, _, ref touch_mask, _)) in ctx.event_leaves.iter().enumerate() {
+      let mut hits = 0u32;
+      let mut ev_sum = 0u64;
+      for w in 0..ISLAND_MASK_WORDS {
+         let mut bits = frame.full_mask[w] & touch_mask[w];
+         hits += bits.count_ones();
+         if wide_island {
+            let base = w << 6;
+            while bits != 0 {
+               let tz = bits.trailing_zeros() as usize;
+               ev_sum = ev_sum.saturating_add(ctx.grosses[base + tz]);
+               bits &= bits - 1;
+            }
+         }
+      }
+      if hits < 2 {
+         continue;
+      }
+      if wide_island {
+         if ev_sum.saturating_mul(10) >= raw_sum.saturating_mul(3)
+            && best_wide_ev.map(|b| ev_sum > b.1).unwrap_or(true)
+         {
+            best_wide_ev = Some((ei, ev_sum));
+         }
+         continue;
+      }
+      let (local_row, leg_idx, op_idx, eid, period, _, kind) = ctx.event_leaves[ei];
+      let res = match kind {
+         0 => eval_leaf_event_grid(
+            frame,
+            ctx.n,
+            op_idx,
+            &eid,
+            period,
+            session_ts,
+            |li| Ok(ctx.scaled_rows[li]),
+            |leg_i| Ok(book.legs[leg_i as usize]),
+         )
+         .ok()
+         .map(|v| (v, FinderTreeOp::LeafEventGrid { local_row, leg_idx })),
+         1 => eval_leaf_event_staircase(
+            frame,
+            ctx.n,
+            op_idx,
+            &eid,
+            period,
+            session_ts,
+            |li| Ok(ctx.scaled_rows[li]),
+            |leg_i| Ok(book.legs[leg_i as usize]),
+         )
+         .ok()
+         .map(|v| (v, FinderTreeOp::LeafEventStaircase { local_row, leg_idx })),
+         _ => eval_leaf_fight_grid(
+            frame,
+            ctx.n,
+            op_idx,
+            &eid,
+            period,
+            session_ts,
+            |li| Ok(ctx.scaled_rows[li]),
+            |leg_i| Ok(book.legs[leg_i as usize]),
+         )
+         .ok()
+         .map(|v| (v, FinderTreeOp::LeafFightGrid { local_row, leg_idx })),
+      };
+      if let Some((v, op)) = res {
+         if v < best_val {
+            best_val = v;
+            best_op = op;
+         }
+      }
+   }
+   if let Some((ei, _)) = best_wide_ev {
+      let (local_row, leg_idx, op_idx, eid, period, _, kind) = ctx.event_leaves[ei];
+      let res = match kind {
+         0 => eval_leaf_event_grid(
+            frame,
+            ctx.n,
+            op_idx,
+            &eid,
+            period,
+            session_ts,
+            |li| Ok(ctx.scaled_rows[li]),
+            |leg_i| Ok(book.legs[leg_i as usize]),
+         )
+         .ok()
+         .map(|v| (v, FinderTreeOp::LeafEventGrid { local_row, leg_idx })),
+         1 => eval_leaf_event_staircase(
+            frame,
+            ctx.n,
+            op_idx,
+            &eid,
+            period,
+            session_ts,
+            |li| Ok(ctx.scaled_rows[li]),
+            |leg_i| Ok(book.legs[leg_i as usize]),
+         )
+         .ok()
+         .map(|v| (v, FinderTreeOp::LeafEventStaircase { local_row, leg_idx })),
+         _ => eval_leaf_fight_grid(
+            frame,
+            ctx.n,
+            op_idx,
+            &eid,
+            period,
+            session_ts,
+            |li| Ok(ctx.scaled_rows[li]),
+            |leg_i| Ok(book.legs[leg_i as usize]),
+         )
+         .ok()
+         .map(|v| (v, FinderTreeOp::LeafFightGrid { local_row, leg_idx })),
+      };
+      if let Some((v, op)) = res {
+         if v < best_val {
+            best_val = v;
+            best_op = op;
+         }
+      }
+   }
+
+   (best_val, raw_sum, best_op)
+}
+
+struct TreeNode {
+   frame: StackFrame,
    depth: usize,
-   ops: &mut Vec<FinderTreeOp>,
-   ops_budget: usize,
-) -> bool {
-   if ops.len() >= ops_budget {
-      return false;
-   }
-   if eval_frame_sum(book, global_rows, frame, session_ts) <= cap_c {
-      ops.push(FinderTreeOp::LeafSum);
-      return true;
-   }
-   if let Some(op) = try_leaf_cliques(book, op_approved, global_rows, frame, cap_c, session_ts) {
-      ops.push(op);
-      return true;
-   }
-   if let Some(op) = try_leaf_event_grid(book, op_approved, global_rows, frame, cap_c, session_ts) {
-      ops.push(op);
-      return true;
-   }
-   if let Some(op) =
-      try_leaf_event_staircase(book, op_approved, global_rows, frame, cap_c, session_ts)
-   {
-      ops.push(op);
-      return true;
-   }
-   if let Some(op) = try_leaf_fight_grid(book, op_approved, global_rows, frame, cap_c, session_ts) {
-      ops.push(op);
-      return true;
-   }
-   if depth + 1 >= MAX_STACK_DEPTH {
-      return false;
-   }
-
-   let mut seen_markets: Vec<BookLeg> = Vec::new();
-   let mut candidates: Vec<(u8, u8, BookLeg, u128)> = Vec::new();
-   for (li, &gi) in global_rows.iter().enumerate() {
-      if !mask_get(&frame.full_mask, li) && !mask_get(&frame.mod_mask, li) {
-         continue;
-      }
-      let row = book.rows[gi as usize];
-      let row_weight = if mask_get(&frame.full_mask, li) {
-         row_gross_payout(&row) as u128
-      } else {
-         row.stake.saturating_add(row.modified_win_max_profit) as u128
-      };
-      for l in 0..(row.num_legs as usize) {
-         let leg = book.legs[row.leg_start as usize + l];
-         if !op_approved.get(leg.operator_idx as usize).copied().unwrap_or(false) {
-            continue;
-         }
-         if split_market_info(leg.event_id.sport, leg.player, leg.mkt).is_none() {
-            continue;
-         }
-         if let Some(pos) = seen_markets.iter().position(|m| same_market_key(m, &leg)) {
-            candidates[pos].3 += row_weight;
-         } else {
-            seen_markets.push(leg);
-            candidates.push((li as u8, l as u8, leg, row_weight));
-         }
-      }
-   }
-
-   if candidates.is_empty() {
-      return false;
-   }
-
-   if candidates.len() > 20 {
-      candidates.sort_by(|a, b| b.3.cmp(&a.3));
-      candidates.truncate(20);
-   }
-
-   let cur_sum = eval_frame_sum(book, global_rows, frame, session_ts);
-   let mut best: Option<(u8, u8, [StackFrame; 12], usize, (u64, u64, usize))> = None;
-
-   for (local_row, leg_idx, target_leg, _) in candidates {
-      let Some(info) = split_market_info(
-         target_leg.event_id.sport,
-         target_leg.player,
-         target_leg.mkt,
-      ) else {
-         continue;
-      };
-      let target_global_leg_idx =
-         book.rows[global_rows[local_row as usize] as usize].leg_start + leg_idx as u32;
-      let mut children = [StackFrame::default(); 12];
-      let Ok(num_children) = build_split_children(
-         frame,
-         global_rows.len(),
-         &target_leg,
-         target_global_leg_idx,
-         info,
-         session_ts,
-         |li| Ok(book.rows[global_rows[li] as usize]),
-         |leg_i| Ok(book.legs[leg_i as usize]),
-         &mut children,
-      ) else {
-         continue;
-      };
-      if depth + num_children > MAX_STACK_DEPTH {
-         continue;
-      }
-      let mut worst = 0u64;
-      let mut total = 0u64;
-      let mut made_progress = false;
-      for c in 0..num_children {
-         let s = eval_frame_sum(book, global_rows, &children[c], session_ts);
-         if s < cur_sum {
-            made_progress = true;
-         }
-         if s > worst {
-            worst = s;
-         }
-         total += s;
-      }
-      if !made_progress {
-         continue;
-      }
-      let avg = total / (num_children as u64);
-      let score = (worst, avg, num_children);
-      if best.as_ref().map(|b| score < b.4).unwrap_or(true) {
-         best = Some((local_row, leg_idx, children, num_children, score));
-      }
-   }
-
-   let Some((local_row, leg_idx, children, num_children, _)) = best else {
-      return false;
-   };
-
-   ops.push(FinderTreeOp::SplitMarket { local_row, leg_idx });
-
-   // Exact LIFO recursion order matching Solana's stack: `children[num_children - 1]` pops FIRST.
-   for c in (0..num_children).rev() {
-      if !build_proof_tree(
-         book,
-         op_approved,
-         global_rows,
-         &children[c],
-         cap_c,
-         session_ts,
-         depth + c,
-         ops,
-         ops_budget,
-      ) {
-         return false;
-      }
-   }
-   true
+   raw_sum: u64,
+   leaf_op: FinderTreeOp,
+   // If split: (local_row, leg_idx, children_node_ids in `build_split_children` push order)
+   split: Option<(u16, u8, Vec<usize>)>,
 }
 
-/// Fast 1-probe check + bounded refinement: returns `Some(proof)` only if `global_rows` can be
-/// proved with `cap_c <= max_allowed`. Probes `fast_target` first to short-circuit zero-marginal
-/// absorptions in a single tree build.
-fn try_solve_island_at_most(
-   book: &BookMirror,
-   op_approved: &[bool],
-   global_rows: Vec<u16>,
-   config: &FinderConfig,
-   fast_target: u64,
-   max_allowed: u64,
-) -> Option<IslandProof> {
-   let mut root = StackFrame::default();
-   let mut lb = 0u64;
-   for (li, &gi) in global_rows.iter().enumerate() {
-      mask_set(&mut root.full_mask, li);
-      let p = row_gross_payout(&book.rows[gi as usize]);
-      if p > lb {
-         lb = p;
-      }
-   }
-   if max_allowed < lb {
-      return None;
-   }
-
-   let ops_budget = config.max_ops_per_island;
-   let session_ts = config.session_ts;
-   let probe_low = fast_target.clamp(lb, max_allowed);
-   let mut low_ops = Vec::new();
-   if build_proof_tree(
-      book,
-      op_approved,
-      &global_rows,
-      &root,
-      probe_low,
-      session_ts,
-      0,
-      &mut low_ops,
-      ops_budget,
-   ) {
-      if probe_low == lb || probe_low == fast_target {
-         return Some(IslandProof {
-            global_rows,
-            cap_c: probe_low,
-            ops: low_ops,
-         });
-      }
-      return Some(refine_island_bounds(
-         book,
-         op_approved,
-         global_rows,
-         &root,
-         config,
-         lb,
-         probe_low,
-         low_ops,
-      ));
-   }
-
-   if probe_low == max_allowed {
-      return None;
-   }
-
-   let mut hi_ops = Vec::new();
-   if !build_proof_tree(
-      book,
-      op_approved,
-      &global_rows,
-      &root,
-      max_allowed,
-      session_ts,
-      0,
-      &mut hi_ops,
-      ops_budget,
-   ) {
-      return None;
-   }
-
-   Some(refine_island_bounds(
-      book,
-      op_approved,
-      global_rows,
-      &root,
-      config,
-      probe_low.saturating_add(1),
-      max_allowed,
-      hi_ops,
-   ))
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct HeapItem {
+   leaf_val: u64,
+   depth: usize,
+   node_id: usize,
 }
 
-fn refine_island_bounds(
-   book: &BookMirror,
-   op_approved: &[bool],
-   global_rows: Vec<u16>,
-   root: &StackFrame,
-   config: &FinderConfig,
-   mut lo: u64,
-   mut hi: u64,
-   mut best_ops: Vec<FinderTreeOp>,
-) -> IslandProof {
-   let mut best_cap = hi;
-   let ops_budget = config.max_ops_per_island;
-   let session_ts = config.session_ts;
-
-   while lo < hi {
-      let tol = if config.rel_tolerance_bps == 0 {
-         0
-      } else {
-         ((hi as u128 * config.rel_tolerance_bps as u128) / 10_000)
-            .max(1)
-            .min(u64::MAX as u128) as u64
-      };
-      if hi - lo <= tol {
-         break;
-      }
-      let mid = lo + (hi - lo) / 2;
-      let mut ops = Vec::new();
-      if build_proof_tree(
-         book,
-         op_approved,
-         &global_rows,
-         root,
-         mid,
-         session_ts,
-         0,
-         &mut ops,
-         ops_budget,
-      ) {
-         best_cap = mid;
-         best_ops = ops;
-         hi = mid;
-      } else {
-         lo = mid + 1;
-      }
-   }
-
-   IslandProof {
-      global_rows,
-      cap_c: best_cap,
-      ops: best_ops,
+impl Ord for HeapItem {
+   fn cmp(&self, other: &Self) -> Ordering {
+      self
+         .leaf_val
+         .cmp(&other.leaf_val)
+         .then_with(|| other.depth.cmp(&self.depth))
+         .then_with(|| other.node_id.cmp(&self.node_id))
    }
 }
 
-fn solve_island(
+impl PartialOrd for HeapItem {
+   fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+      Some(self.cmp(other))
+   }
+}
+
+fn serialize_arena_lifo(arena: &[TreeNode], node_id: usize, out: &mut Vec<FinderTreeOp>) {
+   let node = &arena[node_id];
+   if let Some((local_row, leg_idx, ref children)) = node.split {
+      out.push(FinderTreeOp::SplitMarket { local_row, leg_idx });
+      // Exact LIFO pop order matching Solana's stack: last pushed child pops FIRST.
+      for &cid in children.iter().rev() {
+         serialize_arena_lifo(arena, cid, out);
+      }
+   } else {
+      out.push(node.leaf_op.clone());
+   }
+}
+
+/// Single-pass best-first (max-heap) tree builder over exact on-chain verification primitives.
+fn solve_island_best_first(
    book: &BookMirror,
    op_approved: &[bool],
    global_rows: Vec<u16>,
+   row_weights: Vec<u16>,
    config: &FinderConfig,
 ) -> IslandProof {
+   let n = global_rows.len();
    let mut root = StackFrame::default();
    let mut ub = 0u64;
    let mut lb = 0u64;
-   for (li, &gi) in global_rows.iter().enumerate() {
+   for (li, (&gi, &w)) in global_rows.iter().zip(row_weights.iter()).enumerate() {
       mask_set(&mut root.full_mask, li);
-      let p = row_gross_payout(&book.rows[gi as usize]);
-      ub += p;
+      let scaled = scale_book_row_ceil(book.rows[gi as usize], w).expect("valid row weight");
+      let p = row_gross_payout(&scaled);
+      ub = ub.saturating_add(p);
       if p > lb {
          lb = p;
       }
    }
 
-   if global_rows.len() == 1 {
+   if n <= 1 || config.max_ops_per_island <= 1 {
       return IslandProof {
          global_rows,
+         row_weights,
          cap_c: ub,
          ops: vec![FinderTreeOp::LeafSum],
       };
    }
 
-   let ops_budget = config.max_ops_per_island;
    let session_ts = config.session_ts;
-   let mut lo = lb;
-   let mut hi = ub;
-   let mut best_ops = vec![FinderTreeOp::LeafSum];
+   let ops_budget = config.max_ops_per_island;
+   let ctx = IslandCtx::build(book, op_approved, &global_rows, &row_weights, session_ts);
 
-   // 1. Try trivial lower bound directly (succeeds immediately on symmetric books).
-   let mut probe = Vec::new();
-   if build_proof_tree(
-      book,
-      op_approved,
-      &global_rows,
-      &root,
-      lo,
-      session_ts,
-      0,
-      &mut probe,
-      ops_budget,
-   ) {
+   let (root_val, root_raw, root_op) = eval_best_leaf(book, op_approved, &ctx, &root, session_ts);
+   if root_val <= lb || ctx.markets.is_empty() {
       return IslandProof {
          global_rows,
-         cap_c: lo,
-         ops: probe,
+         row_weights,
+         cap_c: root_val,
+         ops: vec![root_op],
       };
    }
-   lo = lo.saturating_add(1).min(hi);
 
-   // 2. Warm-start with randomized rollout + 1-flip hill-climbing estimate.
-   let rollout_guess = estimate_rollout_cap(
-      book,
-      op_approved,
-      &global_rows,
-      config.max_rollouts,
-      session_ts,
-   );
-   if rollout_guess >= lo && rollout_guess < hi {
-      let mut guess_ops = Vec::new();
-      if build_proof_tree(
-         book,
-         op_approved,
-         &global_rows,
-         &root,
-         rollout_guess,
-         session_ts,
-         0,
-         &mut guess_ops,
-         ops_budget,
-      ) {
-         best_ops = guess_ops;
-         hi = rollout_guess;
+   let mut arena: Vec<TreeNode> = Vec::with_capacity(ops_budget.min(1024));
+   arena.push(TreeNode {
+      frame: root,
+      depth: 0,
+      raw_sum: root_raw,
+      leaf_op: root_op,
+      split: None,
+   });
+
+   let mut heap: BinaryHeap<HeapItem> = BinaryHeap::new();
+   heap.push(HeapItem {
+      leaf_val: root_val,
+      depth: 0,
+      node_id: 0,
+   });
+   let mut ops_used = 1usize;
+   let mut best_cap = root_val;
+   let mut split_history: Vec<usize> = Vec::new();
+   let mut best_history_len = 0usize;
+
+   while ops_used < ops_budget {
+      let Some(top) = heap.pop() else {
+         break;
+      };
+      if top.leaf_val <= lb || top.depth + 2 >= MAX_STACK_DEPTH {
+         heap.push(top);
+         break;
+      }
+
+      let cur_frame = arena[top.node_id].frame;
+      let cur_depth = arena[top.node_id].depth;
+      let cur_raw = arena[top.node_id].raw_sum;
+
+      // Score all active opposing markets using precomputed bitmasks (nanoseconds!), then only call
+      // exact `build_split_children` on the top 2 winners.
+      let mut cand_mkts: Vec<(usize, (u64, u64, usize))> = Vec::new();
+      let mut single_side_mkts: Vec<(usize, u64)> = Vec::new();
+      let mut alive_mask = [0u64; ISLAND_MASK_WORDS];
+      for w in 0..ISLAND_MASK_WORDS {
+         alive_mask[w] = cur_frame.full_mask[w] | cur_frame.mod_mask[w];
+      }
+
+      for (mi, m) in ctx.markets.iter().enumerate() {
+         // Skip markets already dropped (cancelled/pushed) on an ancestor frame
+         let already_dropped = (0..(cur_frame.num_drops as usize)).any(|d| {
+            let d_leg = book.legs[cur_frame.drop_legs[d] as usize];
+            same_market_key(&d_leg, &m.leg)
+         });
+         if already_dropped {
+            continue;
+         }
+         let mut active_sides = 0usize;
+         let mut tot_touch = 0u64;
+         for side_mask in &m.side_masks {
+            let mut any = false;
+            for w in 0..ISLAND_MASK_WORDS {
+               let bits = alive_mask[w] & side_mask[w];
+               if bits != 0 {
+                  any = true;
+                  if active_sides == 0 {
+                     let mut b = bits;
+                     let base = w << 6;
+                     while b != 0 {
+                        let tz = b.trailing_zeros() as usize;
+                        tot_touch = tot_touch.saturating_add(ctx.grosses[base + tz]);
+                        b &= b - 1;
+                     }
+                  }
+               }
+            }
+            if any {
+               active_sides += 1;
+            }
+         }
+         if active_sides >= 2 {
+            let mut worst_s = 0u64;
+            let mut sum_s = 0u64;
+            for surv in &m.side_survive {
+               let mut s_val = 0u64;
+               for w in 0..ISLAND_MASK_WORDS {
+                  let mut bits = alive_mask[w] & surv[w];
+                  let base = w << 6;
+                  while bits != 0 {
+                     let tz = bits.trailing_zeros() as usize;
+                     s_val = s_val.saturating_add(ctx.grosses[base + tz]);
+                     bits &= bits - 1;
+                  }
+               }
+               if s_val > worst_s {
+                  worst_s = s_val;
+               }
+               sum_s = sum_s.saturating_add(s_val);
+            }
+            let avg_s = sum_s / (m.side_survive.len().max(1) as u64);
+            cand_mkts.push((mi, (worst_s, avg_s, m.side_survive.len())));
+         } else if active_sides == 1 {
+            single_side_mkts.push((mi, tot_touch));
+         }
+      }
+
+      let to_verify: Vec<usize> = if !cand_mkts.is_empty() {
+         cand_mkts.sort_by(|a, b| a.1.cmp(&b.1));
+         cand_mkts.into_iter().take(4).map(|(mi, _)| mi).collect()
+      } else if !single_side_mkts.is_empty() {
+         single_side_mkts.sort_by(|a, b| b.1.cmp(&a.1));
+         single_side_mkts.into_iter().take(4).map(|(mi, _)| mi).collect()
       } else {
-         lo = rollout_guess.saturating_add(1).min(hi);
+         heap.push(top);
+         break;
+      };
+
+      let mut best_split: Option<(u16, u8, [StackFrame; 12], usize, (u64, u64, usize))> = None;
+
+      for mi in to_verify {
+         let m = &ctx.markets[mi];
+         let (local_row, leg_idx, target_leg, target_global_leg_idx) =
+            (m.local_row, m.leg_idx, m.leg, m.global_leg_idx);
+         let Some(info) =
+            split_market_info(target_leg.event_id.sport, target_leg.player, target_leg.mkt)
+         else {
+            continue;
+         };
+         let mut children = [StackFrame::default(); 12];
+         let Ok(num_children) = build_split_children(
+            &cur_frame,
+            n,
+            &target_leg,
+            target_global_leg_idx,
+            info,
+            session_ts,
+            |li| Ok(ctx.scaled_rows[li]),
+            |leg_i| Ok(book.legs[leg_i as usize]),
+            &mut children,
+         ) else {
+            continue;
+         };
+         if cur_depth + num_children > MAX_STACK_DEPTH || ops_used + num_children > ops_budget {
+            continue;
+         }
+
+         let mut worst = 0u64;
+         let mut total = 0u64;
+         let mut made_progress = false;
+         let mut has_identical_child = false;
+         for c in 0..num_children {
+            if children[c] == cur_frame {
+               has_identical_child = true;
+               break;
+            }
+            let s = eval_frame_sum(book, &ctx.scaled_rows, &children[c], session_ts);
+            if s < cur_raw {
+               made_progress = true;
+            }
+            if s > worst {
+               worst = s;
+            }
+            total = total.saturating_add(s);
+         }
+         if has_identical_child || !made_progress {
+            continue;
+         }
+         let avg = total / (num_children as u64);
+         let score = (worst, avg, num_children);
+         if best_split.as_ref().map(|b| score < b.4).unwrap_or(true) {
+            best_split = Some((local_row, leg_idx, children, num_children, score));
+         }
+      }
+
+      let Some((local_row, leg_idx, children, num_children, _)) = best_split else {
+         heap.push(top);
+         break;
+      };
+
+      ops_used += num_children;
+      let mut child_ids = Vec::with_capacity(num_children);
+      for c in 0..num_children {
+         let child_frame = children[c];
+         let child_depth = cur_depth + c;
+         let (c_val, c_raw, c_op) =
+            eval_best_leaf(book, op_approved, &ctx, &child_frame, session_ts);
+         let cid = arena.len();
+         arena.push(TreeNode {
+            frame: child_frame,
+            depth: child_depth,
+            raw_sum: c_raw,
+            leaf_op: c_op,
+            split: None,
+         });
+         child_ids.push(cid);
+         heap.push(HeapItem {
+            leaf_val: c_val,
+            depth: child_depth,
+            node_id: cid,
+         });
+      }
+      arena[top.node_id].split = Some((local_row, leg_idx, child_ids));
+      split_history.push(top.node_id);
+
+      let cur_cap = heap.peek().map(|h| h.leaf_val).unwrap_or(ub);
+      if cur_cap < best_cap {
+         best_cap = cur_cap;
+         best_history_len = split_history.len();
       }
    }
 
-   refine_island_bounds(
-      book,
-      op_approved,
+   for &nid in &split_history[best_history_len..] {
+      arena[nid].split = None;
+   }
+
+   let mut ops = Vec::with_capacity(ops_used);
+   serialize_arena_lifo(&arena, 0, &mut ops);
+
+   IslandProof {
       global_rows,
-      &root,
-      config,
-      lo,
-      hi,
-      best_ops,
-   )
+      row_weights,
+      cap_c: best_cap,
+      ops,
+   }
 }

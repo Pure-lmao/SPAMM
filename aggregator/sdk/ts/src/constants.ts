@@ -142,6 +142,7 @@ export const PARLAY_BET_ACCOUNT_SEED = 'parlay' as const;
 export const NETTING_PDA_SEED = 'netting' as const;
 export const EVENT_RESULT_SEED = 'event_result' as const;
 export const MARKET_RESULT_SEED = 'market_result' as const;
+export const EVENT_SEQ_SEED = 'event_seq' as const;
 export const ACTIVE_BOOK_ROWS_SEED = 'active_book_rows' as const;
 export const ACTIVE_BOOK_LEGS_SEED = 'active_book_legs' as const;
 export const PROOF_SESSION_SEED = 'proof_session' as const;
@@ -176,16 +177,19 @@ export const MAX_1D_CUTS = 64;
 export const MAX_1D_CELLS = MAX_1D_CUTS + 1;
 
 export const MAX_BOOK_OPERATORS = 8;
-export const MAX_BOOK_ROWS = 4096;
+export const MAX_BOOK_ROWS = 65_535;
 export const MAX_ISLAND_ROWS = 256;
-export const MAX_STACK_DEPTH = 24;
-export const MAX_CLIQUE_GROUPS = 8;
+export const MAX_STACK_DEPTH = 48;
+export const MAX_CLIQUE_GROUPS = 16;
+export const FRAC_WEIGHT_DENOM = 10_000;
 export const MAX_FRAME_DROPS = 8;
 export const MAX_SINGLE_REALLOC_BYTES = 10_240;
 
 export const DELTA_OP_ADD_EXISTING = 0;
 export const DELTA_OP_ADD_NEW = 1;
 export const DELTA_OP_REMOVE = 2;
+export const DELTA_OP_ROLLBACK_EXISTING = 3;
+export const DELTA_OP_ROLLBACK_NEW = 4;
 
 export const TREE_OP_SPLIT_MARKET = 0;
 export const TREE_OP_LEAF_SUM = 1;

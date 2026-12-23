@@ -40,7 +40,7 @@ use crate::{
    constants::MAX_PARLAY_LEGS,
    errors::SpammError,
    helpers::{
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused,
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u64, ensure_pda_unused,
       fill_helpers::{
          commit_parlay_mode0_netting, compute_liability_shortfall, create_parlay_bet_account,
          invoke_mm_get_quote_parlay, parse_parlay_quote_return_for_mm,
@@ -226,7 +226,7 @@ fn cpi_fill_parlay_quote_apply(
    mm_info_pda: &AccountView,
    mm_netting_pda: &mut AccountView,
    mm_info_bump: u8,
-   rollback_deadline: u32,
+   rollback_deadline: u64,
    stake: &FillBetStake<'_>,
 ) -> Result<(u64, u64, u8, u64), ProgramError> {
    let amount_to_fill = if max_amount > amount { amount } else { max_amount };
@@ -522,7 +522,7 @@ pub(crate) fn run_fill_parlay(
    let min_stake = min_amount_for_decimals(decimals);
    validate_amount_over_min(amount, min_stake, "fill_parlay")?;
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    let rollback_deadline = if any_live {
       let bucket_secs = get_live_rollback_bucket_secs(config_pda)?;
       ConfigPdaData::compute_rollback_deadline(now, bucket_secs)

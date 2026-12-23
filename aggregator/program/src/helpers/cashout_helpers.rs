@@ -12,6 +12,7 @@ use pinocchio::{
 };
 use pinocchio_associated_token_account::instructions::CreateIdempotent;
 use pinocchio_log::log;
+use pinocchio_system::ID as SYSTEM_ID;
 use pinocchio_token::instructions::Transfer;
 use zeropod::Layout;
 
@@ -19,32 +20,39 @@ use super::account_verify::verify_parlay_pda;
 use super::derive_pdas::{find_cashout_escrow_pda, find_cashout_parlay_pda, find_cashout_pda};
 use super::fill_helpers::{mm_cpi_return_data, require_exact_token_increase};
 use super::freebet_helpers::require_not_promo;
+use super::parlay_helpers::{compute_parlay_tth_from_account, unwind_parlay_mode0_sgp};
 use crate::{
    constants::{MAX_NUMBER_OF_MMS, MAX_PARLAY_QUOTE_CPI_ACCOUNTS},
    errors::SpammError,
    helpers::{
       bump_open_cashout_tickets, calc_potential_payout, calc_potential_profit,
-      close_pda_return_rent, create_pda_account, ensure_pda_unused, get_encumbrance, get_rent,
-      get_token_account_balance, invoke_parlay_quote_cpi, require_positive_reserved_profit,
-      verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_event_state,
-      verify_mint, verify_mm_encumbrance_pda, verify_mm_market_data_pda, verify_rent_sysvar,
-      verify_signer, verify_system_program, verify_token_account, verify_token_program,
+      close_pda_return_rent, create_pda_account, ensure_pda_unused, get_encumbrance,
+      get_portfolio_mode, get_rent, get_token_account_balance, invoke_parlay_quote_cpi,
+      require_positive_reserved_profit, verify_associated_token_program, verify_clock_sysvar,
+      verify_config_pda, verify_event_state, verify_mint, verify_mm_encumbrance_pda,
+      verify_mm_market_data_pda, verify_netting_pda_for_address, verify_rent_sysvar, verify_signer,
+      verify_system_program, verify_token_account, verify_token_program,
    },
    state::{
       account_bet::{
          bet_account_len, BetAccountHeader, BetFiller, BetResult, BET_ACCOUNT_HEADER_LEN,
          BET_FILLER_LEN,
       },
+      account_netting::{apply_settle_single_netting, preview_settle_single_netting},
       account_parlay_bet::{
          ParlayBetAccountData, ParlayBetAccountHeader, PARLAY_BET_HEADER_LEN,
       },
+      account_portfolio::{
+         compute_single_ticket_type_hash, preview_mode1_self_fill_drop, record_mode1_settle,
+      },
       cashout_account_len, cashout_parlay_account_len,
       ix_fill_parlay_cashout::CashoutSnapshot,
-      EventGameState, MM_ENCUMBRANCE_PDA_SEED,
-      CashoutAccountData, CashoutAccountHeader, CashoutEscrow, CashoutParlayAccountData,
-      CashoutParlayHeader, CashoutParlayLeg, CashoutQuoteReturn, CASHOUT_ACCOUNT_DISCRIMINATOR,
-      CASHOUT_ACCOUNT_SEED, CASHOUT_ESCROW_DISCRIMINATOR, CASHOUT_ESCROW_LEN, CASHOUT_ESCROW_SEED,
-      CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR, CASHOUT_PARLAY_ACCOUNT_SEED,
+      EventGameState, MarketId, MmEncumbrancePdaData, MM_ENCUMBRANCE_PDA_SEED,
+      PORTFOLIO_MODE_STREAMING, CashoutAccountData, CashoutAccountHeader, CashoutEscrow,
+      CashoutParlayAccountData, CashoutParlayHeader, CashoutParlayLeg, CashoutQuoteReturn,
+      CASHOUT_ACCOUNT_DISCRIMINATOR, CASHOUT_ACCOUNT_SEED, CASHOUT_ESCROW_DISCRIMINATOR,
+      CASHOUT_ESCROW_LEN, CASHOUT_ESCROW_SEED, CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR,
+      CASHOUT_PARLAY_ACCOUNT_SEED,
    },
    ID,
 };
@@ -293,7 +301,7 @@ pub struct OpenLiveCashoutEscrow<'a> {
    pub system_program: &'a AccountView,
    pub orig_bet_id: u64,
    pub cashout_id: u64,
-   pub timestamp: u32,
+   pub timestamp: u64,
    pub amount: u64,
    pub payout_removed: u64,
    pub payment: u64,
@@ -396,7 +404,7 @@ pub struct ParlayCashoutOrigTicket {
    pub orig_payout: u64,
    pub orig_bet_id: u64,
    pub orig_bump: u8,
-   pub orig_timestamp: u32,
+   pub orig_timestamp: u64,
    pub orig_feepayer: Address,
    pub orig_filler: Address,
 }
@@ -738,7 +746,7 @@ pub fn cashout_header_from_bet(
    cashout_id: u64,
    amount: u64,
    payout: u64,
-   timestamp: u32,
+   timestamp: u64,
    cashout_event_state_sequence: u16,
    cashout_event_game_state: EventGameState,
    num_fillers: u8,
@@ -763,6 +771,7 @@ pub fn cashout_header_from_bet(
       result: BetResult::Pending,
       num_fillers,
       rollback_deadline: orig.rollback_deadline,
+      mode0_live_cranked: orig.mode0_live_cranked,
    }
 }
 
@@ -813,6 +822,54 @@ pub fn cashout_amount_to_send(
    Ok((amount_from_liability, amount_to_send))
 }
 
+/// Compute `(amount_from_liability, amount_to_send)` after an optional projected encumbrance drop.
+#[inline(always)]
+pub fn compute_cashout_payment_split(
+   mm_liability_token_account: &AccountView,
+   mm_encumbrance_pda: &AccountView,
+   projected_drop: u64,
+   cashout_payment: u64,
+) -> Result<(u64, u64), ProgramError> {
+   let mm_liability_account_balance_before = get_token_account_balance(mm_liability_token_account)?;
+   let outstanding_liability = get_encumbrance(mm_encumbrance_pda)?.saturating_sub(projected_drop);
+   cashout_amount_to_send(
+      mm_liability_account_balance_before,
+      outstanding_liability,
+      cashout_payment,
+   )
+}
+
+/// Transfer `amount_from_liability` out of the MM liability ATA signed by `mm_encumbrance_pda`.
+#[inline(never)]
+pub fn transfer_from_mm_liability(
+   mm_encumbrance_pda: &AccountView,
+   encumbrance_pda_bump: u8,
+   mm_program: &Address,
+   mint: &Address,
+   mm_liability_token_account: &AccountView,
+   payment_dest: &AccountView,
+   amount_from_liability: u64,
+) -> ProgramResult {
+   if amount_from_liability == 0 {
+      return Ok(());
+   }
+   let mm_encumbrance_pda_bump_seed = [encumbrance_pda_bump];
+   let encumbrance_pda_seeds = [
+      Seed::from(MM_ENCUMBRANCE_PDA_SEED),
+      Seed::from(mm_program.as_ref()),
+      Seed::from(mint.as_ref()),
+      Seed::from(&mm_encumbrance_pda_bump_seed),
+   ];
+   let encumbrance_pda_signer = Signer::from(&encumbrance_pda_seeds);
+   Transfer::new(
+      mm_liability_token_account,
+      payment_dest,
+      mm_encumbrance_pda,
+      amount_from_liability,
+   )
+   .invoke_signed(&[encumbrance_pda_signer])
+}
+
 /// Spend free collateral from the MM liability ATA toward `cashout_payment`.
 /// Returns `amount_to_send` for the MM CPI (remainder; may be 0). Encumbrance i64 is not written.
 #[inline(never)]
@@ -825,11 +882,10 @@ pub fn pay_cashout_from_free_liability(
    payment_dest: &AccountView,
    cashout_payment: u64,
 ) -> Result<u64, ProgramError> {
-   let mm_liability_account_balance_before = get_token_account_balance(mm_liability_token_account)?;
-   let outstanding_liability = get_encumbrance(mm_encumbrance_pda)?;
-   let (amount_from_liability, amount_to_send) = cashout_amount_to_send(
-      mm_liability_account_balance_before,
-      outstanding_liability,
+   let (amount_from_liability, amount_to_send) = compute_cashout_payment_split(
+      mm_liability_token_account,
+      mm_encumbrance_pda,
+      0,
       cashout_payment,
    )?;
    #[cfg(feature = "log")]
@@ -838,24 +894,357 @@ pub fn pay_cashout_from_free_liability(
       amount_from_liability,
       amount_to_send
    );
-   if amount_from_liability > 0 {
-      let mm_encumbrance_pda_bump_seed = [encumbrance_pda_bump];
-      let encumbrance_pda_seeds = [
-         Seed::from(MM_ENCUMBRANCE_PDA_SEED),
-         Seed::from(mm_program.as_ref()),
-         Seed::from(mint.as_ref()),
-         Seed::from(&mm_encumbrance_pda_bump_seed),
-      ];
-      let encumbrance_pda_signer = Signer::from(&encumbrance_pda_seeds);
-      Transfer::new(
-         mm_liability_token_account,
-         payment_dest,
-         mm_encumbrance_pda,
-         amount_from_liability,
-      )
-      .invoke_signed(&[encumbrance_pda_signer])?;
-   }
+   transfer_from_mm_liability(
+      mm_encumbrance_pda,
+      encumbrance_pda_bump,
+      mm_program,
+      mint,
+      mm_liability_token_account,
+      payment_dest,
+      amount_from_liability,
+   )?;
    Ok(amount_to_send)
+}
+
+/// Find the filler slot matching `filling_mm` with non-zero stake or reserved profit.
+#[inline(always)]
+pub fn find_self_fill_filler(fillers: &[BetFiller], filling_mm: &Address) -> Option<usize> {
+   for (i, f) in fillers.iter().enumerate() {
+      if address_eq(&f.mm_address, filling_mm) && (f.amount > 0 || f.reserved_profit > 0) {
+         return Some(i);
+      }
+   }
+   None
+}
+
+/// True when every filler slot except `skip_idx` is zeroed (`amount == 0 && reserved_profit == 0`).
+#[inline(always)]
+pub fn all_other_fillers_zero(fillers: &[BetFiller], skip_idx: usize) -> bool {
+   for (i, f) in fillers.iter().enumerate() {
+      if i == skip_idx {
+         continue;
+      }
+      if f.amount > 0 || f.reserved_profit > 0 {
+         return false;
+      }
+   }
+   true
+}
+
+/// Read-only preview of the encumbrance drop from unwinding a single self-filled slice.
+/// Validates `mm_netting_pda` for Mode 0 netted / Mode 1 / unnetted.
+#[inline(never)]
+pub fn preview_single_self_fill_drop(
+   mm_encumbrance_pda: &AccountView,
+   mm_netting_pda: &AccountView,
+   mm_address: &Address,
+   market_id: &MarketId,
+   side: u8,
+   mode0_live_cranked: bool,
+   filler: &BetFiller,
+) -> Result<u64, ProgramError> {
+   if get_portfolio_mode(mm_encumbrance_pda)? == PORTFOLIO_MODE_STREAMING {
+      if unlikely(!address_eq(mm_netting_pda.address(), &SYSTEM_ID)) {
+         log!("cashout self-fill: Mode 1 vault must pass system program as netting");
+         return Err(SpammError::PortfolioModeMismatch.into());
+      }
+      return preview_mode1_self_fill_drop(
+         mm_encumbrance_pda,
+         filler.amount,
+         filler.reserved_profit,
+      );
+   }
+   if filler.is_potentially_netted {
+      let event_id_wire = market_id.event_id.as_wire_bytes();
+      if unlikely(!verify_netting_pda_for_address(
+         mm_netting_pda,
+         mm_address,
+         &event_id_wire,
+         market_id.period,
+         &market_id.operator,
+         &market_id.mint,
+      )) {
+         log!("cashout self-fill: invalid netting pda");
+         return Err(ProgramError::InvalidAccountData);
+      }
+      preview_settle_single_netting(
+         mm_netting_pda,
+         market_id,
+         side,
+         filler.amount,
+         filler.reserved_profit,
+         !market_id.is_pregame && !mode0_live_cranked,
+      )
+   } else {
+      filler
+         .amount
+         .checked_add(filler.reserved_profit)
+         .ok_or(ProgramError::ArithmeticOverflow)
+   }
+}
+
+/// Commit unwinding a single self-filled slice across Mode 1, Mode 0 netted, or unnetted.
+#[inline(never)]
+pub fn unwind_single_self_fill(
+   mm_encumbrance_pda: &mut AccountView,
+   mm_netting_pda: &mut AccountView,
+   mm_address: &Address,
+   market_id: &MarketId,
+   side: u8,
+   rollback_deadline: u64,
+   mode0_live_cranked: bool,
+   filler: &BetFiller,
+) -> ProgramResult {
+   if get_portfolio_mode(mm_encumbrance_pda)? == PORTFOLIO_MODE_STREAMING {
+      if unlikely(!address_eq(mm_netting_pda.address(), &SYSTEM_ID)) {
+         log!("cashout self-fill: Mode 1 vault must pass system program as netting");
+         return Err(SpammError::PortfolioModeMismatch.into());
+      }
+      let tth = compute_single_ticket_type_hash(market_id, side, rollback_deadline);
+      return record_mode1_settle(
+         mm_encumbrance_pda,
+         &tth,
+         filler.amount,
+         filler.reserved_profit,
+         0,
+      );
+   }
+   let drop = if filler.is_potentially_netted {
+      let event_id_wire = market_id.event_id.as_wire_bytes();
+      if unlikely(!verify_netting_pda_for_address(
+         mm_netting_pda,
+         mm_address,
+         &event_id_wire,
+         market_id.period,
+         &market_id.operator,
+         &market_id.mint,
+      )) {
+         log!("cashout self-fill: invalid netting pda");
+         return Err(ProgramError::InvalidAccountData);
+      }
+      apply_settle_single_netting(
+         mm_netting_pda,
+         market_id,
+         side,
+         filler.amount,
+         filler.reserved_profit,
+         !market_id.is_pregame && !mode0_live_cranked,
+      )?
+   } else {
+      filler
+         .amount
+         .checked_add(filler.reserved_profit)
+         .ok_or(ProgramError::ArithmeticOverflow)?
+   };
+   if drop != 0 {
+      let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
+      let view = MmEncumbrancePdaData::view_checked_mut(enc_data.as_mut())?;
+      let next = view
+         .encumbrance()
+         .checked_sub(drop)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      view.set_encumbrance(next)?;
+   }
+   Ok(())
+}
+
+/// Split `orig_netted_grid_profit` between the cashed slice and remaining slice on a Mode 0 SGP parlay.
+#[inline(always)]
+pub fn split_parlay_grid_profit(
+   orig_netting_flags: u8,
+   orig_netted_grid_profit: u64,
+   orig_amount: u64,
+   amount: u64,
+   payout_removed: u64,
+   remain_amount: u64,
+   remain_payout: u64,
+   all_pregame: bool,
+) -> Result<(u64, u64), ProgramError> {
+   if orig_netting_flags != 1 || orig_netted_grid_profit == 0 {
+      return Ok((0, 0));
+   }
+   if remain_amount == 0 {
+      return Ok((orig_netted_grid_profit, 0));
+   }
+   let cashed_cap = if all_pregame {
+      payout_removed
+   } else {
+      payout_removed
+         .checked_sub(amount)
+         .ok_or(ProgramError::ArithmeticOverflow)?
+   };
+   let remain_cap = if all_pregame {
+      remain_payout
+   } else {
+      remain_payout
+         .checked_sub(remain_amount)
+         .ok_or(ProgramError::ArithmeticOverflow)?
+   };
+   let raw_cashed = ((orig_netted_grid_profit as u128)
+      .checked_mul(amount as u128)
+      .ok_or(ProgramError::ArithmeticOverflow)?
+      / (orig_amount as u128)) as u64;
+   let mut cg = core::cmp::min(
+      raw_cashed,
+      core::cmp::min(orig_netted_grid_profit, cashed_cap),
+   );
+   let mut rg = orig_netted_grid_profit - cg;
+   if rg > remain_cap {
+      let shift = rg - remain_cap;
+      cg = cg
+         .checked_add(shift)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      rg = remain_cap;
+   }
+   if unlikely(cg > cashed_cap) {
+      return Err(SpammError::InvalidCashout.into());
+   }
+   Ok((cg, rg))
+}
+
+/// Commit unwinding a self-filled parlay slice (from `ParlayBetAccountData` or `CashoutParlayAccountData`).
+#[inline(never)]
+pub fn unwind_parlay_self_fill(
+   mm_encumbrance_pda: &mut AccountView,
+   mm_netting_pda: &mut AccountView,
+   mm_address: &Address,
+   bet_account: &AccountView,
+   is_cashout: bool,
+   num_legs: usize,
+   amount: u64,
+   payout_removed: u64,
+   netting_mode_flags: u8,
+   netted_grid_profit: u64,
+   rollback_deadline: u64,
+   late_rolled_back_mask: u64,
+) -> ProgramResult {
+   if get_portfolio_mode(mm_encumbrance_pda)? == PORTFOLIO_MODE_STREAMING {
+      if unlikely(!address_eq(mm_netting_pda.address(), &SYSTEM_ID)) {
+         log!("cashout parlay self-fill: Mode 1 vault must pass system program as netting");
+         return Err(SpammError::PortfolioModeMismatch.into());
+      }
+      let potential_profit = payout_removed
+         .checked_sub(amount)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      let tth = {
+         let raw = bet_account.try_borrow()?;
+         // SAFETY: layout validated by caller.
+         unsafe {
+            compute_parlay_tth_from_account(
+               raw.as_ref(),
+               is_cashout,
+               num_legs,
+               rollback_deadline,
+               late_rolled_back_mask,
+            )?
+         }
+      };
+      return record_mode1_settle(mm_encumbrance_pda, &tth, amount, potential_profit, 0);
+   }
+
+   let encumbrance_drop = if netting_mode_flags == 1 {
+      let unnetted_part = payout_removed
+         .checked_sub(netted_grid_profit)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      let grid_drop = unwind_parlay_mode0_sgp(
+         bet_account,
+         is_cashout,
+         num_legs,
+         amount,
+         mm_address,
+         mm_netting_pda,
+         netted_grid_profit,
+      )?;
+      unnetted_part
+         .checked_add(grid_drop)
+         .ok_or(ProgramError::ArithmeticOverflow)?
+   } else {
+      payout_removed
+   };
+
+   if encumbrance_drop != 0 {
+      let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
+      let view = MmEncumbrancePdaData::view_checked_mut(enc_data.as_mut())?;
+      let next = view
+         .encumbrance()
+         .checked_sub(encumbrance_drop)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      view.set_encumbrance(next)?;
+   }
+   Ok(())
+}
+
+/// Split SGP grid profit and commit the pregame self-fill unwind on a parlay ticket.
+/// Returns the `(cashed_grid_profit, remain_grid_profit)` pair to pass into `finish_cashout_parlay`.
+#[inline(never)]
+pub fn unwind_pregame_parlay_self_fill(
+   mm_encumbrance_pda: &mut AccountView,
+   mm_netting_pda: &mut AccountView,
+   mm_address: &Address,
+   bet_pda: &AccountView,
+   num_legs: usize,
+   orig_amount: u64,
+   orig_payout: u64,
+   amount: u64,
+   payout_removed: u64,
+) -> Result<(u64, u64), ProgramError> {
+   let remain_amount = orig_amount
+      .checked_sub(amount)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let remain_payout = orig_payout
+      .checked_sub(payout_removed)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let (
+      orig_netting_flags,
+      orig_netted_grid_profit,
+      orig_rollback_deadline,
+      orig_late_rolled_back_mask,
+      all_pregame,
+   ) = {
+      let raw = bet_pda.try_borrow()?;
+      let data = raw.as_ref();
+      let h = ParlayBetAccountData::header_view(data)?;
+      let mut all_pre = true;
+      for i in 0..num_legs {
+         let leg = ParlayBetAccountData::decode_leg(data, i)?;
+         if !leg.market_id.is_pregame {
+            all_pre = false;
+            break;
+         }
+      }
+      (
+         h.netting_mode_flags(),
+         h.netted_grid_profit(),
+         h.rollback_deadline(),
+         h.late_rolled_back_mask(),
+         all_pre,
+      )
+   };
+   let (cashed_grid_profit, remain_grid_profit) = split_parlay_grid_profit(
+      orig_netting_flags,
+      orig_netted_grid_profit,
+      orig_amount,
+      amount,
+      payout_removed,
+      remain_amount,
+      remain_payout,
+      all_pregame,
+   )?;
+   unwind_parlay_self_fill(
+      mm_encumbrance_pda,
+      mm_netting_pda,
+      mm_address,
+      bet_pda,
+      false,
+      num_legs,
+      amount,
+      payout_removed,
+      orig_netting_flags,
+      cashed_grid_profit,
+      orig_rollback_deadline,
+      orig_late_rolled_back_mask,
+   )?;
+   Ok((cashed_grid_profit, remain_grid_profit))
 }
 
 /// Accounts and values for [`finish_cashout_single`], bundled so the call passes one
@@ -873,16 +1262,20 @@ pub struct FinishCashoutSingle<'a> {
    pub cashout_id: u64,
    pub amount: u64,
    pub payout_removed: u64,
-   pub timestamp: u32,
+   pub timestamp: u64,
    pub cashout_event_state_sequence: u16,
    pub cashout_event_game_state: EventGameState,
    pub remaining: &'a [BetFiller],
-   pub cashed: &'a [BetFiller],
+   pub cashed: &'a mut [BetFiller],
    pub delay: bool,
    pub escrow_ata: &'a AccountView,
    pub payment_before: u64,
    pub payment: u64,
    pub payment_verified: bool,
+   /// When `Some(idx)` on a pregame cashout, `cashed[idx]` was already unwound as a self-fill:
+   /// zero it in place, decrement `CashoutAccountHeader.{amount,payout}`, and skip creating
+   /// `CashoutAccount` / bumping `open_cashout_tickets` if all other cashed slots are zero.
+   pub self_fill_zero_idx: Option<usize>,
 }
 
 /// Dest must have risen by the full quoted payment; then novate the slice.
@@ -896,27 +1289,49 @@ pub fn finish_cashout_single(args: &mut FinishCashoutSingle<'_>) -> ProgramResul
       }
    }
    let orig = args.orig;
-   let header = cashout_header_from_bet(
-      args.filling_mm,
-      *args.feepayer.address(),
-      orig,
-      args.cashout_id,
-      args.amount,
-      args.payout_removed,
-      args.timestamp,
-      args.cashout_event_state_sequence,
-      args.cashout_event_game_state,
-      orig.num_fillers,
-   );
-   create_cashout_account(
-      args.feepayer,
-      args.filling_mm,
-      args.cashout_pda,
-      args.rent_sysvar,
-      &header,
-      &args.cashed[..orig.num_fillers as usize],
-   )?;
-   bump_open_cashout_tickets(args.filling_mm_encumbrance, 1)?;
+   let mut cashout_amount = args.amount;
+   let mut cashout_payout = args.payout_removed;
+   let mut skip_cashout_pda = false;
+   if !args.delay {
+      if let Some(idx) = args.self_fill_zero_idx {
+         let sf = args.cashed[idx];
+         let sf_payout = calc_potential_payout(sf.amount, sf.odds_scaled)?;
+         cashout_amount = cashout_amount
+            .checked_sub(sf.amount)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         cashout_payout = cashout_payout
+            .checked_sub(sf_payout)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         args.cashed[idx].amount = 0;
+         args.cashed[idx].reserved_profit = 0;
+         if all_other_fillers_zero(&args.cashed[..orig.num_fillers as usize], idx) {
+            skip_cashout_pda = true;
+         }
+      }
+   }
+   if !skip_cashout_pda {
+      let header = cashout_header_from_bet(
+         args.filling_mm,
+         *args.feepayer.address(),
+         orig,
+         args.cashout_id,
+         cashout_amount,
+         cashout_payout,
+         args.timestamp,
+         args.cashout_event_state_sequence,
+         args.cashout_event_game_state,
+         orig.num_fillers,
+      );
+      create_cashout_account(
+         args.feepayer,
+         args.filling_mm,
+         args.cashout_pda,
+         args.rent_sysvar,
+         &header,
+         &args.cashed[..orig.num_fillers as usize],
+      )?;
+      bump_open_cashout_tickets(args.filling_mm_encumbrance, 1)?;
+   }
    let remain_amount = orig
       .amount
       .checked_sub(args.amount)
@@ -977,10 +1392,12 @@ pub fn finish_cashout_parlay(
    orig_bet_id: u64,
    _orig_feepayer: Address,
    orig_filler: Address,
-   timestamp: u32,
+   timestamp: u64,
    escrow_ata: &AccountView,
    payment_before: u64,
    payment: u64,
+   self_fill_burned: bool,
+   precomputed_grid_split: Option<(u64, u64)>,
 ) -> ProgramResult {
    if delay {
       require_exact_token_increase(escrow_ata, payment_before, payment)?;
@@ -1023,95 +1440,69 @@ pub fn finish_cashout_parlay(
          all_pre,
       )
    };
-   let (cashed_grid_profit, remain_grid_profit) =
-      if orig_netting_flags == 1 && orig_netted_grid_profit > 0 {
-         if remain_amount == 0 {
-            (orig_netted_grid_profit, 0)
-         } else {
-            let cashed_cap = if all_pregame {
-               payout_removed
-            } else {
-               payout_removed
-                  .checked_sub(amount)
-                  .ok_or(ProgramError::ArithmeticOverflow)?
-            };
-            let remain_cap = if all_pregame {
-               remain_payout
-            } else {
-               remain_payout
-                  .checked_sub(remain_amount)
-                  .ok_or(ProgramError::ArithmeticOverflow)?
-            };
-            let raw_cashed = ((orig_netted_grid_profit as u128)
-               .checked_mul(amount as u128)
-               .ok_or(ProgramError::ArithmeticOverflow)?
-               / (orig_amount as u128)) as u64;
-            let mut cg = core::cmp::min(
-               raw_cashed,
-               core::cmp::min(orig_netted_grid_profit, cashed_cap),
-            );
-            let mut rg = orig_netted_grid_profit - cg;
-            if rg > remain_cap {
-               let shift = rg - remain_cap;
-               cg = cg.checked_add(shift).ok_or(ProgramError::ArithmeticOverflow)?;
-               rg = remain_cap;
-            }
-            if unlikely(cg > cashed_cap) {
-               return Err(SpammError::InvalidCashout.into());
-            }
-            (cg, rg)
-         }
-      } else {
-         (0, 0)
-      };
-
-   let header = CashoutParlayHeader {
-      discriminator: CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR,
-      bump: 0,
-      mm: *filling_mm,
-      feepayer: *feepayer.address(),
-      orig_owner: *user.address(),
-      orig_bet_id,
-      cashout_id,
-      amount,
-      payout: payout_removed,
-      timestamp,
-      result: BetResult::Pending,
-      original_filler_address: orig_filler,
-      num_legs,
-      netting_mode_flags: orig_netting_flags,
-      netted_grid_profit: cashed_grid_profit,
-      rollback_deadline: orig_rollback_deadline,
-      late_rolled_back_mask: orig_late_rolled_back_mask,
+   let (cashed_grid_profit, remain_grid_profit) = match precomputed_grid_split {
+      Some(pair) => pair,
+      None => split_parlay_grid_profit(
+         orig_netting_flags,
+         orig_netted_grid_profit,
+         orig_amount,
+         amount,
+         payout_removed,
+         remain_amount,
+         remain_payout,
+         all_pregame,
+      )?,
    };
-   {
-      let raw = bet_pda.try_borrow()?;
-      let bet_data = raw.as_ref();
-      create_cashout_parlay_account(
-         feepayer,
-         filling_mm,
-         cashout_pda,
-         rent_sysvar,
-         &header,
-         |i| {
-            let leg = ParlayBetAccountData::decode_leg(bet_data, i)?;
-            let snap = snapshots
-               .get(i)
-               .ok_or(ProgramError::InvalidInstructionData)?;
-            Ok(CashoutParlayLeg {
-               market_id: leg.market_id,
-               side: leg.side,
-               orig_event_state_sequence: leg.event_state_sequence,
-               orig_event_game_state: leg.event_game_state,
-               cashout_event_state_sequence: snap.event_state_sequence,
-               cashout_event_game_state: snap.event_game_state,
-               odds_scaled: leg.odds_scaled,
-               result: BetResult::Pending,
-            })
-         },
-      )?;
+
+   if !self_fill_burned {
+      let header = CashoutParlayHeader {
+         discriminator: CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR,
+         bump: 0,
+         mm: *filling_mm,
+         feepayer: *feepayer.address(),
+         orig_owner: *user.address(),
+         orig_bet_id,
+         cashout_id,
+         amount,
+         payout: payout_removed,
+         timestamp,
+         result: BetResult::Pending,
+         original_filler_address: orig_filler,
+         num_legs,
+         netting_mode_flags: orig_netting_flags,
+         netted_grid_profit: cashed_grid_profit,
+         rollback_deadline: orig_rollback_deadline,
+         late_rolled_back_mask: orig_late_rolled_back_mask,
+      };
+      {
+         let raw = bet_pda.try_borrow()?;
+         let bet_data = raw.as_ref();
+         create_cashout_parlay_account(
+            feepayer,
+            filling_mm,
+            cashout_pda,
+            rent_sysvar,
+            &header,
+            |i| {
+               let leg = ParlayBetAccountData::decode_leg(bet_data, i)?;
+               let snap = snapshots
+                  .get(i)
+                  .ok_or(ProgramError::InvalidInstructionData)?;
+               Ok(CashoutParlayLeg {
+                  market_id: leg.market_id,
+                  side: leg.side,
+                  orig_event_state_sequence: leg.event_state_sequence,
+                  orig_event_game_state: leg.event_game_state,
+                  cashout_event_state_sequence: snap.event_state_sequence,
+                  cashout_event_game_state: snap.event_game_state,
+                  odds_scaled: leg.odds_scaled,
+                  result: BetResult::Pending,
+               })
+            },
+         )?;
+      }
+      bump_open_cashout_tickets(filling_mm_encumbrance, 1)?;
    }
-   bump_open_cashout_tickets(filling_mm_encumbrance, 1)?;
    let is_full = remain_amount == 0;
    if delay {
       patch_parlay_amounts(

@@ -6,10 +6,9 @@ use solana_pubkey::Pubkey;
 use spamm_aggregator::instructions::{
    APPLY_RESULTS_TO_PARLAY_IX_DISCRIMINATOR, CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR,
    CLOSE_OLD_RESULT_IX_DISCRIMINATOR, CREATE_NETTING_ACCOUNT_IX_DISCRIMINATOR,
-   MIGRATE_CONFIG_PDA_IX_DISCRIMINATOR, MIGRATE_MM_ENCUMBRANCE_IX_DISCRIMINATOR,
-   POST_EVENT_RESULT_IX_DISCRIMINATOR, POST_MARKET_RESULT_IX_DISCRIMINATOR,
-   ROLLBACK_BET_IX_DISCRIMINATOR, SET_NETTING_OPERATOR_APPROVED_IX_DISCRIMINATOR,
-   SET_VAULT_PORTFOLIO_MODE_IX_DISCRIMINATOR,
+   POST_EVENT_RESULT_IX_DISCRIMINATOR, POST_EVENT_SEQ_IX_DISCRIMINATOR,
+   POST_MARKET_RESULT_IX_DISCRIMINATOR, ROLLBACK_BET_IX_DISCRIMINATOR,
+   SET_NETTING_OPERATOR_APPROVED_IX_DISCRIMINATOR, SET_VAULT_PORTFOLIO_MODE_IX_DISCRIMINATOR,
 };
 use spamm_aggregator::state::account_bet::BetResult;
 use spamm_aggregator::state::{
@@ -184,6 +183,35 @@ pub fn post_market_result_instruction(
    )
 }
 
+pub fn post_event_seq_instruction(
+   authority: Pubkey,
+   eid: &EventId,
+   operator: pinocchio::Address,
+   entries: &[(u16, u64)],
+) -> Instruction {
+   let pda = event_seq_pda(eid, &operator);
+   let mut data = Vec::with_capacity(1 + EventId::WIRE_SIZE + 32 + entries.len() * 10);
+   data.push(POST_EVENT_SEQ_IX_DISCRIMINATOR);
+   data.extend_from_slice(&eid.as_wire_bytes());
+   data.extend_from_slice(operator.as_ref());
+   for &(seq, max_valid_ts) in entries {
+      data.extend_from_slice(&seq.to_le_bytes());
+      data.extend_from_slice(&max_valid_ts.to_le_bytes());
+   }
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &data,
+      vec![
+         AccountMeta::new(authority, true),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new(pda, false),
+         AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
+         AccountMeta::new_readonly(system_program_id(), false),
+         AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      ],
+   )
+}
+
 /// `rollback_bet` with one trailing filler triple for the default MM (the common single-filler case).
 pub fn rollback_bet_instruction(
    authority: Pubkey,
@@ -263,39 +291,6 @@ pub fn close_old_result_instruction(
          AccountMeta::new_readonly(config_pda(), false),
          AccountMeta::new(result_pda, false),
          AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
-         AccountMeta::new_readonly(system_program_id(), false),
-      ],
-   )
-}
-
-pub fn migrate_mm_encumbrance_instruction(
-   authority: Pubkey,
-   keys: &MmKeys,
-) -> Instruction {
-   Instruction::new_with_bytes(
-      agg_program_id(),
-      &[MIGRATE_MM_ENCUMBRANCE_IX_DISCRIMINATOR],
-      vec![
-         AccountMeta::new(authority, true),
-         AccountMeta::new_readonly(keys.program_id, false),
-         AccountMeta::new_readonly(keys.config, false),
-         AccountMeta::new_readonly(config_pda(), false),
-         AccountMeta::new(keys.encumbrance(), false),
-         AccountMeta::new_readonly(mint_pubkey(), false),
-         AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
-         AccountMeta::new_readonly(system_program_id(), false),
-      ],
-   )
-}
-
-pub fn migrate_config_pda_instruction(authority: Pubkey) -> Instruction {
-   Instruction::new_with_bytes(
-      agg_program_id(),
-      &[MIGRATE_CONFIG_PDA_IX_DISCRIMINATOR],
-      vec![
-         AccountMeta::new(authority, true),
-         AccountMeta::new(config_pda(), false),
-         AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
          AccountMeta::new_readonly(system_program_id(), false),
       ],
    )

@@ -29,7 +29,7 @@ use crate::common::{
    parlay_legs_rfq, post_event_result_instruction, post_market_result_instruction,
    read_encumbrance, read_netting_cancel_payout, read_netting_kind_and_peak,
    rollback_bet_instruction, settle_bet_instruction_with_result,
-   settle_bet_instruction_with_result_and_netting, settle_cashout_instruction_with_result,
+   settle_bet_instruction_with_result_and_netting,
    settle_parlay_instruction_for, sign_rfq_bet_quote_with_salt, sign_rfq_parlay_quote,
    system_owned_empty, user, Env, MmKeys, RFQ_OFFER_EXPIRY,
 };
@@ -505,9 +505,11 @@ fn mode0_unapproved_operator_rejected_and_live_sgp_p_mod() {
       ))
       .program_result
       .is_ok());
+   let eseq = crate::common::event_seq_pda(&eid, &market_operator());
+   env.upsert(eseq, system_owned_empty());
    assert!(env
-      .run_ix(settle_bet_instruction_with_result_and_netting(
-         s_bet, 2501, er, np,
+      .run_ix(crate::common::settle_bet_instruction_with_result_seq_and_netting(
+         s_bet, 2501, er, eseq, np,
       ))
       .program_result
       .is_ok());
@@ -996,7 +998,7 @@ fn mode0_quarter_ball_odd_partial_cashout_unwinds_to_zero() {
       event_game_state: EventGameState::zeroed(),
       event_state_sequence: 1,
    };
-   let co_ix = fill_cashout_instruction(
+   let mut co_ix = fill_cashout_instruction(
       &co_data,
       bet,
       co,
@@ -1004,8 +1006,10 @@ fn mode0_quarter_ball_odd_partial_cashout_unwinds_to_zero() {
       cashout_escrow_placeholder(),
       &m_ou025,
    );
+   co_ix.accounts[crate::common::FILL_CASHOUT_MM_GROUP_OFFSET + 8] = AccountMeta::new(np, false);
    let r = env.run_ix(co_ix);
    assert!(r.program_result.is_ok(), "odd partial cashout {:?}", r);
+   assert_eq!(env.get_account(&co).map(|a| a.data.len()).unwrap_or(0), 0);
 
    let er = event_result_pda(&eid, &market_operator(), 1);
    env.upsert(er, system_owned_empty());
@@ -1025,10 +1029,6 @@ fn mode0_quarter_ball_odd_partial_cashout_unwinds_to_zero() {
       .run_ix(settle_bet_instruction_with_result_and_netting(bet, bet_id, er, np))
       .program_result
       .is_ok());
-   let mut settle_co = settle_cashout_instruction_with_result(co, bet_id, er);
-   let last = settle_co.accounts.len() - 1;
-   settle_co.accounts[last] = AccountMeta::new(np, false);
-   assert!(env.run_ix(settle_co).program_result.is_ok());
 
    assert_eq!(read_netting_kind_and_peak(&env, &np).1, 0);
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);

@@ -21,7 +21,7 @@ use pinocchio_log::log;
 use crate::{
    ID, helpers::{
       min_amount_for_decimals,
-      clock_unix_timestamp_u32, create_pda_account, ensure_pda_unused, find_freebet_pda, freebet_helpers::{freebet_space, verify_freebet_issuer_pda}, get_rent, verify_clock_sysvar, verify_mint, verify_rent_sysvar, verify_signer, verify_system_program,
+      clock_unix_timestamp_u64, create_pda_account, ensure_pda_unused, find_freebet_pda, freebet_helpers::{freebet_space, verify_freebet_issuer_pda}, get_rent, verify_clock_sysvar, verify_mint, verify_rent_sysvar, verify_signer, verify_system_program,
    }, state::{
       validate_amount_over_min,
       FREEBET_ACCOUNT_DISCRIMINATOR, FREEBET_ACCOUNT_SEED, FreebetAccountData, FreebetAccountHeader, PromoState, IssueFreebetIxData, bump_open_count,
@@ -67,7 +67,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let allowed_operators = parsed.allowed_operators;
 
    validate_amount_over_min(amount, min_stake, "issue_freebet")?;
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    if unlikely(now >= expiry) {
       log!("issue_freebet: expiry not in the future");
       return Err(ProgramError::InvalidInstructionData);

@@ -115,10 +115,10 @@ export async function signMmHelloAuth(
    rfqSigner: MessagePartialSigner,
    input: {
       mmProgramId: string;
-      timestamp?: number;
+      timestamp?: bigint;
    },
 ): Promise<RfqWsHelloMessage> {
-   const timestamp = input.timestamp ?? Math.floor(Date.now() / 1000);
+   const timestamp = input.timestamp ?? BigInt(Math.floor(Date.now() / 1000));
    const message = encodeMmHelloAuthMessage({
       mmProgramId: input.mmProgramId,
       rfqSigner: rfqSigner.address,
@@ -352,7 +352,7 @@ export async function makeSignedRfqParlayFill(
 export function rfqRequestAndQuoteToFillIxData(
    request: RfqHttpRequestJson,
    quote: RfqQuoteJson,
-   nowUnixSecs?: number,
+   nowUnixSecs?: bigint,
 ): RfqFillIxFromQuote {
    const amount = BigInt(request.amount);
    const maxStake = BigInt(quote.maxStake);

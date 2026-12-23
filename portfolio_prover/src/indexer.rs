@@ -9,9 +9,11 @@ use spamm_aggregator::{
    constants::{ADDRESS_LEN, MAX_RFQ_PARLAY_LEGS},
    helpers::sha256_parts,
    state::{
-      CANONICAL_LEG_HASH_LEN, EventId, LOG_OP_ADD, LOG_OP_REMOVE, MODE1_LOG_ADD_PREFIX_LEN,
-      MODE1_LOG_HEADER_LEN, MODE1_LOG_MAGIC, MODE1_LOG_VERSION, TICKET_KIND_PARLAY,
-      TICKET_KIND_SINGLE, fold_log_hash, write_canonical_leg_hash_bytes, write_mode1_log_header,
+      CANONICAL_LEG_HASH_LEN, EventId, LOG_OP_ADD, LOG_OP_REMOVE, LOG_OP_ROLLBACK,
+      MODE1_LOG_ADD_PREFIX_LEN, MODE1_LOG_HEADER_LEN, MODE1_LOG_MAGIC,
+      MODE1_LOG_ROLLBACK_PREFIX_LEN, MODE1_LOG_VERSION, TICKET_KIND_PARLAY, TICKET_KIND_SINGLE,
+      fold_log_hash, fold_rollback_log_hash, write_canonical_leg_hash_bytes,
+      write_mode1_log_header,
    },
 };
 
@@ -26,7 +28,10 @@ pub struct Mode1LogEvent {
    pub seq: u64,
    pub stake: u64,
    pub reserved_profit: u64,
+   /// Target `ticket_type_hash` (for `ADD` and `ROLLBACK`, matches `legs`; for `REMOVE`, removed row).
    pub ticket_type_hash: [u8; 32],
+   /// Previous `ticket_type_hash` for `LOG_OP_ROLLBACK`; zeroed for `ADD` / `REMOVE`.
+   pub from_ticket_type_hash: [u8; 32],
    pub kind: u8,
    pub legs: Vec<MirrorLegInput>,
 }
@@ -87,8 +92,85 @@ pub fn encode_NV1L_event(event: &Mode1LogEvent) -> Result<Vec<u8>, String> {
          );
          Ok(out)
       }
+      LOG_OP_ROLLBACK => {
+         let n = event.legs.len();
+         if n == 0 || n > MAX_RFQ_PARLAY_LEGS {
+            return Err(format!("invalid NV1L ROLLBACK leg count: {n}"));
+         }
+         let body_start = MODE1_LOG_HEADER_LEN + 32;
+         let total_len = MODE1_LOG_ROLLBACK_PREFIX_LEN + n * CANONICAL_LEG_HASH_LEN;
+         let mut out = vec![0u8; total_len];
+         out[body_start] = event.kind;
+         out[body_start + 1] = n as u8;
+         for (i, leg) in event.legs.iter().enumerate() {
+            let off = MODE1_LOG_ROLLBACK_PREFIX_LEN + i * CANONICAL_LEG_HASH_LEN;
+            let mut leg_buf = [0u8; CANONICAL_LEG_HASH_LEN];
+            write_canonical_leg_hash_bytes(
+               &mut leg_buf,
+               &leg.event_id,
+               leg.player,
+               leg.mkt,
+               leg.period,
+               &leg.operator,
+               leg.side,
+               leg.rollback_deadline,
+               leg.odds_scaled,
+            );
+            out[off..off + CANONICAL_LEG_HASH_LEN].copy_from_slice(&leg_buf);
+         }
+         let computed_tth = sha256_parts(&[&out[body_start..total_len]]);
+         if computed_tth != event.ticket_type_hash {
+            return Err(
+               "NV1L ROLLBACK new ticket_type_hash does not match canonical legs".to_string(),
+            );
+         }
+         write_mode1_log_header(
+            &mut out,
+            LOG_OP_ROLLBACK,
+            &event.encumbrance_pda,
+            event.seq,
+            event.stake,
+            event.reserved_profit,
+            &event.from_ticket_type_hash,
+         );
+         out[MODE1_LOG_HEADER_LEN..body_start].copy_from_slice(&event.ticket_type_hash);
+         Ok(out)
+      }
       other => Err(format!("unknown NV1L op: {other}")),
    }
+}
+
+fn decode_canonical_legs(raw_legs: &[u8], num_legs: usize, label: &str) -> Result<Vec<MirrorLegInput>, String> {
+   let mut legs = Vec::with_capacity(num_legs);
+   for i in 0..num_legs {
+      let off = i * CANONICAL_LEG_HASH_LEN;
+      let raw_leg = &raw_legs[off..off + CANONICAL_LEG_HASH_LEN];
+      let event_id = EventId::decode(&raw_leg[0..11])
+         .ok_or_else(|| format!("{label} invalid EventId bytes"))?;
+      let player = read_u64_le(&raw_leg[11..19]);
+      let mkt = u16::from_le_bytes([raw_leg[19], raw_leg[20]]);
+      let period = raw_leg[21];
+      let mut op_bytes = [0u8; ADDRESS_LEN];
+      op_bytes.copy_from_slice(&raw_leg[22..54]);
+      let operator = Address::new_from_array(op_bytes);
+      let side = raw_leg[54];
+      let rollback_deadline = u64::from_le_bytes([
+         raw_leg[55], raw_leg[56], raw_leg[57], raw_leg[58],
+         raw_leg[59], raw_leg[60], raw_leg[61], raw_leg[62],
+      ]);
+      let odds_scaled = u32::from_le_bytes([raw_leg[63], raw_leg[64], raw_leg[65], raw_leg[66]]);
+      legs.push(MirrorLegInput {
+         event_id,
+         player,
+         mkt,
+         period,
+         operator,
+         side,
+         rollback_deadline,
+         odds_scaled,
+      });
+   }
+   Ok(legs)
 }
 
 /// Decode raw `NV1L` bytes emitted by on-chain `sol_log_data`.
@@ -113,8 +195,8 @@ pub fn decode_NV1L_bytes(data: &[u8]) -> Result<Mode1LogEvent, String> {
    let seq = read_u64_le(&data[38..46]);
    let stake = read_u64_le(&data[46..54]);
    let reserved_profit = read_u64_le(&data[54..62]);
-   let mut ticket_type_hash = [0u8; 32];
-   ticket_type_hash.copy_from_slice(&data[62..94]);
+   let mut header_tth = [0u8; 32];
+   header_tth.copy_from_slice(&data[62..94]);
 
    match op {
       LOG_OP_REMOVE => {
@@ -130,7 +212,8 @@ pub fn decode_NV1L_bytes(data: &[u8]) -> Result<Mode1LogEvent, String> {
             seq,
             stake,
             reserved_profit,
-            ticket_type_hash,
+            ticket_type_hash: header_tth,
+            from_ticket_type_hash: [0u8; 32],
             kind: 0,
             legs: Vec::new(),
          })
@@ -155,52 +238,61 @@ pub fn decode_NV1L_bytes(data: &[u8]) -> Result<Mode1LogEvent, String> {
             ));
          }
          let computed_tth = sha256_parts(&[&data[MODE1_LOG_HEADER_LEN..expected_len]]);
-         if computed_tth != ticket_type_hash {
+         if computed_tth != header_tth {
             return Err("NV1L ADD ticket_type_hash verification failed".to_string());
          }
-         let mut legs = Vec::with_capacity(num_legs);
-         for i in 0..num_legs {
-            let off = MODE1_LOG_ADD_PREFIX_LEN + i * CANONICAL_LEG_HASH_LEN;
-            let raw_leg = &data[off..off + CANONICAL_LEG_HASH_LEN];
-            let event_id = EventId::decode(&raw_leg[0..11])
-               .ok_or_else(|| "NV1L ADD invalid EventId bytes".to_string())?;
-            let player = read_u64_le(&raw_leg[11..19]);
-            let mkt = u16::from_le_bytes([raw_leg[19], raw_leg[20]]);
-            let period = raw_leg[21];
-            let mut op_bytes = [0u8; ADDRESS_LEN];
-            op_bytes.copy_from_slice(&raw_leg[22..54]);
-            let operator = Address::new_from_array(op_bytes);
-            let side = raw_leg[54];
-            let rollback_deadline = u32::from_le_bytes([
-               raw_leg[55],
-               raw_leg[56],
-               raw_leg[57],
-               raw_leg[58],
-            ]);
-            let odds_scaled = u32::from_le_bytes([
-               raw_leg[59],
-               raw_leg[60],
-               raw_leg[61],
-               raw_leg[62],
-            ]);
-            legs.push(MirrorLegInput {
-               event_id,
-               player,
-               mkt,
-               period,
-               operator,
-               side,
-               rollback_deadline,
-               odds_scaled,
-            });
-         }
+         let legs = decode_canonical_legs(&data[MODE1_LOG_ADD_PREFIX_LEN..expected_len], num_legs, "NV1L ADD")?;
          Ok(Mode1LogEvent {
             op,
             encumbrance_pda,
             seq,
             stake,
             reserved_profit,
-            ticket_type_hash,
+            ticket_type_hash: header_tth,
+            from_ticket_type_hash: [0u8; 32],
+            kind,
+            legs,
+         })
+      }
+      LOG_OP_ROLLBACK => {
+         if data.len() < MODE1_LOG_ROLLBACK_PREFIX_LEN {
+            return Err("NV1L ROLLBACK missing to_tth/kind/num_legs prefix".to_string());
+         }
+         let body_start = MODE1_LOG_HEADER_LEN + 32;
+         let mut to_tth = [0u8; 32];
+         to_tth.copy_from_slice(&data[MODE1_LOG_HEADER_LEN..body_start]);
+         let kind = data[body_start];
+         let num_legs = data[body_start + 1] as usize;
+         if kind != TICKET_KIND_SINGLE && kind != TICKET_KIND_PARLAY {
+            return Err(format!("NV1L ROLLBACK invalid kind: {kind}"));
+         }
+         if num_legs == 0 || num_legs > MAX_RFQ_PARLAY_LEGS {
+            return Err(format!("NV1L ROLLBACK invalid num_legs: {num_legs}"));
+         }
+         let expected_len = MODE1_LOG_ROLLBACK_PREFIX_LEN + num_legs * CANONICAL_LEG_HASH_LEN;
+         if data.len() != expected_len {
+            return Err(format!(
+               "NV1L ROLLBACK length mismatch: {} != {expected_len}",
+               data.len()
+            ));
+         }
+         let computed_tth = sha256_parts(&[&data[body_start..expected_len]]);
+         if computed_tth != to_tth {
+            return Err("NV1L ROLLBACK new ticket_type_hash verification failed".to_string());
+         }
+         let legs = decode_canonical_legs(
+            &data[MODE1_LOG_ROLLBACK_PREFIX_LEN..expected_len],
+            num_legs,
+            "NV1L ROLLBACK",
+         )?;
+         Ok(Mode1LogEvent {
+            op,
+            encumbrance_pda,
+            seq,
+            stake,
+            reserved_profit,
+            ticket_type_hash: to_tth,
+            from_ticket_type_hash: header_tth,
             kind,
             legs,
          })
@@ -297,13 +389,23 @@ pub fn order_and_verify_log_gap(
       let ev = by_seq
          .remove(&expected_seq)
          .ok_or_else(|| format!("missing seq {expected_seq}"))?;
-      cur_hash = fold_log_hash(
-         &cur_hash,
-         ev.op,
-         &ev.ticket_type_hash,
-         ev.stake,
-         ev.reserved_profit,
-      );
+      cur_hash = if ev.op == LOG_OP_ROLLBACK {
+         fold_rollback_log_hash(
+            &cur_hash,
+            &ev.from_ticket_type_hash,
+            &ev.ticket_type_hash,
+            ev.stake,
+            ev.reserved_profit,
+         )
+      } else {
+         fold_log_hash(
+            &cur_hash,
+            ev.op,
+            &ev.ticket_type_hash,
+            ev.stake,
+            ev.reserved_profit,
+         )
+      };
       ordered.push(ev);
    }
 

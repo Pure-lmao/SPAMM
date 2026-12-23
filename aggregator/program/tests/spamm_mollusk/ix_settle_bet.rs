@@ -477,7 +477,7 @@ fn settle_bet_filler_mm_address_mismatch_fails() {
       rpda,
       solana_sdk_ids::system_program::ID,
    );
-   metas[11] = AccountMeta::new_readonly(wrong_signer(), false);
+   metas[12] = AccountMeta::new_readonly(wrong_signer(), false);
    let ix = Instruction::new_with_bytes(agg_program_id(), &[SETTLE_BET_IX_DISCRIMINATOR], metas);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidAccountData);
@@ -499,8 +499,8 @@ fn settle_bet_dummy_mm_config_fails() {
       rpda,
       solana_sdk_ids::system_program::ID,
    );
-   metas[12] = AccountMeta::new_readonly(dummy_config, false);
-   metas[14] = AccountMeta::new(attacker_ata, false);
+   metas[13] = AccountMeta::new_readonly(dummy_config, false);
+   metas[15] = AccountMeta::new(attacker_ata, false);
    let ix = Instruction::new_with_bytes(agg_program_id(), &[SETTLE_BET_IX_DISCRIMINATOR], metas);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidAccountData);

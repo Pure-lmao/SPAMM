@@ -15,7 +15,7 @@ use spamm_aggregator::state::{
 use super::fixtures::mm_program_id;
 
 /// Far-future expiry so `Clock::unix_timestamp > offer_expiry` does not trigger in Mollusk.
-pub const RFQ_OFFER_EXPIRY: u32 = u32::MAX;
+pub const RFQ_OFFER_EXPIRY: u64 = u64::MAX;
 pub const RFQ_MAKER_SALT: u64 = 1;
 
 fn rfq_signing_key() -> SigningKey {
@@ -39,7 +39,7 @@ pub fn sign_rfq_bet_quote(
    side: u8,
    max_stake: u64,
    odds_scaled: u32,
-   offer_expiry: u32,
+   offer_expiry: u64,
 ) -> [u8; 64] {
    sign_rfq_bet_quote_for_mm(
       user,
@@ -65,7 +65,7 @@ pub fn sign_rfq_bet_quote_for_mm(
    side: u8,
    max_stake: u64,
    odds_scaled: u32,
-   offer_expiry: u32,
+   offer_expiry: u64,
 ) -> [u8; 64] {
    let mut message = [0u8; RFQ_BET_MESSAGE_LEN];
    let user_addr = Address::new_from_array(user.to_bytes());
@@ -98,7 +98,7 @@ pub fn sign_rfq_bet_quote_wrong_domain(
    side: u8,
    max_stake: u64,
    odds_scaled: u32,
-   offer_expiry: u32,
+   offer_expiry: u64,
 ) -> [u8; 64] {
    let mut message = [0u8; RFQ_BET_MESSAGE_LEN];
    let user_addr = Address::new_from_array(user.to_bytes());
@@ -132,7 +132,7 @@ pub fn sign_rfq_bet_quote_other_mm(
    side: u8,
    max_stake: u64,
    odds_scaled: u32,
-   offer_expiry: u32,
+   offer_expiry: u64,
 ) -> [u8; 64] {
    let mut message = [0u8; RFQ_BET_MESSAGE_LEN];
    let user_addr = Address::new_from_array(user.to_bytes());
@@ -165,7 +165,7 @@ pub fn sign_rfq_bet_quote_with_salt(
    side: u8,
    max_stake: u64,
    odds_scaled: u32,
-   offer_expiry: u32,
+   offer_expiry: u64,
    maker_salt: u64,
 ) -> [u8; 64] {
    let mut message = [0u8; RFQ_BET_MESSAGE_LEN];
@@ -196,7 +196,7 @@ pub fn sign_rfq_parlay_quote(
    legs: &[ParlayLegQuoted],
    max_stake: u64,
    odds_scaled: u32,
-   offer_expiry: u32,
+   offer_expiry: u64,
 ) -> [u8; 64] {
    sign_rfq_parlay_quote_with_salt(
       user,
@@ -219,7 +219,7 @@ pub fn sign_rfq_parlay_quote_with_salt(
    legs: &[ParlayLegQuoted],
    max_stake: u64,
    odds_scaled: u32,
-   offer_expiry: u32,
+   offer_expiry: u64,
    maker_salt: u64,
 ) -> [u8; 64] {
    let n = num_legs as usize;
@@ -249,14 +249,14 @@ pub fn sign_rfq_cashout_quote(
    cashout_id: u64,
    amount: u64,
    max_payment: u64,
-   offer_expiry: u32,
+   offer_expiry: u64,
    event_state_sequence: u16,
    event_game_state: &EventGameState,
    market_id: &MarketId,
    side: u8,
    orig_amount: u64,
    orig_payout: u64,
-   orig_timestamp: u32,
+   orig_timestamp: u64,
 ) -> [u8; 64] {
    let mut message = [0u8; RFQ_CASHOUT_MESSAGE_LEN];
    let user_addr = Address::new_from_array(user.to_bytes());
@@ -289,11 +289,11 @@ pub fn sign_rfq_cashout_parlay_quote(
    cashout_id: u64,
    amount: u64,
    max_payment: u64,
-   offer_expiry: u32,
+   offer_expiry: u64,
    filler_address: &Pubkey,
    orig_amount: u64,
    orig_payout: u64,
-   orig_timestamp: u32,
+   orig_timestamp: u64,
    num_legs: u8,
    legs: &[ParlayLegQuoted],
 ) -> [u8; 64] {
@@ -322,12 +322,12 @@ pub fn sign_rfq_cashout_parlay_quote_with_salt(
    cashout_id: u64,
    amount: u64,
    max_payment: u64,
-   offer_expiry: u32,
+   offer_expiry: u64,
    maker_salt: u64,
    filler_address: &Pubkey,
    orig_amount: u64,
    orig_payout: u64,
-   orig_timestamp: u32,
+   orig_timestamp: u64,
    num_legs: u8,
    legs: &[ParlayLegQuoted],
 ) -> [u8; 64] {

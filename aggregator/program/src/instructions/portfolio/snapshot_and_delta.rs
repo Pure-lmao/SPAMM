@@ -11,22 +11,24 @@ use crate::{
    constants::MAX_RFQ_PARLAY_LEGS,
    errors::SpammError,
    helpers::{
-      clock_unix_timestamp_u32, get_portfolio_mode, verify_active_book_legs_pda,
+      clock_unix_timestamp_u64, get_portfolio_mode, verify_active_book_legs_pda,
       verify_active_book_rows_pda, verify_mode1_vault_accounts,
    },
    state::{
       ACTIVE_BOOK_HEADER_LEN, ActiveBookHeader, BOOK_LOCK_UNLOCKED, BOOK_ROW_FLAG_IS_MULTI_EVENT,
-      BOOK_ROW_FLAG_IS_PARLAY, BookLeg, BookRow, DELTA_ADD_NEW_HEADER_WIRE_LEN,
-      DELTA_ADD_NEW_LEG_WIRE_LEN, DELTA_ROW_MUTATION_WIRE_LEN, DeltaAddNewHeaderWire,
-      DeltaAddNewLegWire, DeltaRowMutationWire, EventId, LOG_OP_ADD, LOG_OP_REMOVE, MAX_BOOK_ROWS,
-      MmEncumbrancePdaData, PORTFOLIO_MODE_STREAMING, TICKET_KIND_PARLAY, TICKET_KIND_SINGLE,
+      BOOK_ROW_FLAG_IS_PARLAY, BookLeg, BookRow, DELTA_ADD_NEW_LEG_WIRE_LEN, DeltaAddNewLegWire,
+      EventId, LOG_OP_ADD, LOG_OP_REMOVE, MAX_BOOK_ROWS, MmEncumbrancePdaData,
+      PORTFOLIO_MODE_STREAMING, ParsedDeltaOp, TICKET_KIND_PARLAY, TICKET_KIND_SINGLE,
       compute_book_row_mod_max_profit, compute_book_row_ticket_type_hash_with, fold_log_hash,
-      get_or_add_book_operator, read_book_leg, read_book_operator, read_book_row, write_book_leg,
-      write_book_row,
+      fold_rollback_log_hash, get_or_add_book_operator, parse_next_delta_op, read_book_leg,
+      read_book_operator, read_book_row, write_book_leg, write_book_row,
    },
 };
 
-pub use crate::state::{DELTA_OP_ADD_EXISTING, DELTA_OP_ADD_NEW, DELTA_OP_REMOVE};
+pub use crate::state::{
+   DELTA_OP_ADD_EXISTING, DELTA_OP_ADD_NEW, DELTA_OP_REMOVE, DELTA_OP_ROLLBACK_EXISTING,
+   DELTA_OP_ROLLBACK_NEW,
+};
 
 pub const SNAPSHOT_PORTFOLIO_IX_DISCRIMINATOR: u8 = 140;
 pub const APPLY_LOG_DELTA_IX_DISCRIMINATOR: u8 = 141;
@@ -79,7 +81,7 @@ pub fn process_snapshot(accounts: &mut [AccountView], data: &[u8]) -> ProgramRes
       }
    }
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    let mut raw = mm_encumbrance_pda.try_borrow_mut()?;
    let v = MmEncumbrancePdaData::view_checked_mut(raw.as_mut())?;
    if unlikely(v.portfolio_mode() != PORTFOLIO_MODE_STREAMING) {
@@ -106,6 +108,153 @@ pub(crate) struct BookDeltaCursor {
    pub leg_pool_len: u32,
 }
 
+/// Decrement `(stake, reserved_profit)` on `row`, updating `live_rows` and `modified_win_max_profit`.
+fn decrement_book_row(
+   row: &mut BookRow,
+   rem_stake: u64,
+   rem_profit: u64,
+   legs_data: &[u8],
+   cur: &mut BookDeltaCursor,
+   legs_scratch: &mut [BookLeg; MAX_RFQ_PARLAY_LEGS],
+) -> ProgramResult {
+   if unlikely(row.reserved_profit < rem_profit || row.stake < rem_stake) {
+      return Err(ProgramError::InvalidAccountData);
+   }
+   row.stake -= rem_stake;
+   row.reserved_profit -= rem_profit;
+   if row.stake == 0 && row.reserved_profit == 0 {
+      row.modified_win_max_profit = 0;
+      cur.live_rows = cur
+         .live_rows
+         .checked_sub(1)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+   } else {
+      let n_legs = row.num_legs as usize;
+      for l in 0..n_legs {
+         legs_scratch[l] = read_book_leg(legs_data, row.leg_start + l as u32)?;
+      }
+      let (mod_max, _) = compute_book_row_mod_max_profit(
+         row.stake,
+         row.reserved_profit,
+         &legs_scratch[..n_legs],
+      )?;
+      row.modified_win_max_profit = mod_max;
+   }
+   Ok(())
+}
+
+/// Increment `(stake, reserved_profit)` on `row`, updating `live_rows` and `modified_win_max_profit`.
+fn increment_book_row(
+   row: &mut BookRow,
+   add_stake: u64,
+   add_profit: u64,
+   legs_data: &[u8],
+   cur: &mut BookDeltaCursor,
+   legs_scratch: &mut [BookLeg; MAX_RFQ_PARLAY_LEGS],
+) -> ProgramResult {
+   let was_dead = row.stake == 0 && row.reserved_profit == 0;
+   row.stake = row
+      .stake
+      .checked_add(add_stake)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   row.reserved_profit = row
+      .reserved_profit
+      .checked_add(add_profit)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let n_legs = row.num_legs as usize;
+   for l in 0..n_legs {
+      legs_scratch[l] = read_book_leg(legs_data, row.leg_start + l as u32)?;
+   }
+   let (mod_max, _) = compute_book_row_mod_max_profit(
+      row.stake,
+      row.reserved_profit,
+      &legs_scratch[..n_legs],
+   )?;
+   row.modified_win_max_profit = mod_max;
+   if was_dead {
+      cur.live_rows += 1;
+   }
+   Ok(())
+}
+
+/// Decode packed `DeltaAddNewLegWire` slice into `legs_scratch[..num_legs]`.
+fn decode_delta_legs_into(
+   kind: u8,
+   num_legs: usize,
+   legs_bytes: &[u8],
+   rows_data: &mut [u8],
+   legs_scratch: &mut [BookLeg; MAX_RFQ_PARLAY_LEGS],
+) -> ProgramResult {
+   for l in 0..num_legs {
+      let l_off = l * DELTA_ADD_NEW_LEG_WIRE_LEN;
+      // SAFETY: `parse_next_delta_op` verified `legs_bytes.len() == num_legs * DELTA_ADD_NEW_LEG_WIRE_LEN`.
+      let lw = unsafe {
+         DeltaAddNewLegWire::view_unchecked(&legs_bytes[l_off..l_off + DELTA_ADD_NEW_LEG_WIRE_LEN])
+      };
+      let odds_scaled = if kind == TICKET_KIND_SINGLE { 0 } else { lw.odds_scaled() };
+      let operator_idx = get_or_add_book_operator(rows_data, lw.operator())?;
+      legs_scratch[l] = BookLeg {
+         event_id: EventId::own(lw.event_id()),
+         player: lw.player(),
+         mkt: lw.mkt(),
+         period: lw.period(),
+         operator_idx,
+         side: lw.side(),
+         rollback_deadline: lw.rollback_deadline(),
+         odds_scaled,
+      };
+   }
+   Ok(())
+}
+
+/// Write a new `BookRow` and its legs from `legs_scratch[..num_legs]`, advancing `cur`.
+fn append_book_row(
+   kind: u8,
+   tth: [u8; 32],
+   stake: u64,
+   reserved_profit: u64,
+   num_legs: usize,
+   rows_data: &mut [u8],
+   legs_data: &mut [u8],
+   cur: &mut BookDeltaCursor,
+   legs_scratch: &[BookLeg; MAX_RFQ_PARLAY_LEGS],
+) -> ProgramResult {
+   let (mod_max, is_multi) = compute_book_row_mod_max_profit(
+      stake,
+      reserved_profit,
+      &legs_scratch[..num_legs],
+   )?;
+   let mut flags = 0u8;
+   if kind == TICKET_KIND_PARLAY {
+      flags |= BOOK_ROW_FLAG_IS_PARLAY;
+   }
+   if is_multi {
+      flags |= BOOK_ROW_FLAG_IS_MULTI_EVENT;
+   }
+   let leg_start = cur.leg_pool_len;
+   for l in 0..num_legs {
+      write_book_leg(legs_data, leg_start + l as u32, &legs_scratch[l])?;
+   }
+   cur.leg_pool_len = cur
+      .leg_pool_len
+      .checked_add(num_legs as u32)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
+   let row = BookRow {
+      ticket_type_hash: tth,
+      stake,
+      reserved_profit,
+      modified_win_max_profit: mod_max,
+      leg_start,
+      num_legs: num_legs as u8,
+      flags,
+      _pad: [0u8; 2],
+   };
+   write_book_row(rows_data, cur.num_rows, &row)?;
+   cur.num_rows += 1;
+   cur.live_rows += 1;
+   Ok(())
+}
+
 /// Apply one packed `DeltaOp` at `*off` in `data` onto `rows_data` + `legs_data`.
 pub(crate) fn apply_single_delta_op(
    data: &[u8],
@@ -115,48 +264,18 @@ pub(crate) fn apply_single_delta_op(
    cur: &mut BookDeltaCursor,
    legs_scratch: &mut [BookLeg; MAX_RFQ_PARLAY_LEGS],
 ) -> ProgramResult {
-   let op = data[*off];
-   *off += 1;
-   match op {
-      DELTA_OP_ADD_EXISTING => {
-         if unlikely(*off + DELTA_ROW_MUTATION_WIRE_LEN > data.len()) {
-            return Err(ProgramError::InvalidInstructionData);
-         }
-         // SAFETY: length checked.
-         let m = unsafe {
-            DeltaRowMutationWire::view_unchecked(&data[*off..*off + DELTA_ROW_MUTATION_WIRE_LEN])
-         };
-         let row_idx = m.row_idx() as usize;
-         let add_stake = m.stake();
-         let add_profit = m.reserved_profit();
-         *off += DELTA_ROW_MUTATION_WIRE_LEN;
-         if unlikely(row_idx >= cur.num_rows || (add_stake == 0 && add_profit == 0)) {
+   match parse_next_delta_op(data, off)? {
+      ParsedDeltaOp::AddExisting {
+         row_idx,
+         stake: add_stake,
+         reserved_profit: add_profit,
+      } => {
+         if unlikely(row_idx >= cur.num_rows) {
             return Err(ProgramError::InvalidInstructionData);
          }
          let mut row = read_book_row(rows_data, row_idx)?;
-         let was_dead = row.stake == 0 && row.reserved_profit == 0;
-         row.stake = row
-            .stake
-            .checked_add(add_stake)
-            .ok_or(ProgramError::ArithmeticOverflow)?;
-         row.reserved_profit = row
-            .reserved_profit
-            .checked_add(add_profit)
-            .ok_or(ProgramError::ArithmeticOverflow)?;
-         let n_legs = row.num_legs as usize;
-         for l in 0..n_legs {
-            legs_scratch[l] = read_book_leg(legs_data, row.leg_start + l as u32)?;
-         }
-         let (mod_max, _) = compute_book_row_mod_max_profit(
-            row.stake,
-            row.reserved_profit,
-            &legs_scratch[..n_legs],
-         )?;
-         row.modified_win_max_profit = mod_max;
+         increment_book_row(&mut row, add_stake, add_profit, legs_data, cur, legs_scratch)?;
          write_book_row(rows_data, row_idx, &row)?;
-         if was_dead {
-            cur.live_rows += 1;
-         }
          cur.synced_hash = fold_log_hash(
             &cur.synced_hash,
             LOG_OP_ADD,
@@ -164,146 +283,47 @@ pub(crate) fn apply_single_delta_op(
             add_stake,
             add_profit,
          );
-         cur.synced_seq = cur
-            .synced_seq
-            .checked_add(1)
-            .ok_or(ProgramError::ArithmeticOverflow)?;
       }
-      DELTA_OP_ADD_NEW => {
-         if unlikely(*off + DELTA_ADD_NEW_HEADER_WIRE_LEN > data.len()) {
-            return Err(ProgramError::InvalidInstructionData);
-         }
-         // SAFETY: length checked.
-         let hdr_w = unsafe {
-            DeltaAddNewHeaderWire::view_unchecked(
-               &data[*off..*off + DELTA_ADD_NEW_HEADER_WIRE_LEN],
-            )
-         };
-         let kind = hdr_w.kind();
-         let stake = hdr_w.stake();
-         let reserved_profit = hdr_w.reserved_profit();
-         let num_legs = hdr_w.num_legs() as usize;
-         *off += DELTA_ADD_NEW_HEADER_WIRE_LEN;
-         let valid_kind = (kind == TICKET_KIND_SINGLE && num_legs == 1)
-            || (kind == TICKET_KIND_PARLAY && (2..=MAX_RFQ_PARLAY_LEGS).contains(&num_legs));
-         if unlikely(!valid_kind || (stake == 0 && reserved_profit == 0)) {
-            return Err(ProgramError::InvalidInstructionData);
-         }
-         let legs_bytes = num_legs * DELTA_ADD_NEW_LEG_WIRE_LEN;
-         if unlikely(*off + legs_bytes > data.len()) {
-            return Err(ProgramError::InvalidInstructionData);
-         }
+      ParsedDeltaOp::AddNew {
+         kind,
+         stake,
+         reserved_profit,
+         num_legs,
+         legs_bytes,
+      } => {
          if unlikely(cur.num_rows >= MAX_BOOK_ROWS) {
             return Err(ProgramError::AccountDataTooSmall);
          }
-         for l in 0..num_legs {
-            let l_off = *off + l * DELTA_ADD_NEW_LEG_WIRE_LEN;
-            // SAFETY: `*off + legs_bytes <= data.len()`.
-            let lw = unsafe {
-               DeltaAddNewLegWire::view_unchecked(&data[l_off..l_off + DELTA_ADD_NEW_LEG_WIRE_LEN])
-            };
-            let rollback_deadline = lw.rollback_deadline();
-            let odds_scaled = if kind == TICKET_KIND_SINGLE { 0 } else { lw.odds_scaled() };
-            let operator_idx = get_or_add_book_operator(rows_data, lw.operator())?;
-            legs_scratch[l] = BookLeg {
-               event_id: EventId::own(lw.event_id()),
-               player: lw.player(),
-               mkt: lw.mkt(),
-               period: lw.period(),
-               operator_idx,
-               side: lw.side(),
-               rollback_deadline,
-               odds_scaled,
-            };
-         }
-         *off += legs_bytes;
-
+         decode_delta_legs_into(kind, num_legs, legs_bytes, rows_data, legs_scratch)?;
          let tth = compute_book_row_ticket_type_hash_with(
             kind,
             &legs_scratch[..num_legs],
             |idx| read_book_operator(rows_data, idx),
          )?;
-         let (mod_max, is_multi) = compute_book_row_mod_max_profit(
+         append_book_row(
+            kind,
+            tth,
             stake,
             reserved_profit,
-            &legs_scratch[..num_legs],
+            num_legs,
+            rows_data,
+            legs_data,
+            cur,
+            legs_scratch,
          )?;
-         let mut flags = 0u8;
-         if kind == TICKET_KIND_PARLAY {
-            flags |= BOOK_ROW_FLAG_IS_PARLAY;
-         }
-         if is_multi {
-            flags |= BOOK_ROW_FLAG_IS_MULTI_EVENT;
-         }
-
-         let leg_start = cur.leg_pool_len;
-         for l in 0..num_legs {
-            write_book_leg(legs_data, leg_start + l as u32, &legs_scratch[l])?;
-         }
-         cur.leg_pool_len = cur
-            .leg_pool_len
-            .checked_add(num_legs as u32)
-            .ok_or(ProgramError::ArithmeticOverflow)?;
-
-         let row = BookRow {
-            ticket_type_hash: tth,
-            stake,
-            reserved_profit,
-            modified_win_max_profit: mod_max,
-            leg_start,
-            num_legs: num_legs as u8,
-            flags,
-            _pad: [0u8; 2],
-         };
-         write_book_row(rows_data, cur.num_rows, &row)?;
-         cur.num_rows += 1;
-         cur.live_rows += 1;
          cur.synced_hash =
             fold_log_hash(&cur.synced_hash, LOG_OP_ADD, &tth, stake, reserved_profit);
-         cur.synced_seq = cur
-            .synced_seq
-            .checked_add(1)
-            .ok_or(ProgramError::ArithmeticOverflow)?;
       }
-      DELTA_OP_REMOVE => {
-         if unlikely(*off + DELTA_ROW_MUTATION_WIRE_LEN > data.len()) {
-            return Err(ProgramError::InvalidInstructionData);
-         }
-         // SAFETY: length checked.
-         let m = unsafe {
-            DeltaRowMutationWire::view_unchecked(&data[*off..*off + DELTA_ROW_MUTATION_WIRE_LEN])
-         };
-         let row_idx = m.row_idx() as usize;
-         let rem_stake = m.stake();
-         let rem_profit = m.reserved_profit();
-         *off += DELTA_ROW_MUTATION_WIRE_LEN;
-         if unlikely(row_idx >= cur.num_rows || (rem_stake == 0 && rem_profit == 0)) {
+      ParsedDeltaOp::Remove {
+         row_idx,
+         stake: rem_stake,
+         reserved_profit: rem_profit,
+      } => {
+         if unlikely(row_idx >= cur.num_rows) {
             return Err(ProgramError::InvalidInstructionData);
          }
          let mut row = read_book_row(rows_data, row_idx)?;
-         if unlikely(row.reserved_profit < rem_profit || row.stake < rem_stake) {
-            return Err(ProgramError::InvalidAccountData);
-         }
-         row.stake -= rem_stake;
-         row.reserved_profit -= rem_profit;
-         if row.stake == 0 && row.reserved_profit == 0 {
-            row.modified_win_max_profit = 0;
-            cur.live_rows = cur
-               .live_rows
-               .checked_sub(1)
-               .ok_or(ProgramError::ArithmeticOverflow)?;
-         } else {
-            let n_legs = row.num_legs as usize;
-            for l in 0..n_legs {
-               legs_scratch[l] = read_book_leg(legs_data, row.leg_start + l as u32)?;
-            }
-            let (mod_max, _) = compute_book_row_mod_max_profit(
-               row.stake,
-               row.reserved_profit,
-               &legs_scratch[..n_legs],
-            )?;
-            row.modified_win_max_profit = mod_max;
-         }
+         decrement_book_row(&mut row, rem_stake, rem_profit, legs_data, cur, legs_scratch)?;
          write_book_row(rows_data, row_idx, &row)?;
          cur.synced_hash = fold_log_hash(
             &cur.synced_hash,
@@ -312,13 +332,86 @@ pub(crate) fn apply_single_delta_op(
             rem_stake,
             rem_profit,
          );
-         cur.synced_seq = cur
-            .synced_seq
-            .checked_add(1)
-            .ok_or(ProgramError::ArithmeticOverflow)?;
       }
-      _ => return Err(ProgramError::InvalidInstructionData),
+      ParsedDeltaOp::RollbackExisting {
+         from_row_idx: old_row_idx,
+         to_row_idx: new_row_idx,
+         stake,
+         reserved_profit,
+      } => {
+         if unlikely(old_row_idx >= cur.num_rows || new_row_idx >= cur.num_rows) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         let mut old_row = read_book_row(rows_data, old_row_idx)?;
+         let mut new_row = read_book_row(rows_data, new_row_idx)?;
+         if unlikely(old_row.ticket_type_hash == new_row.ticket_type_hash) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         decrement_book_row(&mut old_row, stake, reserved_profit, legs_data, cur, legs_scratch)?;
+         increment_book_row(&mut new_row, stake, reserved_profit, legs_data, cur, legs_scratch)?;
+         write_book_row(rows_data, old_row_idx, &old_row)?;
+         write_book_row(rows_data, new_row_idx, &new_row)?;
+         cur.synced_hash = fold_rollback_log_hash(
+            &cur.synced_hash,
+            &old_row.ticket_type_hash,
+            &new_row.ticket_type_hash,
+            stake,
+            reserved_profit,
+         );
+      }
+      ParsedDeltaOp::RollbackNew {
+         from_row_idx: old_row_idx,
+         kind,
+         stake,
+         reserved_profit,
+         num_legs,
+         legs_bytes,
+      } => {
+         if unlikely(old_row_idx >= cur.num_rows) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         if unlikely(cur.num_rows >= MAX_BOOK_ROWS) {
+            return Err(ProgramError::AccountDataTooSmall);
+         }
+         let mut old_row = read_book_row(rows_data, old_row_idx)?;
+         if unlikely(old_row.reserved_profit < reserved_profit || old_row.stake < stake) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         decode_delta_legs_into(kind, num_legs, legs_bytes, rows_data, legs_scratch)?;
+         let new_tth = compute_book_row_ticket_type_hash_with(
+            kind,
+            &legs_scratch[..num_legs],
+            |idx| read_book_operator(rows_data, idx),
+         )?;
+         if unlikely(new_tth == old_row.ticket_type_hash) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         append_book_row(
+            kind,
+            new_tth,
+            stake,
+            reserved_profit,
+            num_legs,
+            rows_data,
+            legs_data,
+            cur,
+            legs_scratch,
+         )?;
+         decrement_book_row(&mut old_row, stake, reserved_profit, legs_data, cur, legs_scratch)?;
+         write_book_row(rows_data, old_row_idx, &old_row)?;
+         cur.synced_hash = fold_rollback_log_hash(
+            &cur.synced_hash,
+            &old_row.ticket_type_hash,
+            &new_tth,
+            stake,
+            reserved_profit,
+         );
+      }
    }
+   cur.synced_seq = cur
+      .synced_seq
+      .checked_add(1)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
    Ok(())
 }
 
@@ -333,7 +426,8 @@ pub(crate) fn apply_single_delta_op(
 /// 7. `active_book_legs_pda` (writable)
 /// 8. `clock_sysvar` (readonly)
 ///
-/// Data: packed stream of `DeltaOp`s (`0` = ADD_EXISTING, `1` = ADD_NEW, `2` = REMOVE).
+/// Data: packed stream of `DeltaOp`s (`0` = ADD_EXISTING, `1` = ADD_NEW, `2` = REMOVE,
+/// `3` = ROLLBACK_EXISTING, `4` = ROLLBACK_NEW).
 /// Strictly atomic: reverts with `ProofLogHashMismatch` unless the batch converges to
 /// `(snap_seq, snap_log_hash)`. For multi-tx delta catch-up, use `stage_log_delta` +
 /// `commit_staged_deltas`.

@@ -21,7 +21,7 @@ fn run_fill_rfq_bet(
    amount: u64,
    max_stake: u64,
    odds_scaled: u32,
-   offer_expiry: u32,
+   offer_expiry: u64,
    signature: [u8; 64],
    mm_netting: solana_pubkey::Pubkey,
 ) -> mollusk_svm::result::InstructionResult {

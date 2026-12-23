@@ -34,7 +34,6 @@ import {
    MAX_2D_TOTAL_CUTS,
    MAX_APPROVED_NETTING_OPERATORS,
    MAX_BOOK_OPERATORS,
-   MAX_BOOK_ROWS,
    MAX_FRAME_DROPS,
    MAX_ISLAND_ROWS,
    MAX_NUMBER_OF_MMS,
@@ -75,9 +74,16 @@ import {
    DYN2D_HEADER_LEN,
    EVENT_RESULT_DISCRIMINATOR,
    EVENT_RESULT_LEN,
+   EVENT_SEQ_DISCRIMINATOR,
+   EVENT_SEQ_ENTRY_LEN,
+   EVENT_SEQ_HEADER_LEN,
    EVENT_STATE_DISCRIMINATOR,
    EVENT_STATE_HEADER_LEN,
    EventResultStatus,
+   MAX_EVENT_SEQ_ENTRIES,
+   eventSeqAccountLen,
+   type EventSeqAccountData,
+   type EventSeqEntry,
    FIXED_GRID_ACCOUNT_LEN,
    FREEBET_ACCOUNT_DISCRIMINATOR,
    FREEBET_ACCOUNT_HEADER_LEN,
@@ -192,8 +198,9 @@ const getBetAccountHeaderDecoder = (): Decoder<Omit<BetAccountData, 'fillers'>> 
       ['side', getU8Decoder()],
       ['amount', getU64Decoder()],
       ['payout', getU64Decoder()],
-      ['timestamp', getU32Decoder()],
-      ['rollbackDeadline', getU32Decoder()],
+      ['timestamp', getU64Decoder()],
+      ['rollbackDeadline', getU64Decoder()],
+      ['mode0LiveCranked', getBoolU8Decoder()],
       ['promoType', getU8Decoder()],
       ['promoAccount', getAddressDecoder()],
       ['eventStateSequence', getU16Decoder()],
@@ -248,8 +255,9 @@ export const getBetAccountDataEncoder = (): Encoder<BetAccountData> =>
          ['side', getU8Encoder()],
          ['amount', getU64Encoder()],
          ['payout', getU64Encoder()],
-         ['timestamp', getU32Encoder()],
-         ['rollbackDeadline', getU32Encoder()],
+         ['timestamp', getU64Encoder()],
+         ['rollbackDeadline', getU64Encoder()],
+         ['mode0LiveCranked', getBoolU8Encoder()],
          ['promoType', getU8Encoder()],
          ['promoAccount', getAddressEncoder()],
          ['eventStateSequence', getU16Encoder()],
@@ -271,6 +279,7 @@ export const getBetAccountDataEncoder = (): Encoder<BetAccountData> =>
          payout: data.payout,
          timestamp: data.timestamp,
          rollbackDeadline: data.rollbackDeadline,
+         mode0LiveCranked: data.mode0LiveCranked,
          promoType: data.promoType,
          promoAccount: data.promoAccount,
          eventStateSequence: data.eventStateSequence,
@@ -294,8 +303,9 @@ export const getBetAccountDataDecoder = (): Decoder<BetAccountData> =>
          ['side', getU8Decoder()],
          ['amount', getU64Decoder()],
          ['payout', getU64Decoder()],
-         ['timestamp', getU32Decoder()],
-         ['rollbackDeadline', getU32Decoder()],
+         ['timestamp', getU64Decoder()],
+         ['rollbackDeadline', getU64Decoder()],
+         ['mode0LiveCranked', getBoolU8Decoder()],
          ['promoType', getU8Decoder()],
          ['promoAccount', getAddressDecoder()],
          ['eventStateSequence', getU16Decoder()],
@@ -317,6 +327,7 @@ export const getBetAccountDataDecoder = (): Decoder<BetAccountData> =>
          payout: decoded.payout,
          timestamp: decoded.timestamp,
          rollbackDeadline: decoded.rollbackDeadline,
+         mode0LiveCranked: decoded.mode0LiveCranked,
          promoType: decoded.promoType,
          promoAccount: decoded.promoAccount,
          eventStateSequence: decoded.eventStateSequence,
@@ -577,12 +588,12 @@ export const getMmEncumbranceAccountDataEncoder = (): Encoder<MmEncumbranceAccou
       ['cumPayoutsPaid', getU64Encoder()],
       ['verifiedSeq', getU64Encoder()],
       ['verifiedLogHash', getHash32Encoder()],
-      ['lastVerifiedTs', getU32Encoder()],
+      ['lastVerifiedTs', getU64Encoder()],
       ['snapSeq', getU64Encoder()],
       ['snapLogHash', getHash32Encoder()],
       ['snapCumPayoutAdded', getU64Encoder()],
       ['snapCumPayoutsPaid', getU64Encoder()],
-      ['snapTs', getU32Encoder()],
+      ['snapTs', getU64Encoder()],
    ]);
 
 export const getMmEncumbranceAccountDataDecoder = (): Decoder<MmEncumbranceAccountData> =>
@@ -599,12 +610,12 @@ export const getMmEncumbranceAccountDataDecoder = (): Decoder<MmEncumbranceAccou
       ['cumPayoutsPaid', getU64Decoder()],
       ['verifiedSeq', getU64Decoder()],
       ['verifiedLogHash', getHash32Decoder()],
-      ['lastVerifiedTs', getU32Decoder()],
+      ['lastVerifiedTs', getU64Decoder()],
       ['snapSeq', getU64Decoder()],
       ['snapLogHash', getHash32Decoder()],
       ['snapCumPayoutAdded', getU64Decoder()],
       ['snapCumPayoutsPaid', getU64Decoder()],
-      ['snapTs', getU32Decoder()],
+      ['snapTs', getU64Decoder()],
    ]);
 
 export const getMmMarketDataAccountDataEncoder = (): Encoder<MmMarketDataAccountData> =>
@@ -676,8 +687,8 @@ const getParlayBetAccountHeaderDecoder = (): Decoder<Omit<ParlayBetAccountData, 
       ['betId', getU64Decoder()],
       ['amount', getU64Decoder()],
       ['payout', getU64Decoder()],
-      ['timestamp', getU32Decoder()],
-      ['rollbackDeadline', getU32Decoder()],
+      ['timestamp', getU64Decoder()],
+      ['rollbackDeadline', getU64Decoder()],
       ['lateRolledBackMask', getU64Decoder()],
       ['promoType', getU8Decoder()],
       ['promoAccount', getAddressDecoder()],
@@ -698,7 +709,7 @@ export const getCashoutEscrowEncoder = (): Encoder<CashoutEscrowAccountData> =>
       ['origBetId', getU64Encoder()],
       ['mint', getAddressEncoder()],
       ['cashoutId', getU64Encoder()],
-      ['timestamp', getU32Encoder()],
+      ['timestamp', getU64Encoder()],
       ['amount', getU64Encoder()],
       ['payoutRemoved', getU64Encoder()],
       ['payment', getU64Encoder()],
@@ -715,7 +726,7 @@ export const getCashoutEscrowDecoder = (): Decoder<CashoutEscrowAccountData> =>
       ['origBetId', getU64Decoder()],
       ['mint', getAddressDecoder()],
       ['cashoutId', getU64Decoder()],
-      ['timestamp', getU32Decoder()],
+      ['timestamp', getU64Decoder()],
       ['amount', getU64Decoder()],
       ['payoutRemoved', getU64Decoder()],
       ['payment', getU64Decoder()],
@@ -736,9 +747,9 @@ export const decodeCashoutEscrowAccountData = (data: ReadonlyUint8Array): Cashou
    return decoded;
 };
 
-export const getRfqRegisterLineDecoder = (): Decoder<{ expiry: number; makerSalt: bigint }> =>
+export const getRfqRegisterLineDecoder = (): Decoder<{ expiry: bigint; makerSalt: bigint }> =>
    getStructDecoder([
-      ['expiry', getU32Decoder()],
+      ['expiry', getU64Decoder()],
       ['makerSalt', getU64Decoder()],
    ]);
 
@@ -777,8 +788,9 @@ const getCashoutAccountHeaderDecoder = (): Decoder<Omit<CashoutAccountData, 'fil
       ['side', getU8Decoder()],
       ['amount', getU64Decoder()],
       ['payout', getU64Decoder()],
-      ['timestamp', getU32Decoder()],
-      ['rollbackDeadline', getU32Decoder()],
+      ['timestamp', getU64Decoder()],
+      ['rollbackDeadline', getU64Decoder()],
+      ['mode0LiveCranked', getBoolU8Decoder()],
       ['origEventStateSequence', getU16Decoder()],
       ['origEventGameState', getEventGameStateDecoder()],
       ['cashoutEventStateSequence', getU16Decoder()],
@@ -852,8 +864,8 @@ const getCashoutParlayHeaderDecoder = (): Decoder<Omit<CashoutParlayAccountData,
       ['cashoutId', getU64Decoder()],
       ['amount', getU64Decoder()],
       ['payout', getU64Decoder()],
-      ['timestamp', getU32Decoder()],
-      ['rollbackDeadline', getU32Decoder()],
+      ['timestamp', getU64Decoder()],
+      ['rollbackDeadline', getU64Decoder()],
       ['lateRolledBackMask', getU64Decoder()],
       ['result', getBetResultU8Decoder()],
       ['originalFillerAddress', getAddressDecoder()],
@@ -901,7 +913,7 @@ export const getEventResultAccountDataDecoder = (): Decoder<EventResultAccountDa
       ['status', transformDecoder(getU8Decoder(), (b: number) => b as EventResultStatus)],
       ['homeScore', getU16Decoder()],
       ['awayScore', getU16Decoder()],
-      ['finalizedAt', getU32Decoder()],
+      ['finalizedAt', getU64Decoder()],
    ]);
 
 export const decodeEventResultAccountData = (
@@ -925,7 +937,7 @@ export const getMarketResultAccountDataDecoder = (): Decoder<MarketResultAccount
       ['bump', getU8Decoder()],
       ['status', transformDecoder(getU8Decoder(), (b: number) => b as MarketResultStatus)],
       ['winningSide', getU8Decoder()],
-      ['finalizedAt', getU32Decoder()],
+      ['finalizedAt', getU64Decoder()],
    ]);
 
 export const decodeMarketResultAccountData = (
@@ -941,6 +953,33 @@ export const decodeMarketResultAccountData = (
       );
    }
    return decoded;
+};
+
+export const decodeEventSeqAccountData = (
+   data: ReadonlyUint8Array,
+): EventSeqAccountData => {
+   if (data.length < EVENT_SEQ_HEADER_LEN || data[0] !== EVENT_SEQ_DISCRIMINATOR) {
+      throw new RangeError(`event seq invalid header or len ${data.length}`);
+   }
+   const bytes = new Uint8Array(data);
+   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+   const discriminator = bytes[0]!;
+   const bump = bytes[1]!;
+   const count = dv.getUint16(2, true);
+   const updatedAt = dv.getBigUint64(4, true);
+   const expected = eventSeqAccountLen(count);
+   if (count > MAX_EVENT_SEQ_ENTRIES || bytes.length !== expected) {
+      throw new RangeError(`event seq len ${bytes.length}; expected ${expected} for count ${count}`);
+   }
+   const entries: EventSeqEntry[] = [];
+   for (let i = 0; i < count; i++) {
+      const off = EVENT_SEQ_HEADER_LEN + i * EVENT_SEQ_ENTRY_LEN;
+      entries.push({
+         seq: dv.getUint16(off, true),
+         maxValidTs: dv.getBigUint64(off + 2, true),
+      });
+   }
+   return { discriminator, bump, count, updatedAt, entries };
 };
 
 const getBookRowDecoder = (): Decoder<BookRow> =>
@@ -1026,7 +1065,7 @@ const getBookLegDecoder = (): Decoder<BookLeg> =>
       ['period', getU8Decoder()],
       ['operatorIdx', getU8Decoder()],
       ['side', getU8Decoder()],
-      ['rollbackDeadline', getU32Decoder()],
+      ['rollbackDeadline', getU64Decoder()],
       ['oddsScaled', getU32BigintDecoder()],
    ]);
 
@@ -1087,16 +1126,17 @@ export const decodeProofSessionAccountData = (
    const dec = getStructDecoder([
       ['discriminator', getU8Decoder()],
       ['bump', getU8Decoder()],
+      ['sessionActive', getBoolU8Decoder()],
       ['payer', addrDecoder],
-      ['startedAt', getU32Decoder()],
-      ['snapTs', getU32Decoder()],
+      ['startedAt', getU64Decoder()],
+      ['snapTs', getU64Decoder()],
       ['snapSeq', getU64Decoder()],
       ['runningTotalC', getU64Decoder()],
-      ['coveredMask', getArrayDecoder(getU64Decoder(), { size: MAX_BOOK_ROWS / 64 })],
       ['islandActive', getBoolU8Decoder()],
       ['islandCapC', getU64Decoder()],
       ['islandLen', getU16Decoder()],
       ['islandRows', getArrayDecoder(getU16Decoder(), { size: MAX_ISLAND_ROWS })],
+      ['islandWeights', getArrayDecoder(getU16Decoder(), { size: MAX_ISLAND_ROWS })],
       ['stackLen', getU8Decoder()],
       ['stack', getArrayDecoder(getStackFrameDecoder(), { size: MAX_STACK_DEPTH })],
    ]);
@@ -1106,21 +1146,33 @@ export const decodeProofSessionAccountData = (
          `proof session disc ${raw.discriminator}; expected ${PROOF_SESSION_DISCRIMINATOR}`,
       );
    }
+   const tailLen = data.length - PROOF_SESSION_LEN;
+   const numCovered = Math.floor(tailLen / 2);
+   const coveredBps: number[] = [];
+   if (numCovered > 0) {
+      const tailBytes = new Uint8Array(data.subarray(PROOF_SESSION_LEN, PROOF_SESSION_LEN + numCovered * 2));
+      const dv = new DataView(tailBytes.buffer, tailBytes.byteOffset, tailBytes.byteLength);
+      for (let i = 0; i < numCovered; i++) {
+         coveredBps.push(dv.getUint16(i * 2, true));
+      }
+   }
    return {
       discriminator: raw.discriminator,
       bump: raw.bump,
+      sessionActive: raw.sessionActive,
       payer: raw.payer,
       startedAt: raw.startedAt,
       snapTs: raw.snapTs,
       snapSeq: raw.snapSeq,
       runningTotalC: raw.runningTotalC,
-      coveredMask: raw.coveredMask,
       islandActive: raw.islandActive,
       islandCapC: raw.islandCapC,
       islandLen: raw.islandLen,
       islandRows: raw.islandRows.slice(0, raw.islandLen),
+      islandWeights: raw.islandWeights.slice(0, raw.islandLen),
       stackLen: raw.stackLen,
       stack: raw.stack.slice(0, raw.stackLen),
+      coveredBps,
    };
 };
 
@@ -1166,7 +1218,7 @@ const getFreebetAccountHeaderDecoder = () =>
       ['minLegs', getU8Decoder()],
       ['numOperators', getU8Decoder()],
       ['freebetId', getU32Decoder()],
-      ['expiry', getU32Decoder()],
+      ['expiry', getU64Decoder()],
       ['minOddsScaled', getU32BigintDecoder()],
       ['maxOddsScaled', getU32BigintDecoder()],
       ['amount', getU64Decoder()],
@@ -1236,7 +1288,7 @@ const getBoostAccountHeaderDecoder = () =>
       ['minLegs', getU8Decoder()],
       ['numOperators', getU8Decoder()],
       ['boostId', getU32Decoder()],
-      ['expiry', getU32Decoder()],
+      ['expiry', getU64Decoder()],
       ['minOddsScaled', getU32BigintDecoder()],
       ['maxOddsScaled', getU32BigintDecoder()],
       ['boostBps', getU32Decoder()],
@@ -1422,6 +1474,8 @@ export const decodeAccountData = (data: ReadonlyUint8Array): DecodedAccountData 
          return { kind: 'eventResultAccount', data: decodeEventResultAccountData(data) };
       case MARKET_RESULT_DISCRIMINATOR:
          return { kind: 'marketResultAccount', data: decodeMarketResultAccountData(data) };
+      case EVENT_SEQ_DISCRIMINATOR:
+         return { kind: 'eventSeqAccount', data: decodeEventSeqAccountData(data) };
       case ACTIVE_BOOK_ROWS_DISCRIMINATOR:
          return { kind: 'activeBookRowsAccount', data: decodeActiveBookRowsAccountData(data) };
       case ACTIVE_BOOK_LEGS_DISCRIMINATOR:

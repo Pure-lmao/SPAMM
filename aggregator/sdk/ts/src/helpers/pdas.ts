@@ -7,13 +7,15 @@ import {
 
 import {
    ACTIVE_BOOK_LEGS_SEED,
-   ACTIVE_BOOK_ROWS_SEED,   BET_ACCOUNT_SEED,
+   ACTIVE_BOOK_ROWS_SEED,
+   BET_ACCOUNT_SEED,
    BOOST_ACCOUNT_SEED,
    CASHOUT_ACCOUNT_SEED,
    CASHOUT_ESCROW_SEED,
    CASHOUT_PARLAY_ACCOUNT_SEED,
    CONFIG_PDA_SEED,
    EVENT_RESULT_SEED,
+   EVENT_SEQ_SEED,
    EVENT_STATE_SEED,
    FREEBET_ACCOUNT_SEED,
    MARKET_RESULT_SEED,
@@ -30,7 +32,7 @@ import {
    SPL_TOKEN_PROGRAM_ID,
 } from '../constants.js';
 import { getAggregatorProgramId } from '../network.js';
-import type { EventId, MarketId } from '../types.js';
+import { BetResult, type EventId, type MarketId } from '../types.js';
 import {
    encodeBetIdLe,
    encodeEventIdWire,
@@ -140,6 +142,40 @@ export async function getEventResultPda(
          new Uint8Array([period]),
       ],
    });
+}
+
+/** Derives `EventSeqPda` (`["event_seq", operator, event_id_wire]`). */
+export async function getEventSeqPda(
+   operator: Address,
+   eventId: EventId,
+): Promise<readonly [Address, ProgramDerivedAddressBump]> {
+   return await getProgramDerivedAddress({
+      programAddress: getAggregatorProgramId(),
+      seeds: [
+         EVENT_SEQ_SEED,
+         addressEncoder.encode(operator),
+         encodeEventIdWire(eventId),
+      ],
+   });
+}
+
+/** Derives deduped `EventSeqPda`s in leg order for live non-`RolledBack` parlay legs. */
+export async function getParlayLiveEventSeqPdas(
+   legs: readonly { marketId: MarketId; result: BetResult }[],
+   earlyLossLegIdx?: number,
+): Promise<Address[]> {
+   const targetLegs = earlyLossLegIdx !== undefined ? [legs[earlyLossLegIdx]!] : legs;
+   const seen = new Set<string>();
+   const out: Address[] = [];
+   for (const leg of targetLegs) {
+      if (leg.marketId.isPregame || leg.result === BetResult.RolledBack) continue;
+      const key = `${leg.marketId.operator}:${leg.marketId.eventId.sport}:${leg.marketId.eventId.league}:${leg.marketId.eventId.event}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const [pda] = await getEventSeqPda(leg.marketId.operator, leg.marketId.eventId);
+      out.push(pda);
+   }
+   return out;
 }
 
 /** Derives `MarketResultPda` (`["market_result", operator, event_id_wire, player_le, mkt_le, period]`). */

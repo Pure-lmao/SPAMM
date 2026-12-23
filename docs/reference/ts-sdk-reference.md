@@ -213,7 +213,8 @@ getMmFillCashoutParlayQuoteIx(...)
 `getGrowActiveBookIx`, `getCompactActiveBookIx`, `getCloseActiveBookIx`,
 `getSnapshotPortfolioIx`, `getApplyLogDeltaIx`, `getStartProofSessionIx`,
 `getStartIslandIx`, `getStepVerifyTreeIx`, `getFinalizeProofSessionIx`,
-`getAbortProofSessionIx`, `getInitFreebetIssuerIx`, `getRemoveFreebetIssuerIx`,
+`getAbortProofSessionIx`, `getGrowProofSessionIx`, `getCloseProofSessionIx`,
+`getInitFreebetIssuerIx`, `getRemoveFreebetIssuerIx`,
 `getCreatePromoIssuerAtaIx`, `getClosePromoIssuerAtaIx`,
 `getWithdrawFreebetFundsIx`, `getIssueFreebetIx`, `getRevokeFreebetIx`,
 `getIssueBoostIx`, `getRevokeBoostIx`.

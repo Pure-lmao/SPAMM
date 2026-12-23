@@ -35,9 +35,9 @@ use crate::{
       MM_CONFIG_PDA_HEADER_LEN, MM_ENCUMBRANCE_PDA_DISCRIMINATOR, MM_INFO_DISCRIMINATOR,
       MM_INFO_HEADER_LEN, MM_INFO_LEN, MM_MARKET_DATA_PDA_DISCRIMINATOR,
       MmAccountConfig, MmInfoHeader,
-      NETTING_PDA_DISCRIMINATOR, NETTING_PDA_MIN_LEN, PROOF_SESSION_DISCRIMINATOR,
-      PROOF_SESSION_LEN, ConfigPdaData, EventStateData, MmEncumbrancePdaData, MmMarketDataPdaData,
-      MM_ENCUMBRANCE_PDA_LEN, MM_MARKET_DATA_PDA_MIN_LEN,
+      NETTING_PDA_DISCRIMINATOR, NETTING_PDA_MIN_LEN, PROOF_SESSION_BASE_LEN,
+      PROOF_SESSION_DISCRIMINATOR, ConfigPdaData, EventStateData, MmEncumbrancePdaData,
+      MmMarketDataPdaData, MM_ENCUMBRANCE_PDA_LEN, MM_MARKET_DATA_PDA_MIN_LEN,
    },
    ID,
 };
@@ -456,9 +456,9 @@ pub fn verify_mm_info_pda(
    Ok(bump)
 }
 
-pub fn verify_netting_pda(
+pub fn verify_netting_pda_for_address(
    netting_pda: &AccountView,
-   mm_program_account: &AccountView,
+   mm_address: &Address,
    event_id_wire: &[u8; EventId::WIRE_SIZE],
    period: u8,
    operator: &Address,
@@ -479,15 +479,26 @@ pub fn verify_netting_pda(
    if unlikely(stored_period != period) {
       return false;
    }
-   let expected_pda = derive_netting_pda(
+   let expected_pda = derive_netting_pda(mm_address, event_id_wire, period, operator, mint, bump);
+   address_eq(netting_pda.address(), &expected_pda)
+}
+
+pub fn verify_netting_pda(
+   netting_pda: &AccountView,
+   mm_program_account: &AccountView,
+   event_id_wire: &[u8; EventId::WIRE_SIZE],
+   period: u8,
+   operator: &Address,
+   mint: &Address,
+) -> bool {
+   verify_netting_pda_for_address(
+      netting_pda,
       mm_program_account.address(),
       event_id_wire,
       period,
       operator,
       mint,
-      bump,
-   );
-   address_eq(netting_pda.address(), &expected_pda)
+   )
 }
 
 /// Fill netting slot: either the real netting PDA for this `(mm, event, period, operator, mint)`,
@@ -700,9 +711,9 @@ pub fn verify_mm_admin(
    Ok(())
 }
 
-pub fn verify_mm_encumbrance_pda(
+pub fn verify_mm_encumbrance_pda_for_address(
    mm_encumbrance_pda: &AccountView,
-   mm_program_account: &AccountView,
+   mm_address: &Address,
    mint: &Address,
 ) -> Option<u8> {
    if unlikely(!mm_encumbrance_pda.owned_by(&ID)) {
@@ -726,15 +737,22 @@ pub fn verify_mm_encumbrance_pda(
    let Ok(stored_bump) = MmEncumbrancePdaData::read_bump(data) else {
       return None;
    };
-   let expected_address = derive_encumbrance_pda(mm_program_account.address(), mint, stored_bump);
+   let expected_address = derive_encumbrance_pda(mm_address, mint, stored_bump);
 
    if unlikely(!address_eq(mm_encumbrance_pda.address(), &expected_address)) {
       #[cfg(feature = "log")]
       log!("verify_mm_encumbrance_pda: encumbrance pda address does not match seeds");
       return None;
    }
-
    Some(stored_bump)
+}
+
+pub fn verify_mm_encumbrance_pda(
+   mm_encumbrance_pda: &AccountView,
+   mm_program_account: &AccountView,
+   mint: &Address,
+) -> Option<u8> {
+   verify_mm_encumbrance_pda_for_address(mm_encumbrance_pda, mm_program_account.address(), mint)
 }
 
 /// Reject the same MM program id appearing twice in a strided remaining-accounts tail.
@@ -817,7 +835,7 @@ pub fn verify_proof_session_pda(
    if unlikely(!session_pda.owned_by(&ID)) {
       return Err(ProgramError::InvalidAccountOwner);
    }
-   if unlikely(session_pda.data_len() != PROOF_SESSION_LEN) {
+   if unlikely(session_pda.data_len() < PROOF_SESSION_BASE_LEN) {
       return Err(ProgramError::InvalidAccountData);
    }
    let ptr = session_pda.data_ptr();

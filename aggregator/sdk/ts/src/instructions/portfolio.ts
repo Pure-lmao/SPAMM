@@ -5,15 +5,18 @@ import {
 import {
    SYSVAR_RENT_ID,
    SYSTEM_PROGRAM_ID,
+   SPL_TOKEN_PROGRAM_ID,
    CLOCK_ID,
 } from '../constants.js';
 import { getAggregatorProgramId } from '../network.js';
 import {
    getActiveBookLegsPda,
    getActiveBookRowsPda,
+   getAta,
    getConfigPda,
    getMmConfigPda,
    getMmEncumbrancePda,
+   getMmInfoPda,
    getProofSessionPda,
 } from '../helpers/index.js';
 import {
@@ -290,7 +293,10 @@ export async function getFinalizeProofSessionIx(
 ): Promise<Instruction> {
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const [configPda] = await getConfigPda();
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
    const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const mmTokenAccount = await getAta(mmConfigPda, mint);
+   const mmLiabilityTokenAccount = await getAta(mmEncumbrancePda, mint);
    const [activeBookRowsPda] = await getActiveBookRowsPda(mmProgram, mint);
    const [proofSessionPda] = await getProofSessionPda(mmProgram, mint);
    return {
@@ -299,7 +305,7 @@ export async function getFinalizeProofSessionIx(
          rs(authority),
          rw(payer),
          ro(mmProgram),
-         ro(mmConfigPda),
+         rw(mmConfigPda),
          ro(configPda),
          rw(mmEncumbrancePda),
          ro(mint),
@@ -307,6 +313,10 @@ export async function getFinalizeProofSessionIx(
          rw(proofSessionPda),
          ro(CLOCK_ID),
          ro(SYSTEM_PROGRAM_ID),
+         ro(mmInfoPda),
+         rw(mmTokenAccount),
+         rw(mmLiabilityTokenAccount),
+         ro(SPL_TOKEN_PROGRAM_ID),
       ],
       data: encodeAggregatorInstructionData({ kind: 'finalizeProofSession' }),
    };
@@ -346,5 +356,64 @@ export async function getAbortProofSessionIx(
 }
 
 /**
- * **`migrate_mm_encumbrance`** — temporary migration from 14B legacy `MmEncumbrancePda` to 179B layout.
+ * **`grow_proof_session`** — allocate or grow persistent `ProofSessionPda` by `addBytes` (`<= 10_240`).
  */
+export async function getGrowProofSessionIx(
+   payer: Address,
+   mmProgram: Address,
+   mint: Address,
+   addBytes: number,
+): Promise<Instruction> {
+   const [mmConfigPda] = await getMmConfigPda(mmProgram);
+   const [configPda] = await getConfigPda();
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [activeBookRowsPda] = await getActiveBookRowsPda(mmProgram, mint);
+   const [proofSessionPda] = await getProofSessionPda(mmProgram, mint);
+   return {
+      programAddress: getAggregatorProgramId(),
+      accounts: [
+         ws(payer),
+         ro(mmProgram),
+         ro(mmConfigPda),
+         ro(configPda),
+         ro(mmEncumbrancePda),
+         ro(mint),
+         ro(activeBookRowsPda),
+         rw(proofSessionPda),
+         ro(SYSVAR_RENT_ID),
+         ro(SYSTEM_PROGRAM_ID),
+         ro(CLOCK_ID),
+      ],
+      data: encodeAggregatorInstructionData({ kind: 'growProofSession', addBytes }),
+   };
+}
+
+/**
+ * **`close_proof_session`** — close an idle `ProofSessionPda` and return rent to `rentRecipient`.
+ */
+export async function getCloseProofSessionIx(
+   authority: Address,
+   rentRecipient: Address,
+   mmProgram: Address,
+   mint: Address,
+): Promise<Instruction> {
+   const [mmConfigPda] = await getMmConfigPda(mmProgram);
+   const [configPda] = await getConfigPda();
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [proofSessionPda] = await getProofSessionPda(mmProgram, mint);
+   return {
+      programAddress: getAggregatorProgramId(),
+      accounts: [
+         rs(authority),
+         rw(rentRecipient),
+         ro(mmProgram),
+         ro(mmConfigPda),
+         ro(configPda),
+         ro(mmEncumbrancePda),
+         ro(mint),
+         rw(proofSessionPda),
+         ro(SYSTEM_PROGRAM_ID),
+      ],
+      data: encodeAggregatorInstructionData({ kind: 'closeProofSession' }),
+   };
+}

@@ -12,7 +12,7 @@ use crate::{
 #[repr(C)]
 pub struct IssueFreebetIxHeader {
    pub freebet_id: u32,
-   pub expiry: u32,
+   pub expiry: u64,
    pub amount: u64,
    pub min_odds_scaled: u32,
    pub max_odds_scaled: u32,
@@ -23,7 +23,7 @@ pub struct IssueFreebetIxHeader {
 
 assert_wire_fields!(IssueFreebetIxHeader;
    freebet_id: 4,
-   expiry: 4,
+   expiry: 8,
    amount: 8,
    min_odds_scaled: 4,
    max_odds_scaled: 4,
@@ -40,7 +40,7 @@ pub const ISSUE_FREEBET_IX_HEADER_LEN: usize = match IssueFreebetIxHeader::SIZE 
 #[derive(Copy, Clone)]
 pub struct IssueFreebetIxData {
    pub freebet_id: u32,
-   pub expiry: u32,
+   pub expiry: u64,
    pub amount: u64,
    pub min_odds_scaled: u32,
    pub max_odds_scaled: u32,

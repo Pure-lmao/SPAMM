@@ -21,7 +21,7 @@ pub struct FillRfqParlayCashoutIxHeader {
    pub amount: u64,
    pub min_payout: u64,
    pub max_payment: u64,
-   pub offer_expiry: u32,
+   pub offer_expiry: u64,
    pub maker_salt: u64,
    pub num_legs: u8,
 }
@@ -32,7 +32,7 @@ assert_wire_fields!(FillRfqParlayCashoutIxHeader;
    amount: 8,
    min_payout: 8,
    max_payment: 8,
-   offer_expiry: 4,
+   offer_expiry: 8,
    maker_salt: 8,
    num_legs: 1,
 );
@@ -49,7 +49,7 @@ pub struct FillRfqParlayCashoutIxData {
    pub amount: u64,
    pub min_payout: u64,
    pub max_payment: u64,
-   pub offer_expiry: u32,
+   pub offer_expiry: u64,
    pub maker_salt: u64,
    pub num_legs: u8,
    pub snapshots: [CashoutSnapshot; MAX_RFQ_PARLAY_LEGS],

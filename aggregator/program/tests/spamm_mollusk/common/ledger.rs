@@ -89,8 +89,6 @@ const GROUP_ORDER: &[&str] = &[
    "get_cashout_quote_proxy",
    "get_parlay_cashout_quote_proxy",
    "message",
-   "migrate_mm_encumbrance",
-   "migrate_config_pda",
    "write_arbitrary_data",
    "force_close_pda",
 ];

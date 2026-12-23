@@ -56,7 +56,7 @@ the transaction, not to retry.
 | `44` | `ProofLeafCapExceeded` | Leaf evaluation exceeded `island_cap_c`. | Increase the island cap or repartition the island. |
 | `45` | `ProofLogHashMismatch` | Replayed delta does not match the snapshot `log_hash`. | Re-index from the snapshot sequence. |
 | `46` | `ProofCoverageIncomplete` | Not every live row was covered by an island. | Add islands until `live_rows` are covered. |
-| `47` | `ProofStackOverflow` | DFS stack exceeded `MAX_STACK_DEPTH` (24) or underflowed. | Emit fewer nested `SplitMarket` ops or flatten the tree. |
+| `47` | `ProofStackOverflow` | DFS stack exceeded `MAX_STACK_DEPTH` (48) or underflowed. | Emit fewer nested `SplitMarket` ops or flatten the tree. |
 | `48` | `MarketNotSplittable` | Target market cannot be split with `SplitMarket`. | Emit a leaf op for that market instead. |
 | `49` | `LateRollbackInsufficientBuffer` | Late rollback would push encumbrance above the liability ATA balance. | Top up the vault before the late rollback, or accept the earlier on-time rollback. |
 

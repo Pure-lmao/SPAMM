@@ -12,7 +12,7 @@ use crate::{
 #[repr(C)]
 pub struct IssueBoostIxHeader {
    pub boost_id: u32,
-   pub expiry: u32,
+   pub expiry: u64,
    pub max_stake: u64,
    pub min_odds_scaled: u32,
    pub max_odds_scaled: u32,
@@ -24,7 +24,7 @@ pub struct IssueBoostIxHeader {
 
 assert_wire_fields!(IssueBoostIxHeader;
    boost_id: 4,
-   expiry: 4,
+   expiry: 8,
    max_stake: 8,
    min_odds_scaled: 4,
    max_odds_scaled: 4,
@@ -42,7 +42,7 @@ pub const ISSUE_BOOST_IX_HEADER_LEN: usize = match IssueBoostIxHeader::SIZE {
 #[derive(Copy, Clone)]
 pub struct IssueBoostIxData {
    pub boost_id: u32,
-   pub expiry: u32,
+   pub expiry: u64,
    pub max_stake: u64,
    pub min_odds_scaled: u32,
    pub max_odds_scaled: u32,

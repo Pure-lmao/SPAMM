@@ -20,7 +20,7 @@ use pinocchio_log::log;
 
 use crate::{
    helpers::{
-      clock_unix_timestamp_u32, close_pda_return_rent, find_mm_program_in_list, get_open_vaults, get_rent, verify_authority, verify_clock_sysvar, verify_config_pda,
+      clock_unix_timestamp_u64, close_pda_return_rent, find_mm_program_in_list, get_open_vaults, get_rent, verify_authority, verify_clock_sysvar, verify_config_pda,
       verify_mm_admin, verify_mm_info_pda, verify_mm_list_pda, verify_mm_program_executable,
       verify_rent_sysvar, verify_system_program,
    },
@@ -130,7 +130,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::InvalidAccountData);
    }
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    {
       let info_data = mm_info_pda.try_borrow()?;
       if unlikely(!agg_signed && MmInfoHeader::read_blacklisted(info_data.as_ref())? != 0) {

@@ -13,7 +13,8 @@ use spamm_aggregator::state::account_bet::BetResult;
 use spamm_aggregator::state::{
    ACTIVE_BOOK_HEADER_LEN, ActiveBookHeader, BOXING, CashoutSnapshot, EventGameState, EventId,
    EventResultStatus, GOLF, LOG_OP_ADD, LOG_OP_REMOVE, MMA, MarketId, MmEncumbrancePdaData,
-   NettingKind, PORTFOLIO_MODE_STREAMING, TENNIS, TICKET_KIND_PARLAY, TICKET_KIND_SINGLE,
+   NettingKind, PORTFOLIO_MODE_STREAMING, ProofSessionPdaData, TENNIS, TICKET_KIND_PARLAY,
+   TICKET_KIND_SINGLE,
 };
 use zeropod::{Layout, ZeroPod};
 
@@ -27,19 +28,21 @@ use crate::common::{
    assert_account_closed_or_system_empty, assert_ok_record_cu, assert_program_err,
    assert_spamm_err, bet_pda_for, bet_token_ata, cashout_escrow_placeholder,
    cashout_parlay_pda_for, cashout_parlay_quote_legs, close_active_book_instruction,
-   commit_staged_deltas_instruction, compact_active_book_instruction, config_pda, decode_parlay_bet,
+   close_proof_session_instruction, commit_staged_deltas_instruction,
+   compact_active_book_instruction, config_pda, decode_parlay_bet,
    delta_add_parlay, delta_add_single, delta_remove_parlay, delta_remove_single, encumbrance_pda,
    ensure_book_grown_for_events, event_id_basketball, event_id_soccer, event_id_soccer_b,
    event_id_soccer_c, event_id_soccer_d, event_result_pda, fill_bet_instruction,
    fill_bet_netting_placeholder, fill_rfq_bet_instruction, fill_rfq_parlay_cashout_instruction,
-   fill_rfq_parlay_instruction, finalize_proof_session_instruction, leg_input_from_market,
+   fill_rfq_parlay_instruction, finalize_proof_session_instruction,
+   grow_proof_session_instruction, leg_input_from_market,
    liability_token_ata, market_ml_pregame, market_operator, mint_pubkey, mm_admin,
    mm_collateral_ata, mm_config_pda, mm_program_id, oracle_body_three_outcome,
    oracle_body_two_outcome, parlay_bet_pda_for, parlay_leg, parlay_legs_rfq,
    post_event_result_instruction, read_encumbrance, read_encumbrance_mode,
    read_open_total_payout, read_token_balance, rfq_parlay_cashout_snapshots,
    rollback_bet_instruction, run_mode1_proof_cycle, set_vault_portfolio_mode_instruction,
-   settle_bet_instruction_with_result, settle_cashout_parlay_instruction_for,
+   settle_bet_instruction_with_result,
    settle_parlay_instruction, sign_rfq_bet_quote_with_salt,
    sign_rfq_cashout_parlay_quote_with_salt, sign_rfq_parlay_quote_with_salt,
    snapshot_portfolio_instruction, stage_log_delta_instruction, start_island_raw_instruction,
@@ -591,9 +594,13 @@ fn spot_live_rollback_modified_win_solvency() {
    assert!(matches!(decode_parlay_bet(&env, &b_par).result, BetResult::ModifiedWin));
 
    // Settle BOTH winners cleanly from the $3,600M vault -> zero shortfall!
+   let eseq1 = crate::common::event_seq_pda(&g1, &market_operator());
+   env.upsert(eseq1, system_owned_empty());
    let pre_u = read_token_balance(&env, &crate::common::user_collateral_ata());
    assert!(env
-      .run_ix(settle_bet_instruction_with_result(b_g1a, 3401, er1))
+      .run_ix(crate::common::settle_bet_instruction_with_result_and_seq(
+         b_g1a, 3401, er1, eseq1,
+      ))
       .program_result
       .is_ok());
    assert!(env
@@ -730,6 +737,7 @@ fn unapproved_operator_and_cross_operator_parlay() {
    assert!(env.run_ix(start_proof_session_instruction(mm_admin(), &mm)).program_result.is_ok());
    let bad_island = IslandProof {
       global_rows: vec![0],
+      row_weights: vec![],
       cap_c: p_x,
       ops: vec![FinderTreeOp::SplitMarket {
          local_row: 0,
@@ -833,8 +841,12 @@ fn partial_cashout_and_self_cashout_mode1() {
       &[m1, m2, m3],
    ));
    assert!(r_co.program_result.is_ok(), "rfq parlay cashout {:?}", r_co);
+   // Self-cashout burns the 40M/160M slice immediately in Mode 1 (no CashoutParlayAccount created).
+   assert_eq!(env.get_account(&co).map(|a| a.data.len()).unwrap_or(0), 0);
+   assert_eq!(read_open_total_payout(&env, &encumbrance_pda()), 300_000_000);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 300_000_000);
 
-   // Post all 3 games Won -> settle both remaining user slice (60M stake, 240M profit) & self-cashed-out slice (40M stake, 160M profit -> self-cashout moves 0 net profit!)
+   // Post all 3 games Won -> settle remaining user slice (60M stake, 240M profit).
    let er1 = post_event_final(&mut env, g1, 1, 2, 0);
    let er2 = post_event_final(&mut env, g2, 1, 2, 0);
    let er3 = post_event_final(&mut env, g3, 1, 2, 0);
@@ -843,24 +855,8 @@ fn partial_cashout_and_self_cashout_mode1() {
       .run_ix(apply_results_to_parlay_instruction(bet, &[0, 1, 2], &[er1, er2, er3]))
       .program_result
       .is_ok());
-   assert!(env
-      .run_ix(apply_results_to_parlay_instruction(co, &[0, 1, 2], &[er1, er2, er3]))
-      .program_result
-      .is_ok());
 
    assert!(env.run_ix(settle_parlay_instruction(bet, 3701)).program_result.is_ok());
-   assert!(env
-      .run_ix(settle_cashout_parlay_instruction_for(
-         &mm,
-         &mm,
-         co,
-         3701,
-         solana_sdk_ids::system_program::ID,
-         solana_sdk_ids::system_program::ID,
-         None,
-      ))
-      .program_result
-      .is_ok());
 
    // Total open_reserved_profit and encumbrance MUST be 0!
    assert_eq!(read_open_total_payout(&env, &encumbrance_pda()), 0);
@@ -1030,6 +1026,7 @@ fn adversarial_prover_and_abort() {
    // Adversarial prover claims island_cap_c = true_max - 1 (199_999_999) -> ProofLeafCapExceeded!
    let cheat_island = IslandProof {
       global_rows: vec![0, 1],
+      row_weights: vec![],
       cap_c: 199_999_999,
       ops: vec![
          FinderTreeOp::SplitMarket { local_row: 0, leg_idx: 0 },
@@ -1055,16 +1052,20 @@ fn adversarial_prover_and_abort() {
    // Gross payout reservation is untouched by the failed proof.
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 400_000_000);
 
-   // Abort session -> refunds rent, unlocks book
+   // Abort session -> keeps persistent ProofSessionPda idle (`session_active == 0`), unlocks book
    let r_abort = env.run_ix(abort_proof_session_instruction(mm_admin(), mm_admin(), &mm));
    assert_ok_record_cu("abort_proof_session", &r_abort);
-   assert_account_closed_or_system_empty(&env, &mm.proof_session());
+   {
+      let ps_data = &env.get_account(&mm.proof_session()).unwrap().data;
+      let ps_view = ProofSessionPdaData::view_checked(ps_data).unwrap();
+      assert_eq!(ps_view.session_active(), 0);
+   }
 
-   // Start fresh session and omit live row 1 -> finalize_proof_session fails ProofCoverageIncomplete!
-   env.upsert(mm.proof_session(), system_owned_empty());
+   // Start fresh session (reusing persistent PDA) and omit live row 1 -> finalize_proof_session fails ProofCoverageIncomplete!
    assert!(env.run_ix(start_proof_session_instruction(mm_admin(), &mm)).program_result.is_ok());
    let only_row0 = IslandProof {
       global_rows: vec![0],
+      row_weights: vec![],
       cap_c: 200_000_000,
       ops: vec![FinderTreeOp::LeafSum],
    };
@@ -1512,6 +1513,7 @@ fn mode1_sport_family_tennis_and_combat_leaf_fight_grid() {
    assert!(env.run_ix(start_proof_session_instruction(mm_admin(), &mm)).program_result.is_ok());
    let bad_island = IslandProof {
       global_rows: vec![0, 1],
+      row_weights: vec![],
       cap_c: 400_000_000,
       ops: vec![],
    };
@@ -1639,8 +1641,10 @@ fn mode1_zero_profit_parlay_partial_cashout_stays_alive_and_replays() {
       &[m1, m2],
    ));
    assert!(r.program_result.is_ok(), "dust parlay cashout {:?}", r);
+   // Self-cashout burns the 1-atom (0-profit) slice immediately and emits NV1L REMOVE(1, 0).
+   assert_eq!(env.get_account(&co_pda).map(|a| a.data.len()).unwrap_or(0), 0);
 
-   // Grade both events as Cancelled and settle orig first (99_999 stake, 50_000 profit).
+   // Grade both events as Cancelled and settle orig (99_999 stake, 50_000 profit).
    let er1 = event_result_pda(&g1, &market_operator(), 1);
    let er2 = event_result_pda(&g2, &market_operator(), 1);
    env.upsert(er1, system_owned_empty());
@@ -1678,30 +1682,9 @@ fn mode1_zero_profit_parlay_partial_cashout_stays_alive_and_replays() {
       .program_result
       .is_ok());
 
-   // Proof after orig settles MUST keep the remaining 1-atom cashout stake reserved (encumbrance >= 1).
-   let rem_orig = vec![delta_remove_parlay(leg_inputs.clone(), 99_999, 50_000)];
-   let plan = run_mode1_proof_cycle(&mut env, mm_admin(), &mm, &mut mirror, &rem_orig, false);
-   assert_eq!(plan.total_c, 1, "remaining 0-profit cashout stake must stay reserved");
-
-   // Settle the 0-profit cashout slice and replay REMOVE(1, 0) cleanly.
-   assert!(env
-      .run_ix(apply_results_to_parlay_instruction(co_pda, &[0, 1], &[er1, er2]))
-      .program_result
-      .is_ok());
-   assert!(env
-      .run_ix(settle_cashout_parlay_instruction_for(
-         &mm,
-         &mm,
-         co_pda,
-         9210,
-         solana_sdk_ids::system_program::ID,
-         solana_sdk_ids::system_program::ID,
-         None,
-      ))
-      .program_result
-      .is_ok());
-   let rem_co = vec![delta_remove_parlay(leg_inputs, 1, 0)];
-   run_mode1_proof_cycle(&mut env, mm_admin(), &mm, &mut mirror, &rem_co, false);
+   // Both REMOVE(1, 0) (from self-fill cashout) and REMOVE(99_999, 50_000) (from orig settle)
+   // leave an empty book with encumbrance == 0.
+   assert_eq!(read_open_total_payout(&env, &encumbrance_pda()), 0);
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }
 
@@ -1813,7 +1796,7 @@ fn mode1_prover_auth_and_session_payer_binding() {
       .run_ix(start_proof_session_instruction(mm_admin(), &mm))
       .program_result
       .is_ok());
-   let island = IslandProof { global_rows: vec![0], cap_c: 100_000_000, ops: vec![] };
+   let island = IslandProof { global_rows: vec![0], row_weights: vec![], cap_c: 100_000_000, ops: vec![] };
    let hijack = env.run_ix(start_island_raw_instruction(
       wrong_signer(),
       &mm,
@@ -1893,6 +1876,7 @@ fn mode1_zero_odds_quarter_ball_sgp_split_market_solvency() {
       .is_ok());
    let bad_island = IslandProof {
       global_rows: vec![0, 1],
+      row_weights: vec![],
       cap_c: 1_110_000_000,
       ops: vec![
          FinderTreeOp::SplitMarket { local_row: 0, leg_idx: 2 },
@@ -2061,4 +2045,200 @@ fn mode1_atomic_delta_revert_and_staged_multi_tx() {
    assert_account_closed_or_system_empty(&env, &mm.delta_stage());
    let plan = run_mode1_proof_cycle(&mut env, mm_admin(), &mm, &mut mirror, &[], false);
    assert_eq!(plan.total_c, 150_000_000);
+}
+
+#[test]
+fn fractional_row_splitting_and_persistent_session_lifecycle() {
+   let mut env = Env::new();
+   let g1 = EventId { event: 9_101, league: 100, sport: 1 };
+   let g2 = EventId { event: 9_102, league: 100, sport: 1 };
+   let m1 = mkt(g1, 199, 0, 0, true); // AH -0.5 on game 1 (2-way, no push)
+   let m2 = mkt(g2, 199, 0, 0, true); // AH -0.5 on game 2 (2-way, no push)
+   let body = oracle_body_two_outcome(20_000, 20_000);
+   env.bootstrap_mm_with_markets(&[(m1, body.as_slice()), (m2, body.as_slice())]);
+   let mm = MmKeys::default_mm();
+   enable_mode1(&mut env, &mm);
+
+   // Row 0: 2-leg parlay (G1 side 0, G2 side 0), $50 stake @ 4.0x -> $200 gross ($150 profit)
+   // Row 1: Single (G1 side 1), $50 stake @ 2.0x -> $100 gross
+   // Row 2: Single (G2 side 1), $50 stake @ 2.0x -> $100 gross
+   // Naive total gross = $400.
+   // With 50/50 fractional row-splitting of Row 0:
+   //   Island 1: 50% of Row 0 ($100 gross) + 100% of Row 1 ($100 gross) -> Split(G1) => cap = $100!
+   //   Island 2: 50% of Row 0 ($100 gross) + 100% of Row 2 ($100 gross) -> Split(G2) => cap = $100!
+   // Total fractional cap = $200 (50% reduction using ONLY depth-1 splits!).
+   let legs0 = vec![(m1, 0u8, 20_000u32), (m2, 0u8, 20_000u32)];
+   let (_, _, p0) = fill_rfq_parlay_ticket(&mut env, 9401, &legs0, 50_000_000, 40_000);
+   let (_, _, p1) = fill_rfq_single(&mut env, 9402, m1, 1, 50_000_000, 20_000);
+   let (_, _, p2) = fill_rfq_single(&mut env, 9403, m2, 1, 50_000_000, 20_000);
+   let events = vec![
+      delta_add_parlay(
+         legs0.iter().map(|(m, s, o)| leg_input_from_market(m, *s, *o)).collect(),
+         50_000_000,
+         p0,
+      ),
+      delta_add_single(&m1, 1, 50_000_000, p1),
+      delta_add_single(&m2, 1, 50_000_000, p2),
+   ];
+
+   let mut mirror = BookMirror::new();
+   ensure_book_grown_for_events(&mut env, mm_admin(), &mm, &mut mirror, &events, false);
+   assert!(env
+      .run_ix(snapshot_portfolio_instruction(mm_admin(), &mm))
+      .program_result
+      .is_ok());
+   let chunks = mirror.apply_events_and_encode_deltas(&events, 700);
+   for c in &chunks {
+      assert!(env
+         .run_ix(apply_log_delta_instruction(mm_admin(), &mm, c))
+         .program_result
+         .is_ok());
+   }
+
+   // 1. Pre-grow persistent ProofSessionPda explicitly via `grow_proof_session` (+2048 bytes).
+   env.upsert(mm.proof_session(), system_owned_empty());
+   let r_grow = env.run_ix(grow_proof_session_instruction(mm_admin(), &mm, 2_048));
+   assert_ok_record_cu("grow_proof_session", &r_grow);
+   assert!(env.get_account(&mm.proof_session()).unwrap().data.len() >= 10_000);
+
+   // 2. Start proof session (reuses persistent PDA) and verify invalid weights are rejected.
+   assert!(env
+      .run_ix(start_proof_session_instruction(mm_admin(), &mm))
+      .program_result
+      .is_ok());
+
+   let bad_zero = IslandProof {
+      global_rows: vec![0, 1],
+      row_weights: vec![],
+      cap_c: 100_000_000,
+      ops: vec![],
+   }
+   .encode_start_island_weighted(&[0, 10_000]);
+   assert!(env
+      .run_ix(start_island_raw_instruction(mm_admin(), &mm, &bad_zero))
+      .program_result
+      .is_err());
+
+   let bad_over = IslandProof {
+      global_rows: vec![0, 1],
+      row_weights: vec![],
+      cap_c: 100_000_000,
+      ops: vec![],
+   }
+   .encode_start_island_weighted(&[10_001, 10_000]);
+   assert!(env
+      .run_ix(start_island_raw_instruction(mm_admin(), &mm, &bad_over))
+      .program_result
+      .is_err());
+
+   // 3. Under-coverage test: cover Row 0 with 5,000 + 4,999 = 9,999 bps -> finalize MUST fail!
+   let isl1 = IslandProof {
+      global_rows: vec![0, 1],
+      row_weights: vec![],
+      cap_c: 100_000_000,
+      ops: vec![
+         FinderTreeOp::SplitMarket { local_row: 1, leg_idx: 0 },
+         FinderTreeOp::LeafSum,
+         FinderTreeOp::LeafSum,
+         FinderTreeOp::LeafSum,
+      ],
+   };
+   let isl2 = IslandProof {
+      global_rows: vec![0, 2],
+      row_weights: vec![],
+      cap_c: 100_000_000,
+      ops: vec![
+         FinderTreeOp::SplitMarket { local_row: 1, leg_idx: 0 },
+         FinderTreeOp::LeafSum,
+         FinderTreeOp::LeafSum,
+         FinderTreeOp::LeafSum,
+      ],
+   };
+   assert!(env
+      .run_ix(start_island_raw_instruction(
+         mm_admin(),
+         &mm,
+         &isl1.encode_start_island_weighted(&[5_000, 10_000]),
+      ))
+      .program_result
+      .is_ok());
+   assert!(env
+      .run_ix(step_verify_tree_raw_instruction(
+         mm_admin(),
+         &mm,
+         &isl1.encode_step_chunks(12)[0],
+      ))
+      .program_result
+      .is_ok());
+   assert!(env
+      .run_ix(start_island_raw_instruction(
+         mm_admin(),
+         &mm,
+         &isl2.encode_start_island_weighted(&[4_999, 10_000]),
+      ))
+      .program_result
+      .is_ok());
+   assert!(env
+      .run_ix(step_verify_tree_raw_instruction(
+         mm_admin(),
+         &mm,
+         &isl2.encode_step_chunks(12)[0],
+      ))
+      .program_result
+      .is_ok());
+   let bad_fin = env.run_ix(finalize_proof_session_instruction(mm_admin(), mm_admin(), &mm));
+   assert_spamm_err(&bad_fin, SpammError::ProofCoverageIncomplete);
+
+   // Abort and verify persistent PDA stays alive (idle, session_active = 0) and reusable!
+   assert!(env
+      .run_ix(abort_proof_session_instruction(mm_admin(), mm_admin(), &mm))
+      .program_result
+      .is_ok());
+   assert!(env.get_account(&mm.proof_session()).unwrap().lamports > 0);
+
+   // 4. Exact 50/50 fractional proof (5,000 + 5,000 = 10,000 bps) -> finalizes cleanly at $200!
+   assert!(env
+      .run_ix(start_proof_session_instruction(mm_admin(), &mm))
+      .program_result
+      .is_ok());
+   assert!(env
+      .run_ix(start_island_raw_instruction(
+         mm_admin(),
+         &mm,
+         &isl1.encode_start_island_weighted(&[5_000, 10_000]),
+      ))
+      .program_result
+      .is_ok());
+   assert!(env
+      .run_ix(step_verify_tree_raw_instruction(
+         mm_admin(),
+         &mm,
+         &isl1.encode_step_chunks(12)[0],
+      ))
+      .program_result
+      .is_ok());
+   assert!(env
+      .run_ix(start_island_raw_instruction(
+         mm_admin(),
+         &mm,
+         &isl2.encode_start_island_weighted(&[5_000, 10_000]),
+      ))
+      .program_result
+      .is_ok());
+   assert!(env
+      .run_ix(step_verify_tree_raw_instruction(
+         mm_admin(),
+         &mm,
+         &isl2.encode_step_chunks(12)[0],
+      ))
+      .program_result
+      .is_ok());
+   let r_fin = env.run_ix(finalize_proof_session_instruction(mm_admin(), mm_admin(), &mm));
+   assert_ok_record_cu("finalize_proof_session_fractional", &r_fin);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 200_000_000);
+
+   // 5. Close persistent ProofSessionPda and verify rent is refunded.
+   let r_close = env.run_ix(close_proof_session_instruction(mm_admin(), mm_admin(), &mm));
+   assert_ok_record_cu("close_proof_session", &r_close);
+   assert_account_closed_or_system_empty(&env, &mm.proof_session());
 }

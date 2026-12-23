@@ -22,7 +22,7 @@ use pinocchio_log::log;
 use crate::{
    ID, helpers::{
       min_amount_for_decimals,
-      clock_unix_timestamp_u32, create_pda_account, ensure_pda_unused, find_boost_pda, get_rent,
+      clock_unix_timestamp_u64, create_pda_account, ensure_pda_unused, find_boost_pda, get_rent,
       verify_clock_sysvar, verify_freebet_issuer_pda, verify_mint, verify_rent_sysvar, verify_signer,
       verify_system_program,
    }, state::{
@@ -59,7 +59,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    let parsed = IssueBoostIxData::decode(data)?;
    validate_amount_over_min(parsed.max_stake, min_stake, "issue_boost")?;
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    if unlikely(now >= parsed.expiry) {
       return Err(ProgramError::InvalidInstructionData);
    }

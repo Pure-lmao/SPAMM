@@ -297,48 +297,6 @@ export async function getSetVaultPortfolioModeIx(
 }
 
 /**
- * **`grow_active_book`** — lazily create and/or realloc `ActiveBookRowsPda` and `ActiveBookLegsPda`.
- */
-
-export async function getMigrateMmEncumbranceIx(
-   authority: Address,
-   mmProgram: Address,
-   mint: Address,
-): Promise<Instruction> {
-   const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [configPda] = await getConfigPda();
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
-   return {
-      programAddress: getAggregatorProgramId(),
-      accounts: [
-         ws(authority),
-         ro(mmProgram),
-         ro(mmConfigPda),
-         ro(configPda),
-         rw(mmEncumbrancePda),
-         ro(mint),
-         ro(SYSVAR_RENT_ID),
-         ro(SYSTEM_PROGRAM_ID),
-      ],
-      data: encodeAggregatorInstructionData({ kind: 'migrateMmEncumbrance' }),
-   };
-}
-
-/**
- * **`migrate_config_pda`** — temporary migration from 38B legacy `ConfigPda` to 1,063B layout.
- */
-export async function getMigrateConfigPdaIx(
-   authority: Address,
-): Promise<Instruction> {
-   const [configPda] = await getConfigPda();
-   return {
-      programAddress: getAggregatorProgramId(),
-      accounts: [ws(authority), rw(configPda), ro(SYSVAR_RENT_ID), ro(SYSTEM_PROGRAM_ID)],
-      data: encodeAggregatorInstructionData({ kind: 'migrateConfigPda' }),
-   };
-}
-
-/**
  * **`set_mm_blacklist`** — aggregator admin sets `blacklisted` (`0` = active, `1` = blacklisted) on `mm_info_pda`.
  */
 export async function getSetMmBlacklistIx(

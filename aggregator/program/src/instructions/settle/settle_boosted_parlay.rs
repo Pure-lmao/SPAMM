@@ -34,7 +34,7 @@ use pinocchio_token::instructions::Transfer;
 
 use crate::{
    helpers::{
-      apply_boost_settle_state, clock_unix_timestamp_u32, get_token_account_balance,
+      apply_boost_settle_state, clock_unix_timestamp_u64, get_token_account_balance,
       issuer_signer_seeds, require_is_boost, verify_authority, verify_boost_settle_accounts,
       verify_clock_sysvar, verify_config_pda, verify_signer, verify_token_program,
    },
@@ -64,6 +64,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       mm_liability_token_account,
       mm_netting_pda,
       result_pda,
+      event_seq_pdas @ ..,
    ] = accounts else {
       log!("settle_boosted_parlay: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -104,13 +105,14 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       None,
       mm_netting_pda,
       result_pda,
+      event_seq_pdas,
       data,
       true,
       Some(ticket),
    )?;
 
    let is_config_authority = verify_authority(signer, our_config_pda).is_ok();
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    let mut pay = apply_boost_settle_state(
       result,
       actual_profit,

@@ -1,0 +1,12 @@
+{
+  "name": "kalshi-combo-sim",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch": "bun run fetch_trades.ts",
+    "stats": "bun run stats.ts",
+    "assign-mms": "bun run assign_mms.ts",
+    "standardize": "bun run standardize.ts",
+    "sim-kalshi-cr": "bun run sim_kalshi_cr.ts"
+  }
+}

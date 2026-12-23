@@ -109,9 +109,11 @@ pub struct BetAccountHeader {
    pub side: u8,
    pub amount: u64,
    pub payout: u64,
-   pub timestamp: u32,
-   /// `0` for pregame, bucketed deadline for live bets, `u32::MAX` after late rollback.
-   pub rollback_deadline: u32,
+   pub timestamp: u64,
+   /// `0` for pregame, bucketed deadline for live bets, `u64::MAX` after late rollback.
+   pub rollback_deadline: u64,
+   /// `true` once `crank_live_netting` dropped Mode 0 live rollback reserves on this ticket.
+   pub mode0_live_cranked: bool,
    pub promo_type: PromoType,
    /// Freebet or boost PDA. Default address when `promo_type` is `None`.
    pub promo_account: Address,
@@ -132,8 +134,9 @@ wire_offsets!(bet_account_header_offsets for BetAccountHeader {
    side: 1,
    amount: 8,
    payout: 8,
-   timestamp: 4,
-   rollback_deadline: 4,
+   timestamp: 8,
+   rollback_deadline: 8,
+   mode0_live_cranked: 1,
    promo_type: 1,
    promo_account: ADDRESS_LEN,
    event_state_sequence: 2,
@@ -176,8 +179,9 @@ pub struct BetAccountData {
    pub side: u8,
    pub amount: u64,
    pub payout: u64,
-   pub timestamp: u32,
-   pub rollback_deadline: u32,
+   pub timestamp: u64,
+   pub rollback_deadline: u64,
+   pub mode0_live_cranked: bool,
    pub promo_type: PromoType,
    pub promo_account: Address,
    pub event_state_sequence: u16,

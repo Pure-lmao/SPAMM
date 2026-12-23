@@ -37,7 +37,7 @@ use crate::{
    constants::MAX_NUMBER_OF_MMS,
    errors::SpammError,
    helpers::{
-      clock_unix_timestamp_u32, close_pda_return_rent, min_amount_for_decimals,
+      clock_unix_timestamp_u64, close_pda_return_rent, min_amount_for_decimals,
       verify_clock_sysvar, verify_config_pda, verify_mint, verify_signer, verify_token_account,
       verify_token_program,
       freebet_helpers::{
@@ -69,6 +69,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       token_program,
       clock_sysvar,
       result_pda,
+      event_seq_pda,
       filler_accounts @ ..,
    ] = accounts else {
       log!("settle_freebet: accounts mismatch");
@@ -92,8 +93,11 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    header.result = resolve_single_settle_result(
       header.result,
       result_pda,
+      event_seq_pda,
       &header.market_id,
       header.side,
+      header.event_state_sequence,
+      header.timestamp,
    )?;
    let num_fillers = header.num_fillers as usize;
    let fillers = unsafe {
@@ -128,7 +132,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
 
    close_pda_return_rent(bet_account, bet_feepayer)?;
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    apply_freebet_settle_state(
       header.result,
       header.amount,

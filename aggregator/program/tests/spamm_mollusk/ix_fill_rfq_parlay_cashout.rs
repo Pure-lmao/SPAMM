@@ -148,7 +148,6 @@ fn fill_rfq_parlay_cashout_full_free_liability() {
    let pre_u = read_token_balance(&env, &user_collateral_ata());
    let pre_liab = read_token_balance(&env, &liability_token_ata());
    let pre_mm = read_token_balance(&env, &mm_collateral_ata());
-   let pre_enc = read_encumbrance(&env, &encumbrance_pda());
    let data = FillRfqParlayCashoutIxData {
       orig_bet_id: bet_id,
       cashout_id,
@@ -179,7 +178,7 @@ fn fill_rfq_parlay_cashout_full_free_liability() {
       pre_liab - max_payment
    );
    assert_eq!(read_token_balance(&env, &mm_collateral_ata()), pre_mm);
-   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), pre_enc);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }
 
 #[test]
@@ -193,7 +192,6 @@ fn fill_rfq_parlay_cashout_partial_free_liability() {
    let combined = crate::common::uniform_parlay_combined_odds(20_000, 2);
    let max_payment = expected_cashout_payment(stake, bd.payout, combined);
    let amount_from_liability = max_payment / 2;
-   let amount_to_send = max_payment - amount_from_liability;
    credit_liability_free(&mut env, amount_from_liability);
    let cashout_id = 9304u64;
    let snaps = [
@@ -226,7 +224,6 @@ fn fill_rfq_parlay_cashout_partial_free_liability() {
    let pre_u = read_token_balance(&env, &user_collateral_ata());
    let pre_liab = read_token_balance(&env, &liability_token_ata());
    let pre_mm = read_token_balance(&env, &mm_collateral_ata());
-   let pre_enc = read_encumbrance(&env, &encumbrance_pda());
    let data = FillRfqParlayCashoutIxData {
       orig_bet_id: bet_id,
       cashout_id,
@@ -254,13 +251,10 @@ fn fill_rfq_parlay_cashout_partial_free_liability() {
    );
    assert_eq!(
       read_token_balance(&env, &liability_token_ata()),
-      pre_liab - amount_from_liability
+      pre_liab - max_payment
    );
-   assert_eq!(
-      read_token_balance(&env, &mm_collateral_ata()),
-      pre_mm - amount_to_send
-   );
-   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), pre_enc);
+   assert_eq!(read_token_balance(&env, &mm_collateral_ata()), pre_mm);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }
 
 #[test]

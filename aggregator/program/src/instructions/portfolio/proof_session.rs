@@ -4,32 +4,43 @@
 //! - `step_verify_tree` (disc `144`)
 //! - `finalize_proof_session` (disc `145`)
 //! - `abort_proof_session` (disc `146`)
+//! - `grow_proof_session` (disc `151`)
+//! - `close_proof_session` (disc `152`)
 
 use pinocchio::{
-   AccountView, ProgramResult, address::address_eq, cpi::{Seed, Signer},
-   error::ProgramError, hint::unlikely,
+   AccountView, ProgramResult,
+   address::address_eq,
+   cpi::{Seed, Signer, invoke_signed},
+   error::ProgramError,
+   hint::unlikely,
+   instruction::{InstructionAccount, InstructionView},
 };
 use pinocchio_log::log;
+use pinocchio_system::ID as SYSTEM_ID;
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
    ID,
    errors::SpammError,
    helpers::{
-      clock_unix_timestamp_u32, close_pda_return_rent, create_pda_account, ensure_pda_unused,
-      find_proof_session_pda, get_rent, is_netting_operator_approved, verify_active_book_legs_pda,
-      verify_active_book_rows_pda, verify_authority, verify_clock_sysvar, verify_config_pda,
-      verify_mint, verify_mm_admin, verify_mm_encumbrance_pda, verify_mm_program_executable,
+      clock_unix_timestamp_u64, close_pda_return_rent, create_pda_account,
+      fill_helpers::require_exact_token_increase, find_proof_session_pda, get_rent,
+      get_token_account_balance, is_netting_operator_approved, top_up_and_resize_pda,
+      verify_active_book_legs_pda, verify_active_book_rows_pda, verify_authority,
+      verify_clock_sysvar, verify_config_pda, verify_mint, verify_mm_admin, verify_mm_config_pda,
+      verify_mm_encumbrance_pda, verify_mm_info_pda, verify_mm_program_executable,
       verify_mode1_vault_accounts, verify_proof_session_pda, verify_rent_sysvar, verify_signer,
-      verify_system_program,
+      verify_system_program, verify_token_account, verify_token_program,
    },
    state::{
-      ACTIVE_BOOK_HEADER_LEN, ActiveBookHeader, BookLeg, MAX_BOOK_ROWS, MAX_STACK_DEPTH,
-      MmEncumbrancePdaData, PORTFOLIO_MODE_STREAMING, PROOF_SESSION_LEN, PROOF_SESSION_SEED,
-      ParsedTreeOp, ProofSessionPdaData, SportFamily, StackFrame, StartIslandIxHeader,
-      build_split_children, eval_leaf_cliques, eval_leaf_event_grid, eval_leaf_event_staircase,
-      eval_leaf_fight_grid, eval_leaf_sum, parse_next_tree_op, read_book_leg, read_book_operator,
-      read_book_row, split_market_info, sport_family,
+      ACTIVE_BOOK_HEADER_LEN, ActiveBookHeader, BookLeg, BookRow, FILL_PARLAY_RFQ_IX_DISCRIMINATOR,
+      FRAC_WEIGHT_DENOM, FillRfqIxData, MAX_BOOK_ROWS, MAX_SINGLE_REALLOC_BYTES, MAX_STACK_DEPTH,
+      MM_INFO_SEED, MmEncumbrancePdaData, PORTFOLIO_MODE_STREAMING, PROOF_SESSION_BASE_LEN,
+      PROOF_SESSION_SEED, ParsedTreeOp, ProofSessionPdaData, SportFamily, StackFrame,
+      StartIslandIxHeader, book_row_is_live, build_split_children, eval_leaf_cliques,
+      eval_leaf_event_grid, eval_leaf_event_staircase, eval_leaf_fight_grid, eval_leaf_sum,
+      parse_next_tree_op, proof_session_len_for_rows, read_book_leg, read_book_operator,
+      read_book_row, scale_book_row_ceil, split_market_info, sport_family,
    },
 };
 
@@ -43,6 +54,19 @@ pub const START_ISLAND_IX_DISCRIMINATOR: u8 = 143;
 pub const STEP_VERIFY_TREE_IX_DISCRIMINATOR: u8 = 144;
 pub const FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR: u8 = 145;
 pub const ABORT_PROOF_SESSION_IX_DISCRIMINATOR: u8 = 146;
+pub const GROW_PROOF_SESSION_IX_DISCRIMINATOR: u8 = 151;
+pub const CLOSE_PROOF_SESSION_IX_DISCRIMINATOR: u8 = 152;
+
+#[inline(always)]
+fn read_scaled_island_row(
+   ps: &[u8],
+   book_data: &[u8],
+   local_i: usize,
+) -> Result<BookRow, ProgramError> {
+   let row = read_book_row(book_data, ProofSessionPdaData::read_island_row(ps, local_i))?;
+   let weight_bps = ProofSessionPdaData::read_island_weight(ps, local_i);
+   scale_book_row_ceil(row, weight_bps)
+}
 
 /// Accounts (11):
 /// 0. `payer` (writable signer) — authorized prover; pays `ProofSessionPda` rent
@@ -90,9 +114,8 @@ pub fn process_start_session(accounts: &mut [AccountView], data: &[u8]) -> Progr
       clock_sysvar,
    )?;
    verify_active_book_rows_pda(active_book_rows_pda, mm_program, mint.address())?;
-   ensure_pda_unused(proof_session_pda, "start_proof_session")?;
 
-   let (snap_seq, snap_hash, snap_ts): (u64, [u8; 32], u32) = {
+   let (snap_seq, snap_hash, snap_ts): (u64, [u8; 32], u64) = {
       let raw = mm_encumbrance_pda.try_borrow()?;
       let v = MmEncumbrancePdaData::view_checked(raw.as_ref())?;
       if unlikely(v.portfolio_mode() != PORTFOLIO_MODE_STREAMING) {
@@ -100,7 +123,7 @@ pub fn process_start_session(accounts: &mut [AccountView], data: &[u8]) -> Progr
       }
       (v.snap_seq(), ZeroPod::own(v.snap_log_hash()), v.snap_ts())
    };
-   {
+   let num_rows = {
       let mut book_raw = active_book_rows_pda.try_borrow_mut()?;
       let hdr =
          unsafe { ActiveBookHeader::view_unchecked_mut(&mut book_raw[..ACTIVE_BOOK_HEADER_LEN]) };
@@ -113,37 +136,67 @@ pub fn process_start_session(accounts: &mut [AccountView], data: &[u8]) -> Progr
          return Err(SpammError::ProofLogHashMismatch.into());
       }
       hdr.set_session_locked(1)?;
-   }
+      hdr.num_rows() as usize
+   };
 
-   let (expected, bump) = find_proof_session_pda(mm_program.address(), mint.address());
-   if unlikely(!address_eq(proof_session_pda.address(), &expected)) {
-      return Err(ProgramError::InvalidSeeds);
-   }
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
-   let bump_seed = [bump];
-   let seeds = [
-      Seed::from(PROOF_SESSION_SEED),
-      Seed::from(mm_program.address().as_ref()),
-      Seed::from(mint.address().as_ref()),
-      Seed::from(&bump_seed),
-   ];
-   create_pda_account(
-      payer,
-      proof_session_pda,
-      get_rent(rent_sysvar, PROOF_SESSION_LEN as u64)?,
-      PROOF_SESSION_LEN as u64,
-      &ID,
-      &[Signer::from(&seeds)],
-   )?;
+   let needed_len = proof_session_len_for_rows(num_rows);
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
+
+   let bump = if proof_session_pda.data_len() == 0 && proof_session_pda.owned_by(&SYSTEM_ID) {
+      if unlikely(needed_len > MAX_SINGLE_REALLOC_BYTES) {
+         log!("start_proof_session: call grow_proof_session first for large book");
+         return Err(ProgramError::AccountDataTooSmall);
+      }
+      let (expected, bump) = find_proof_session_pda(mm_program.address(), mint.address());
+      if unlikely(!address_eq(proof_session_pda.address(), &expected)) {
+         return Err(ProgramError::InvalidSeeds);
+      }
+      let bump_seed = [bump];
+      let seeds = [
+         Seed::from(PROOF_SESSION_SEED),
+         Seed::from(mm_program.address().as_ref()),
+         Seed::from(mint.address().as_ref()),
+         Seed::from(&bump_seed),
+      ];
+      create_pda_account(
+         payer,
+         proof_session_pda,
+         get_rent(rent_sysvar, needed_len as u64)?,
+         needed_len as u64,
+         &ID,
+         &[Signer::from(&seeds)],
+      )?;
+      bump
+   } else {
+      let bump = verify_proof_session_pda(proof_session_pda, mm_program, mint.address())?;
+      {
+         let ps_raw = proof_session_pda.try_borrow()?;
+         let view = ProofSessionPdaData::view_checked(ps_raw.as_ref())?;
+         if unlikely(view.session_active() != 0) {
+            return Err(SpammError::ProofSessionActive.into());
+         }
+      }
+      let cur_len = proof_session_pda.data_len();
+      if cur_len < needed_len {
+         let delta = needed_len - cur_len;
+         if unlikely(delta > MAX_SINGLE_REALLOC_BYTES) {
+            log!("start_proof_session: call grow_proof_session first for large book");
+            return Err(ProgramError::AccountDataTooSmall);
+         }
+         top_up_and_resize_pda(payer, proof_session_pda, rent_sysvar, needed_len)?;
+      }
+      bump
+   };
 
    let mut ps_raw = proof_session_pda.try_borrow_mut()?;
-   ProofSessionPdaData::init_in_place(
+   ProofSessionPdaData::activate_in_place(
       ps_raw.as_mut(),
       bump,
       payer.address(),
       now,
       snap_ts,
       snap_seq,
+      num_rows,
    )
 }
 
@@ -175,7 +228,7 @@ pub fn process_start_island(accounts: &mut [AccountView], data: &[u8]) -> Progra
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
-   let (island_cap_c, island_len, row_bytes) = StartIslandIxHeader::parse(data)?;
+   let (island_cap_c, island_len, trailing_bytes, has_weights) = StartIslandIxHeader::parse(data)?;
 
    verify_mode1_vault_accounts(
       authority,
@@ -203,22 +256,29 @@ pub fn process_start_island(accounts: &mut [AccountView], data: &[u8]) -> Progra
    let ps = ps_raw.as_mut();
    {
       let view = ProofSessionPdaData::view_checked(ps)?;
-      if unlikely(view.island_active() != 0 || view.stack_len() != 0) {
+      if unlikely(view.session_active() != 1 || view.island_active() != 0 || view.stack_len() != 0) {
          return Err(SpammError::ProofSessionMismatch.into());
       }
       if unlikely(!address_eq(authority.address(), view.payer())) {
          return Err(ProgramError::IncorrectAuthority);
       }
    }
+   if unlikely(ProofSessionPdaData::covered_capacity_rows(ps) < num_rows) {
+      return Err(ProgramError::AccountDataTooSmall);
+   }
 
    let mut root = StackFrame::default();
    for local_i in 0..island_len {
-      let row_idx = StartIslandIxHeader::read_row_idx(row_bytes, local_i);
+      let row_idx = StartIslandIxHeader::read_row_idx(trailing_bytes, local_i);
       if unlikely(row_idx >= num_rows || row_idx >= MAX_BOOK_ROWS) {
          return Err(ProgramError::InvalidInstructionData);
       }
-      let row = read_book_row(book_data, row_idx)?;
-      if unlikely(row.stake == 0 && row.reserved_profit == 0) {
+      let weight_bps =
+         StartIslandIxHeader::read_row_weight(trailing_bytes, island_len, local_i, has_weights);
+      if unlikely(weight_bps == 0 || weight_bps > FRAC_WEIGHT_DENOM) {
+         return Err(ProgramError::InvalidInstructionData);
+      }
+      if unlikely(!book_row_is_live(book_data, row_idx)?) {
          return Err(ProgramError::InvalidInstructionData);
       }
       for prev in 0..local_i {
@@ -227,7 +287,8 @@ pub fn process_start_island(accounts: &mut [AccountView], data: &[u8]) -> Progra
          }
       }
       ProofSessionPdaData::write_island_row(ps, local_i, row_idx as u16);
-      ProofSessionPdaData::mark_row_covered(ps, row_idx);
+      ProofSessionPdaData::write_island_weight(ps, local_i, weight_bps);
+      ProofSessionPdaData::add_row_covered_bps(ps, row_idx, weight_bps);
       root.full_mask[local_i >> 6] |= 1u64 << (local_i & 63);
    }
 
@@ -324,7 +385,7 @@ pub fn process_step_verify_tree(accounts: &mut [AccountView], data: &[u8]) -> Pr
    let ps = ps_raw.as_mut();
    let (island_cap_c, island_len, mut stack_len, session_ts) = {
       let view = ProofSessionPdaData::view_checked(ps)?;
-      if unlikely(view.island_active() != 1) {
+      if unlikely(view.session_active() != 1 || view.island_active() != 1) {
          return Err(SpammError::ProofSessionMismatch.into());
       }
       if unlikely(!address_eq(authority.address(), view.payer())) {
@@ -375,7 +436,7 @@ pub fn process_step_verify_tree(accounts: &mut [AccountView], data: &[u8]) -> Pr
                target_global_leg_idx,
                info,
                session_ts,
-               |li| read_book_row(book_data, ProofSessionPdaData::read_island_row(ps, li)),
+               |li| read_scaled_island_row(ps, book_data, li),
                |leg_i| read_book_leg(legs_data, leg_i),
                &mut children_buf,
             )?;
@@ -392,7 +453,7 @@ pub fn process_step_verify_tree(accounts: &mut [AccountView], data: &[u8]) -> Pr
                &cur,
                island_len,
                session_ts,
-               |li| read_book_row(book_data, ProofSessionPdaData::read_island_row(ps, li)),
+               |li| read_scaled_island_row(ps, book_data, li),
                |leg_i| read_book_leg(legs_data, leg_i),
             )?;
             if unlikely(sum > island_cap_c) {
@@ -410,7 +471,7 @@ pub fn process_step_verify_tree(accounts: &mut [AccountView], data: &[u8]) -> Pr
                num_groups,
                &group_masks,
                session_ts,
-               |li| read_book_row(book_data, ProofSessionPdaData::read_island_row(ps, li)),
+               |li| read_scaled_island_row(ps, book_data, li),
                |leg_i| read_book_leg(legs_data, leg_i),
                |op_idx| {
                   let op_addr = read_book_operator(book_data, op_idx)?;
@@ -446,7 +507,7 @@ pub fn process_step_verify_tree(accounts: &mut [AccountView], data: &[u8]) -> Pr
                &target_leg.event_id,
                target_leg.period,
                session_ts,
-               |li| read_book_row(book_data, ProofSessionPdaData::read_island_row(ps, li)),
+               |li| read_scaled_island_row(ps, book_data, li),
                |leg_i| read_book_leg(legs_data, leg_i),
             )?;
             if unlikely(total > island_cap_c) {
@@ -478,7 +539,7 @@ pub fn process_step_verify_tree(accounts: &mut [AccountView], data: &[u8]) -> Pr
                &target_leg.event_id,
                target_leg.period,
                session_ts,
-               |li| read_book_row(book_data, ProofSessionPdaData::read_island_row(ps, li)),
+               |li| read_scaled_island_row(ps, book_data, li),
                |leg_i| read_book_leg(legs_data, leg_i),
             )?;
             if unlikely(total > island_cap_c) {
@@ -513,7 +574,7 @@ pub fn process_step_verify_tree(accounts: &mut [AccountView], data: &[u8]) -> Pr
                &target_leg.event_id,
                target_leg.period,
                session_ts,
-               |li| read_book_row(book_data, ProofSessionPdaData::read_island_row(ps, li)),
+               |li| read_scaled_island_row(ps, book_data, li),
                |leg_i| read_book_leg(legs_data, leg_i),
             )?;
             if unlikely(total > island_cap_c) {
@@ -538,11 +599,11 @@ pub fn process_step_verify_tree(accounts: &mut [AccountView], data: &[u8]) -> Pr
    Ok(())
 }
 
-/// Accounts (11):
+/// Accounts (15):
 /// 0. `authority` (signer)
 /// 1. `payer` (writable) — `session.payer`; receives closed `ProofSessionPda` rent
 /// 2. `mm_program` (readonly)
-/// 3. `mm_config_pda` (readonly)
+/// 3. `mm_config_pda` (writable)
 /// 4. `config_pda` (readonly)
 /// 5. `mm_encumbrance_pda` (writable)
 /// 6. `mint` (readonly)
@@ -550,6 +611,10 @@ pub fn process_step_verify_tree(accounts: &mut [AccountView], data: &[u8]) -> Pr
 /// 8. `proof_session_pda` (writable)
 /// 9. `clock_sysvar` (readonly)
 /// 10. `system_program` (readonly)
+/// 11. `mm_info_pda` (readonly) — aggregator `["mm_info", mm_program]` PDA signer for shortfall pull
+/// 12. `mm_token_account` (writable) — MM collateral ATA (owner = `mm_config_pda`, mint = `mint`)
+/// 13. `mm_liability_token_account` (writable) — MM liability ATA (owner = `mm_encumbrance_pda`, mint = `mint`)
+/// 14. `token_program` (readonly) — SPL Token program
 pub fn process_finalize_session(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       authority,
@@ -563,6 +628,10 @@ pub fn process_finalize_session(accounts: &mut [AccountView], data: &[u8]) -> Pr
       proof_session_pda,
       clock_sysvar,
       system_program,
+      mm_info_pda,
+      mm_token_account,
+      mm_liability_token_account,
+      token_program,
    ] = accounts else {
       log!("finalize_proof_session: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -573,6 +642,7 @@ pub fn process_finalize_session(accounts: &mut [AccountView], data: &[u8]) -> Pr
    }
 
    verify_system_program(system_program)?;
+   verify_token_program(token_program)?;
    verify_mode1_vault_accounts(
       authority,
       config_pda,
@@ -582,26 +652,44 @@ pub fn process_finalize_session(accounts: &mut [AccountView], data: &[u8]) -> Pr
       mint,
       clock_sysvar,
    )?;
+   if unlikely(!verify_mm_config_pda(mm_config_pda, mm_program)) {
+      return Err(ProgramError::InvalidAccountOwner);
+   }
+   let mm_info_bump = verify_mm_info_pda(mm_info_pda, mm_program, false)?;
+   verify_token_account(true, mm_token_account, mm_config_pda, mint, token_program, true)?;
+   verify_token_account(
+      true,
+      mm_liability_token_account,
+      mm_encumbrance_pda,
+      mint,
+      token_program,
+      true,
+   )?;
    verify_active_book_rows_pda(active_book_rows_pda, mm_program, mint.address())?;
    verify_proof_session_pda(proof_session_pda, mm_program, mint.address())?;
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
 
-   {
-      let ps_raw = proof_session_pda.try_borrow()?;
-      let ps = ps_raw.as_ref();
-      let ps_view = ProofSessionPdaData::view_checked(ps)?;
-      if unlikely(ps_view.island_active() != 0 || ps_view.stack_len() != 0) {
-         return Err(SpammError::ProofSessionMismatch.into());
-      }
-      if unlikely(!address_eq(payer.address(), ps_view.payer())) {
-         return Err(ProgramError::InvalidAccountData);
-      }
-      if unlikely(!address_eq(authority.address(), ps_view.payer())) {
-         return Err(ProgramError::IncorrectAuthority);
-      }
-      let session_snap_seq = ps_view.snap_seq();
-      let running_total_c = ps_view.running_total_c();
+   let next_enc = {
+      let mut ps_raw = proof_session_pda.try_borrow_mut()?;
+      let ps = ps_raw.as_mut();
+      let (session_snap_seq, running_total_c) = {
+         let ps_view = ProofSessionPdaData::view_checked(ps)?;
+         if unlikely(
+            ps_view.session_active() != 1
+               || ps_view.island_active() != 0
+               || ps_view.stack_len() != 0,
+         ) {
+            return Err(SpammError::ProofSessionMismatch.into());
+         }
+         if unlikely(!address_eq(payer.address(), ps_view.payer())) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         if unlikely(!address_eq(authority.address(), ps_view.payer())) {
+            return Err(ProgramError::IncorrectAuthority);
+         }
+         (ps_view.snap_seq(), ps_view.running_total_c())
+      };
 
       let mut enc_raw = mm_encumbrance_pda.try_borrow_mut()?;
       let enc = MmEncumbrancePdaData::view_checked_mut(enc_raw.as_mut())?;
@@ -625,13 +713,16 @@ pub fn process_finalize_session(accounts: &mut [AccountView], data: &[u8]) -> Pr
          hdr.num_rows() as usize
       };
 
+      if unlikely(ProofSessionPdaData::covered_capacity_rows(ps) < num_rows) {
+         return Err(ProgramError::AccountDataTooSmall);
+      }
+
       for row_i in 0..num_rows {
-         let row = read_book_row(book_data, row_i)?;
-         if row.stake == 0 && row.reserved_profit == 0 {
+         if !book_row_is_live(book_data, row_i)? {
             continue;
          }
-         if unlikely(!ProofSessionPdaData::is_row_covered(ps, row_i)) {
-            log!("finalize_proof_session: live row {} omitted from islands", row_i);
+         if unlikely(ProofSessionPdaData::read_row_covered_bps(ps, row_i) < FRAC_WEIGHT_DENOM) {
+            log!("finalize_proof_session: live row {} omitted or under-covered", row_i);
             return Err(SpammError::ProofCoverageIncomplete.into());
          }
       }
@@ -639,6 +730,10 @@ pub fn process_finalize_session(accounts: &mut [AccountView], data: &[u8]) -> Pr
       let hdr =
          unsafe { ActiveBookHeader::view_unchecked_mut(&mut book_data[..ACTIVE_BOOK_HEADER_LEN]) };
       hdr.set_session_locked(0)?;
+
+      let ps_view = ProofSessionPdaData::view_checked_mut(ps)?;
+      ps_view.set_session_active(0)?;
+      ps_view.set_running_total_c(0)?;
 
       // Race-free catch-up update on `MmEncumbrancePdaData`.
       let added_since = enc
@@ -656,16 +751,66 @@ pub fn process_finalize_session(accounts: &mut [AccountView], data: &[u8]) -> Pr
       enc.set_verified_seq(snap_seq)?;
       enc.set_verified_log_hash(&snap_hash)?;
       enc.set_last_verified_ts(now)?;
+      next_enc
+   };
+
+   // Pull any post-rollback collateral shortfall from MM collateral ATA into liability ATA.
+   let liab_bal = get_token_account_balance(mm_liability_token_account)?;
+   if next_enc > liab_bal {
+      let shortfall = next_enc - liab_bal;
+      let fill_ix_data = FillRfqIxData {
+         instruction_discriminator: FILL_PARLAY_RFQ_IX_DISCRIMINATOR,
+         amount_to_send: shortfall,
+      };
+      let mut fill_ix_buf = [0u8; FillRfqIxData::WIRE_LEN];
+      fill_ix_data.write_wire(&mut fill_ix_buf)?;
+
+      let cpi_metas = [
+         InstructionAccount::new(system_program.address(), false, false),
+         InstructionAccount::new(system_program.address(), false, false),
+         InstructionAccount::new(mm_info_pda.address(), false, true),
+         InstructionAccount::new(mm_config_pda.address(), true, false),
+         InstructionAccount::new(mm_token_account.address(), true, false),
+         InstructionAccount::new(mm_liability_token_account.address(), true, false),
+         InstructionAccount::new(mint.address(), false, false),
+         InstructionAccount::new(token_program.address(), false, false),
+      ];
+      let cpi_accounts = [
+         system_program.as_ref(),
+         system_program.as_ref(),
+         mm_info_pda.as_ref(),
+         mm_config_pda.as_ref(),
+         mm_token_account.as_ref(),
+         mm_liability_token_account.as_ref(),
+         mint.as_ref(),
+         token_program.as_ref(),
+      ];
+      let mm_info_bump_seed = [mm_info_bump];
+      let seeds = [
+         Seed::from(MM_INFO_SEED),
+         Seed::from(mm_program.address().as_ref()),
+         Seed::from(&mm_info_bump_seed),
+      ];
+      invoke_signed(
+         &InstructionView {
+            program_id: mm_program.address(),
+            accounts: &cpi_metas,
+            data: &fill_ix_buf,
+         },
+         &cpi_accounts,
+         &[Signer::from(&seeds)],
+      )?;
+      require_exact_token_increase(mm_liability_token_account, liab_bal, shortfall)?;
    }
 
-   close_pda_return_rent(proof_session_pda, payer)
+   Ok(())
 }
 
 /// Accounts (11):
 /// 0. `authority` (signer) — `session.payer`, `config.authority`, or `mm_admin`
 /// 1. `payer` (writable) — `session.payer`; receives closed `ProofSessionPda` rent
 /// 2. `mm_program` (readonly)
-/// 3. `mm_config_pda` (readonly)
+/// 3. `mm_config_pda` (writable)
 /// 4. `config_pda` (readonly)
 /// 5. `mm_encumbrance_pda` (readonly)
 /// 6. `mint` (readonly)
@@ -710,6 +855,9 @@ pub fn process_abort_session(accounts: &mut [AccountView], data: &[u8]) -> Progr
    let is_payer = {
       let ps_raw = proof_session_pda.try_borrow()?;
       let ps_view = ProofSessionPdaData::view_checked(ps_raw.as_ref())?;
+      if unlikely(ps_view.session_active() != 1) {
+         return Err(SpammError::ProofSessionMismatch.into());
+      }
       let session_payer = ps_view.payer();
       if unlikely(!address_eq(payer.address(), session_payer)) {
          return Err(ProgramError::InvalidAccountData);
@@ -729,6 +877,174 @@ pub fn process_abort_session(accounts: &mut [AccountView], data: &[u8]) -> Progr
          unsafe { ActiveBookHeader::view_unchecked_mut(&mut book_raw[..ACTIVE_BOOK_HEADER_LEN]) };
       hdr.set_session_locked(0)?;
    }
+   {
+      let mut ps_raw = proof_session_pda.try_borrow_mut()?;
+      let ps_view = ProofSessionPdaData::view_checked_mut(ps_raw.as_mut())?;
+      ps_view.set_session_active(0)?;
+      ps_view.set_island_active(0)?;
+      ps_view.set_stack_len(0)?;
+      ps_view.set_running_total_c(0)?;
+   }
 
-   close_pda_return_rent(proof_session_pda, payer)
+   Ok(())
+}
+
+/// Accounts (11):
+/// 0. `payer` (writable signer) — authorized prover; pays `ProofSessionPda` rent
+/// 1. `mm_program` (readonly)
+/// 2. `mm_config_pda` (readonly)
+/// 3. `config_pda` (readonly)
+/// 4. `mm_encumbrance_pda` (readonly)
+/// 5. `mint` (readonly)
+/// 6. `active_book_rows_pda` (readonly)
+/// 7. `proof_session_pda` (writable)
+/// 8. `rent_sysvar` (readonly)
+/// 9. `system_program` (readonly)
+/// 10. `clock_sysvar` (readonly)
+///
+/// Data (4 bytes): `add_bytes: u32 LE` (`<= MAX_SINGLE_REALLOC_BYTES`).
+pub fn process_grow_session(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+   let [
+      payer,
+      mm_program,
+      mm_config_pda,
+      config_pda,
+      mm_encumbrance_pda,
+      mint,
+      active_book_rows_pda,
+      proof_session_pda,
+      rent_sysvar,
+      system_program,
+      clock_sysvar,
+   ] = accounts else {
+      log!("grow_proof_session: accounts mismatch");
+      return Err(ProgramError::NotEnoughAccountKeys);
+   };
+
+   if unlikely(data.len() != 4) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   let add_bytes = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+   if unlikely(add_bytes > MAX_SINGLE_REALLOC_BYTES) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+
+   verify_rent_sysvar(rent_sysvar)?;
+   verify_system_program(system_program)?;
+   verify_mode1_vault_accounts(
+      payer,
+      config_pda,
+      mm_program,
+      mm_config_pda,
+      mm_encumbrance_pda,
+      mint,
+      clock_sysvar,
+   )?;
+   verify_active_book_rows_pda(active_book_rows_pda, mm_program, mint.address())?;
+
+   let max_len = proof_session_len_for_rows(MAX_BOOK_ROWS);
+
+   if proof_session_pda.data_len() == 0 && proof_session_pda.owned_by(&SYSTEM_ID) {
+      let init_len = PROOF_SESSION_BASE_LEN
+         .checked_add(add_bytes)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      if unlikely(init_len > MAX_SINGLE_REALLOC_BYTES || init_len > max_len) {
+         return Err(ProgramError::InvalidInstructionData);
+      }
+      let (expected, bump) = find_proof_session_pda(mm_program.address(), mint.address());
+      if unlikely(!address_eq(proof_session_pda.address(), &expected)) {
+         return Err(ProgramError::InvalidSeeds);
+      }
+      let bump_seed = [bump];
+      let seeds = [
+         Seed::from(PROOF_SESSION_SEED),
+         Seed::from(mm_program.address().as_ref()),
+         Seed::from(mint.address().as_ref()),
+         Seed::from(&bump_seed),
+      ];
+      create_pda_account(
+         payer,
+         proof_session_pda,
+         get_rent(rent_sysvar, init_len as u64)?,
+         init_len as u64,
+         &ID,
+         &[Signer::from(&seeds)],
+      )?;
+      let mut ps_raw = proof_session_pda.try_borrow_mut()?;
+      ProofSessionPdaData::init_idle_in_place(ps_raw.as_mut(), bump)
+   } else {
+      verify_proof_session_pda(proof_session_pda, mm_program, mint.address())?;
+      {
+         let ps_raw = proof_session_pda.try_borrow()?;
+         let view = ProofSessionPdaData::view_checked(ps_raw.as_ref())?;
+         if unlikely(view.session_active() != 0) {
+            return Err(SpammError::ProofSessionActive.into());
+         }
+      }
+      if add_bytes == 0 {
+         return Ok(());
+      }
+      let new_len = proof_session_pda
+         .data_len()
+         .checked_add(add_bytes)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      if unlikely(new_len > max_len) {
+         return Err(ProgramError::InvalidInstructionData);
+      }
+      top_up_and_resize_pda(payer, proof_session_pda, rent_sysvar, new_len)
+   }
+}
+
+/// Accounts (9):
+/// 0. `authority` (signer) — `config.authority` or `mm_admin`
+/// 1. `rent_recipient` (writable)
+/// 2. `mm_program` (readonly)
+/// 3. `mm_config_pda` (readonly)
+/// 4. `config_pda` (readonly)
+/// 5. `mm_encumbrance_pda` (readonly)
+/// 6. `mint` (readonly)
+/// 7. `proof_session_pda` (writable)
+/// 8. `system_program` (readonly)
+pub fn process_close_session(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+   let [
+      authority,
+      rent_recipient,
+      mm_program,
+      mm_config_pda,
+      config_pda,
+      mm_encumbrance_pda,
+      mint,
+      proof_session_pda,
+      system_program,
+   ] = accounts else {
+      log!("close_proof_session: accounts mismatch");
+      return Err(ProgramError::NotEnoughAccountKeys);
+   };
+
+   if unlikely(!data.is_empty()) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+
+   verify_signer(authority)?;
+   verify_config_pda(config_pda, false)?;
+   verify_mm_program_executable(mm_program)?;
+   verify_mint(mint, mint.address())?;
+   verify_system_program(system_program)?;
+   if verify_mm_encumbrance_pda(mm_encumbrance_pda, mm_program, mint.address()).is_none() {
+      return Err(ProgramError::InvalidAccountOwner);
+   }
+   if verify_authority(authority, config_pda).is_err() {
+      verify_mm_admin(authority, mm_program, mm_config_pda)?;
+   }
+   verify_proof_session_pda(proof_session_pda, mm_program, mint.address())?;
+
+   {
+      let ps_raw = proof_session_pda.try_borrow()?;
+      let view = ProofSessionPdaData::view_checked(ps_raw.as_ref())?;
+      if unlikely(view.session_active() != 0) {
+         return Err(SpammError::ProofSessionActive.into());
+      }
+   }
+
+   close_pda_return_rent(proof_session_pda, rent_recipient)
 }

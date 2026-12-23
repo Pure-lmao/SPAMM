@@ -40,7 +40,7 @@ import {
 const getIssueFreebetIxHeaderEncoder = () =>
    getStructEncoder([
       ['freebetId', getU32Encoder()],
-      ['expiry', getU32Encoder()],
+      ['expiry', getU64Encoder()],
       ['amount', getU64Encoder()],
       ['minOddsScaled', getU32BigintEncoder('minOddsScaled')],
       ['maxOddsScaled', getU32BigintEncoder('maxOddsScaled')],
@@ -52,7 +52,7 @@ const getIssueFreebetIxHeaderEncoder = () =>
 const getIssueFreebetIxHeaderDecoder = () =>
    getStructDecoder([
       ['freebetId', getU32Decoder()],
-      ['expiry', getU32Decoder()],
+      ['expiry', getU64Decoder()],
       ['amount', getU64Decoder()],
       ['minOddsScaled', getU32BigintDecoder()],
       ['maxOddsScaled', getU32BigintDecoder()],
@@ -132,7 +132,7 @@ export const getIssueFreebetIxDataDecoder = (): { decode: (data: ReadonlyUint8Ar
 const getIssueBoostIxHeaderEncoder = () =>
    getStructEncoder([
       ['boostId', getU32Encoder()],
-      ['expiry', getU32Encoder()],
+      ['expiry', getU64Encoder()],
       ['maxStake', getU64Encoder()],
       ['minOddsScaled', getU32BigintEncoder('minOddsScaled')],
       ['maxOddsScaled', getU32BigintEncoder('maxOddsScaled')],
@@ -145,7 +145,7 @@ const getIssueBoostIxHeaderEncoder = () =>
 const getIssueBoostIxHeaderDecoder = () =>
    getStructDecoder([
       ['boostId', getU32Decoder()],
-      ['expiry', getU32Decoder()],
+      ['expiry', getU64Decoder()],
       ['maxStake', getU64Decoder()],
       ['minOddsScaled', getU32BigintDecoder()],
       ['maxOddsScaled', getU32BigintDecoder()],

@@ -27,7 +27,7 @@ use super::fixtures::*;
 /// Fixed accounts before the first MM group on `fill_cashout` (through `clock_sysvar`).
 pub const FILL_CASHOUT_MM_GROUP_OFFSET: usize = 16;
 /// `fill_cashout` accounts per MM after the fixed prefix.
-pub const FILL_CASHOUT_MM_ACCOUNTS: usize = 8;
+pub const FILL_CASHOUT_MM_ACCOUNTS: usize = 9;
 
 fn system_program_id() -> Pubkey {
    mollusk_svm::program::keyed_account_for_system_program().0
@@ -82,6 +82,7 @@ pub fn fill_cashout_metas_one_mm(
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
       AccountMeta::new(mm_info_pda(), false),
+      AccountMeta::new(sys, false),
    ]
 }
 
@@ -154,6 +155,7 @@ pub fn fill_parlay_cashout_metas(
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
       AccountMeta::new(mm_info_pda(), false),
+      AccountMeta::new(sys, false),
    ];
    for mid in markets {
       m.push(AccountMeta::new_readonly(market_data_pda(mid), false));
@@ -236,6 +238,7 @@ pub fn fill_rfq_cashout_metas(
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
       AccountMeta::new(mm_info_pda(), false),
+      AccountMeta::new(sys, false),
    ]
 }
 
@@ -310,6 +313,7 @@ pub fn fill_rfq_parlay_cashout_metas(
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new(mm_collateral_ata(), false),
       AccountMeta::new(mm_info_pda(), false),
+      AccountMeta::new(sys, false),
    ];
    let _ = markets;
    m
@@ -362,12 +366,14 @@ pub fn claim_cashout_escrow_metas(
       AccountMeta::new(escrow_pda, false),
       AccountMeta::new(escrow_ata, false),
       AccountMeta::new(original_bet_pda, false),
-      AccountMeta::new_readonly(cashout_pda, false),
+      AccountMeta::new(cashout_pda, false),
       AccountMeta::new_readonly(config_pda(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(sys, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new(encumbrance_pda(), false),
+      AccountMeta::new(sys, false),
    ]
 }
 

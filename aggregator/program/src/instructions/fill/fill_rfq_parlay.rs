@@ -37,7 +37,7 @@ use crate::{
    constants::RFQ_NETWORK_DOMAIN,
    errors::SpammError,
    helpers::{
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused,
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u64, ensure_pda_unused,
       fill_helpers::{
          commit_parlay_mode0_netting, compute_liability_shortfall, create_parlay_bet_account,
          prepare_parlay_mode0_netting, require_exact_token_increase,
@@ -239,7 +239,7 @@ pub(crate) fn run_fill_rfq_parlay(
    let min_stake = min_amount_for_decimals(decimals);
    validate_amount_over_min(amount, min_stake, "fill_rfq_parlay")?;
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    if unlikely(now > parsed_ix.offer_expiry) {
       log!("fill_rfq_parlay: quote expired");
       return Err(SpammError::QuoteExpired.into());
@@ -385,7 +385,7 @@ fn cpi_fill_rfq_parlay_apply(
    amount: u64,
    gross_margin: u64,
    num_legs: usize,
-   rollback_deadline: u32,
+   rollback_deadline: u64,
    stake: &FillBetStake<'_>,
    parsed_ix: &FillRfqParlayView,
 ) -> Result<(u8, u64), ProgramError> {
@@ -507,8 +507,8 @@ fn create_parlay_bet_from_rfq_legs(
    bet_id: u64,
    amount: u64,
    filled_payout: u64,
-   now: u32,
-   rollback_deadline: u32,
+   now: u64,
+   rollback_deadline: u64,
    num_legs: usize,
    netting_mode_flags: u8,
    netted_grid_profit: u64,

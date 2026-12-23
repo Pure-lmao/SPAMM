@@ -6,7 +6,7 @@
 //! 3. Unwind each filler's encumbrance.
 //! 4. Close the bet PDA; rent to the original feepayer.
 //!
-//! Accounts: **11** then **5 × N** (`N` = `num_fillers` on the bet)
+//! Accounts: **12** then **5 × N** (`N` = `num_fillers` on the bet)
 //! 0. `signer` (signer)
 //! 1. `bet_account` (writable)
 //! 2. `bet_feepayer` (writable)
@@ -18,6 +18,7 @@
 //! 8. `cashout_escrow_pda` (readonly) — unused for this ticket (or system program)
 //! 9. `dest_encumbrance` (writable on cashout) — filling MM encumbrance when settling a cashout; ignored otherwise
 //! 10. `result_pda` (readonly) — `EventResultPda` / `MarketResultPda`, or system program if `RolledBack`
+//! 11. `event_seq_pda` (readonly) — `EventSeqPDA` for live non-`RolledBack` bets, or system program for pregame / `RolledBack`
 //!
 //! Per filler:
 //! 0. `mm_address` (readonly)
@@ -60,7 +61,7 @@ use crate::{
       PORTFOLIO_MODE_STREAMING, account_bet::BetResult,
       account_netting::apply_settle_single_netting,
       account_portfolio::{compute_single_ticket_type_hash, record_mode1_settle},
-      evaluate_result_account,
+      evaluate_result_account, verify_bet_valid_in_event_seq,
    },
 };
 
@@ -132,12 +133,16 @@ pub(crate) fn decode_settle_bet_ticket(
 }
 
 /// Resolve a single-bet (or cashout) ticket's outcome from either a live `RolledBack` stamp
-/// or the immutable `EventResultPda` / `MarketResultPda`.
+/// or the immutable `EventResultPda` / `MarketResultPda`, enforcing `EventSeqPDA` as final check
+/// for live non-`RolledBack` tickets.
 pub(crate) fn resolve_single_settle_result(
    stored_result: BetResult,
    result_pda: &AccountView,
+   event_seq_pda: &AccountView,
    market_id: &MarketId,
    side: u8,
+   event_state_sequence: u16,
+   timestamp: u64,
 ) -> Result<BetResult, ProgramError> {
    if unlikely(stored_result == BetResult::CashedOut) {
       log!("settle_bet: CashedOut is not settleable");
@@ -145,6 +150,15 @@ pub(crate) fn resolve_single_settle_result(
    }
    if stored_result == BetResult::RolledBack {
       return Ok(BetResult::RolledBack);
+   }
+   if !market_id.is_pregame {
+      verify_bet_valid_in_event_seq(
+         event_seq_pda,
+         &market_id.operator,
+         &market_id.event_id,
+         event_state_sequence,
+         timestamp,
+      )?;
    }
    evaluate_result_account(result_pda, market_id, side)
 }
@@ -197,6 +211,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       cashout_escrow_pda,
       dest_encumbrance,
       result_pda,
+      event_seq_pda,
       filler_accounts @ ..,
    ] = accounts else {
       log!("settle_bet: accounts mismatch");
@@ -219,8 +234,11 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    header.result = resolve_single_settle_result(
       header.result,
       result_pda,
+      event_seq_pda,
       &header.market_id,
       header.side,
+      header.event_state_sequence,
+      header.timestamp,
    )?;
    let num_fillers = header.num_fillers as usize;
    let fillers = unsafe {
@@ -353,6 +371,7 @@ pub(crate) fn unwind_fillers_encumbrance_after_settle(
             header.side,
             filler.amount,
             profit,
+            !header.market_id.is_pregame && !header.mode0_live_cranked,
          )?
       } else {
          if unlikely(!address_eq(filler_accounts[base + 4].address(), &SYSTEM_ID)) {

@@ -15,7 +15,7 @@ use crate::common::{
    admin, assert_program_err, assert_spamm_err, bet_pda_for, bet_token_ata,
    bootstrap_issued_freebet,
    cashout_escrow_placeholder, cashout_pda_for, claim_cashout_escrow_instruction,
-   close_netting_account_instruction, config_pda, decode_bet, decode_cashout, decode_freebet,
+   close_netting_account_instruction, config_pda, decode_bet, decode_freebet,
    encumbrance_pda, event_id_soccer, event_result_pda, expected_cashout_payment,
    fill_bet_instruction, fill_bet_instruction_mms_for, fill_bet_netting_placeholder,
    FILL_MM_GROUP_OFFSET, fill_cashout_instruction, fill_rfq_bet_instruction,
@@ -552,10 +552,10 @@ fn cashout_odds_drift_and_no_quotes() {
       &mid,
    ));
    assert!(r.program_result.is_ok(), "{:?}", r);
-   let c = decode_cashout(&env, &co);
-   let fair_high = expected_cashout_payment(10_000_000, orig_payout.max(c.payout), 40_000);
-   assert!(c.amount > 0);
-   let _ = fair_high;
+   let _ = expected_cashout_payment(10_000_000, orig_payout, 40_000);
+   crate::common::assert_account_closed_or_system_empty(&env, &bet);
+   crate::common::assert_account_closed_or_system_empty(&env, &co);
+   assert_eq!(crate::common::read_encumbrance(&env, &encumbrance_pda()), 0);
 
    let mut env = Env::new();
    env.bootstrap_default_mm_spread();

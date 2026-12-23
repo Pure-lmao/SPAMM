@@ -16,7 +16,7 @@ use pinocchio_log::log;
 use crate::{
    constants::RESULT_PDA_HOLD_OPEN_SECS,
    helpers::{
-      clock_unix_timestamp_u32, close_pda_return_rent, verify_authority, verify_clock_sysvar,
+      clock_unix_timestamp_u64, close_pda_return_rent, verify_authority, verify_clock_sysvar,
       verify_config_pda, verify_signer, verify_system_program,
    },
    state::read_result_pda_finalized_at,
@@ -41,9 +41,9 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    verify_system_program(system_program)?;
 
    let finalized_at = read_result_pda_finalized_at(result_pda)?;
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    let ready_at = finalized_at
-      .checked_add(RESULT_PDA_HOLD_OPEN_SECS)
+      .checked_add(RESULT_PDA_HOLD_OPEN_SECS as u64)
       .ok_or(ProgramError::ArithmeticOverflow)?;
    if unlikely(now < ready_at) {
       log!("close_old_result: hold-open cooldown has not elapsed");

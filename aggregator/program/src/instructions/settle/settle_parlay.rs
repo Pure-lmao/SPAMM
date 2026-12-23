@@ -41,20 +41,20 @@ use crate::{
       get_portfolio_mode,
       parlay_helpers::{
          compute_modified_cashout_parlay_settlement_from_account,
-         compute_modified_parlay_settlement_from_account,
+         compute_modified_parlay_settlement_from_account, compute_parlay_tth_from_account,
+         read_parlay_leg_settle_meta, unwind_parlay_mode0_sgp,
       },
       verify_cashout_parlay_pda, verify_config_pda, verify_mint, verify_mm_config_pda,
-      verify_mm_encumbrance_pda, verify_netting_pda, verify_parlay_pda, verify_signer,
-      verify_token_account, verify_token_program,
+      verify_mm_encumbrance_pda, verify_parlay_pda, verify_signer, verify_token_account,
+      verify_token_program,
    },
    state::{
       CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR, CASHOUT_PARLAY_ACCOUNT_SEED, CashoutParlayAccountData,
-      GridLegSpec, MM_ENCUMBRANCE_PDA_SEED, MarketId, MmEncumbrancePdaData,
-      PARLAY_BET_ACCOUNT_SEED, PORTFOLIO_MODE_STREAMING, ParlayBetAccountData, PromoType,
+      EventId, MM_ENCUMBRANCE_PDA_SEED, MmEncumbrancePdaData, PARLAY_BET_ACCOUNT_SEED,
+      PORTFOLIO_MODE_STREAMING, ParlayBetAccountData, PromoType,
       account_bet::BetResult,
-      account_netting::apply_settle_sgp_netting,
-      account_portfolio::{compute_parlay_ticket_type_hash_with, record_mode1_settle},
-      evaluate_result_account, parlay_leg_rollback_deadline,
+      account_portfolio::record_mode1_settle,
+      evaluate_result_account, verify_bet_valid_in_event_seq,
    },
 };
 
@@ -65,6 +65,7 @@ pub(crate) struct SettleParlayTicket {
    pub(crate) feepayer: Address,
    pub(crate) amount: u64,
    pub(crate) payout: u64,
+   pub(crate) timestamp: u64,
    pub(crate) promo_type: PromoType,
    pub(crate) promo_account: Address,
    pub(crate) filler_address: Address,
@@ -72,7 +73,7 @@ pub(crate) struct SettleParlayTicket {
    pub(crate) num_legs: u8,
    pub(crate) netting_mode_flags: u8,
    pub(crate) netted_grid_profit: u64,
-   pub(crate) rollback_deadline: u32,
+   pub(crate) rollback_deadline: u64,
    pub(crate) late_rolled_back_mask: u64,
    pub(crate) account_seed: &'static [u8],
    pub(crate) escrow_owner: Address,
@@ -110,6 +111,7 @@ pub(crate) fn decode_settle_parlay_ticket(
          feepayer: *h.feepayer(),
          amount: h.amount(),
          payout: h.payout(),
+         timestamp: h.timestamp(),
          promo_type: PromoType::None,
          promo_account: Address::default(),
          filler_address: *h.original_filler_address(),
@@ -134,6 +136,7 @@ pub(crate) fn decode_settle_parlay_ticket(
          feepayer: *header.feepayer(),
          amount: header.amount(),
          payout: header.payout(),
+         timestamp: header.timestamp(),
          promo_type: PromoType::own(header.promo_type()),
          promo_account: *header.promo_account(),
          filler_address: *header.filler_address(),
@@ -170,6 +173,7 @@ pub fn process<'a>(accounts: &'a mut [AccountView], data: &[u8]) -> ProgramResul
       dest_encumbrance,
       mm_netting_pda,
       result_pda,
+      event_seq_pdas @ ..,
    ] = accounts else {
       log!("settle_parlay: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -192,6 +196,7 @@ pub fn process<'a>(accounts: &'a mut [AccountView], data: &[u8]) -> ProgramResul
       Some(dest_encumbrance),
       mm_netting_pda,
       result_pda,
+      event_seq_pdas,
       data,
       false,
       None,
@@ -199,14 +204,70 @@ pub fn process<'a>(accounts: &'a mut [AccountView], data: &[u8]) -> ProgramResul
    .map(|_| ())
 }
 
+#[inline(never)]
+fn verify_parlay_live_event_seqs(
+   bet_account: &AccountView,
+   is_cashout: bool,
+   num_legs: usize,
+   timestamp: u64,
+   event_seq_pdas: &[AccountView],
+) -> ProgramResult {
+   let raw = bet_account.try_borrow()?;
+   let acc_data = raw.as_ref();
+   let mut seen_ops = [Address::default(); MAX_RFQ_PARLAY_LEGS];
+   let mut seen_eids = [EventId { event: 0, league: 0, sport: 0 }; MAX_RFQ_PARLAY_LEGS];
+   let mut seen_count = 0usize;
+
+   for leg_i in 0..num_legs {
+      // SAFETY: layout validated by caller.
+      let (mid, _side, seq, leg_res) =
+         unsafe { read_parlay_leg_settle_meta(acc_data, is_cashout, leg_i) };
+      if mid.is_pregame || leg_res == BetResult::RolledBack {
+         continue;
+      }
+      let op = mid.operator;
+      let eid = mid.event_id;
+      let mut slot = None;
+      for k in 0..seen_count {
+         if address_eq(&seen_ops[k], &op) && seen_eids[k].eq(&eid) {
+            slot = Some(k);
+            break;
+         }
+      }
+      let idx = match slot {
+         Some(k) => k,
+         None => {
+            let k = seen_count;
+            if unlikely(k >= event_seq_pdas.len()) {
+               log!("settle_parlay: missing EventSeqPDA for live leg");
+               return Err(ProgramError::NotEnoughAccountKeys);
+            }
+            seen_ops[k] = op;
+            seen_eids[k] = eid;
+            seen_count += 1;
+            k
+         }
+      };
+      verify_bet_valid_in_event_seq(&event_seq_pdas[idx], &op, &eid, seq, timestamp)?;
+   }
+   if unlikely(event_seq_pdas.len() != seen_count) {
+      log!("settle_parlay: event_seq_pdas count mismatch");
+      return Err(ProgramError::NotEnoughAccountKeys);
+   }
+   Ok(())
+}
+
 /// Resolve parlay ticket outcome from either already-folded header (`data.is_empty()`) or
-/// the 1-byte `[losing_leg_idx]` early-loss fast path using `result_pda`.
+/// the 1-byte `[losing_leg_idx]` early-loss fast path using `result_pda`, enforcing `EventSeqPDA`
+/// as the final check on live non-`RolledBack` legs.
 fn resolve_parlay_settle_result(
    bet_account: &AccountView,
    is_cashout: bool,
    stored_result: BetResult,
    num_legs: u8,
+   timestamp: u64,
    result_pda: &AccountView,
+   event_seq_pdas: &[AccountView],
    data: &[u8],
 ) -> Result<BetResult, ProgramError> {
    if unlikely(stored_result == BetResult::CashedOut) {
@@ -218,6 +279,17 @@ fn resolve_parlay_settle_result(
          log!("settle_parlay: bet is pending");
          return Err(SpammError::BetNotGraded.into());
       }
+      if stored_result != BetResult::RolledBack {
+         verify_parlay_live_event_seqs(
+            bet_account,
+            is_cashout,
+            num_legs as usize,
+            timestamp,
+            event_seq_pdas,
+         )?;
+      } else if unlikely(!event_seq_pdas.is_empty()) {
+         return Err(ProgramError::NotEnoughAccountKeys);
+      }
       return Ok(stored_result);
    }
    if unlikely(data.len() != 1) {
@@ -227,30 +299,29 @@ fn resolve_parlay_settle_result(
    if unlikely(leg_i >= num_legs as usize) {
       return Err(ProgramError::InvalidInstructionData);
    }
-   let (market_id, side, leg_result) = {
+   let (market_id, side, leg_seq, leg_result) = {
       let raw = bet_account.try_borrow()?;
-      let acc_data = raw.as_ref();
-      if is_cashout {
-         // SAFETY: `decode_settle_parlay_ticket` validated layout and `leg_i < num_legs`.
-         let leg = unsafe { CashoutParlayAccountData::leg_view_unchecked(acc_data, leg_i) };
-         (
-            MarketId::own(leg.market_id()),
-            leg.side(),
-            BetResult::own(leg.result()),
-         )
-      } else {
-         // SAFETY: `decode_settle_parlay_ticket` validated layout and `leg_i < num_legs`.
-         let leg = unsafe { ParlayBetAccountData::leg_view_unchecked(acc_data, leg_i) };
-         (
-            MarketId::own(leg.market_id()),
-            leg.side(),
-            BetResult::own(leg.result()),
-         )
-      }
+      // SAFETY: `decode_settle_parlay_ticket` validated layout and `leg_i < num_legs`.
+      unsafe { read_parlay_leg_settle_meta(raw.as_ref(), is_cashout, leg_i) }
    };
    if unlikely(leg_result == BetResult::RolledBack) {
       log!("settle_parlay: rolled back leg cannot trigger early loss");
       return Err(ProgramError::InvalidInstructionData);
+   }
+   if !market_id.is_pregame {
+      if unlikely(event_seq_pdas.len() != 1) {
+         log!("settle_parlay: early-loss live leg requires 1 EventSeqPDA");
+         return Err(ProgramError::NotEnoughAccountKeys);
+      }
+      verify_bet_valid_in_event_seq(
+         &event_seq_pdas[0],
+         &market_id.operator,
+         &market_id.event_id,
+         leg_seq,
+         timestamp,
+      )?;
+   } else if unlikely(!event_seq_pdas.is_empty()) {
+      return Err(ProgramError::NotEnoughAccountKeys);
    }
    let eval = evaluate_result_account(result_pda, &market_id, side)?;
    if unlikely(eval != BetResult::Lost) {
@@ -278,6 +349,7 @@ pub(crate) fn settle_parlay_core(
    dest_encumbrance: Option<&AccountView>,
    mm_netting_pda: &mut AccountView,
    result_pda: &AccountView,
+   event_seq_pdas: &[AccountView],
    data: &[u8],
    expect_freebet: bool,
    prechecked_ticket: Option<SettleParlayTicket>,
@@ -302,6 +374,7 @@ pub(crate) fn settle_parlay_core(
       feepayer,
       amount,
       payout,
+      timestamp,
       promo_type,
       promo_account: _promo_account,
       filler_address,
@@ -322,7 +395,9 @@ pub(crate) fn settle_parlay_core(
       is_cashout,
       bet_result,
       num_legs,
+      timestamp,
       result_pda,
+      event_seq_pdas,
       data,
    )?;
 
@@ -473,25 +548,16 @@ pub(crate) fn settle_parlay_core(
       }
       let tth = {
          let raw = bet_account.try_borrow()?;
-         let acc_data = raw.as_ref();
-         compute_parlay_ticket_type_hash_with(num_legs, |i| {
-            let (mid, side, odds) = if is_cashout {
-               // SAFETY: layout validated above.
-               let leg = unsafe { CashoutParlayAccountData::leg_view_unchecked(acc_data, i) };
-               (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
-            } else {
-               // SAFETY: layout validated above.
-               let leg = unsafe { ParlayBetAccountData::leg_view_unchecked(acc_data, i) };
-               (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
-            };
-            let leg_deadline = parlay_leg_rollback_deadline(
-               mid.is_pregame,
+         // SAFETY: layout validated above.
+         unsafe {
+            compute_parlay_tth_from_account(
+               raw.as_ref(),
+               is_cashout,
+               num_legs,
                rollback_deadline,
                late_rolled_back_mask,
-               i,
-            );
-            Ok((mid, side, leg_deadline, odds))
-         })?
+            )?
+         }
       };
       record_mode1_settle(
          mm_encumbrance_pda,
@@ -510,7 +576,7 @@ pub(crate) fn settle_parlay_core(
             is_cashout,
             num_legs,
             amount,
-            mm_address,
+            mm_address.address(),
             mm_netting_pda,
             netted_grid_profit,
          )?;
@@ -546,90 +612,4 @@ pub(crate) fn settle_parlay_core(
    close_pda_return_rent(bet_account, bet_feepayer)?;
 
    Ok((bet_result, amount, profit_paid, decimals))
-}
-
-#[inline(never)]
-fn unwind_parlay_mode0_sgp(
-   bet_account: &AccountView,
-   is_cashout: bool,
-   num_legs: usize,
-   amount: u64,
-   mm_address: &AccountView,
-   mm_netting_pda: &mut AccountView,
-   netted_grid_profit: u64,
-) -> Result<u64, ProgramError> {
-   let empty_leg = GridLegSpec {
-      sport: 0,
-      period: 0,
-      player: 0,
-      mkt: 0,
-      side: 0,
-      is_pregame: true,
-      odds_scaled: 0,
-   };
-   let mut legs = [empty_leg; MAX_RFQ_PARLAY_LEGS];
-   let mut all_pregame = true;
-   let (event_wire, period, operator, mint) = {
-      let raw = bet_account.try_borrow()?;
-      let acc_data = raw.as_ref();
-      let mut first_mid = None;
-      for i in 0..num_legs {
-         let (mid, side, odds) = if is_cashout {
-            // SAFETY: layout validated by caller.
-            let leg = unsafe { CashoutParlayAccountData::leg_view_unchecked(acc_data, i) };
-            (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
-         } else {
-            // SAFETY: layout validated by caller.
-            let leg = unsafe { ParlayBetAccountData::leg_view_unchecked(acc_data, i) };
-            (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
-         };
-         if i == 0 {
-            first_mid = Some(mid);
-         }
-         if !mid.is_pregame {
-            all_pregame = false;
-         }
-         legs[i] = GridLegSpec {
-            sport: mid.event_id.sport,
-            period: mid.period,
-            player: mid.player,
-            mkt: mid.mkt,
-            side,
-            is_pregame: mid.is_pregame,
-            odds_scaled: odds,
-         };
-      }
-      let first = first_mid.ok_or(ProgramError::InvalidAccountData)?;
-      (
-         first.event_id.as_wire_bytes(),
-         first.period,
-         first.operator,
-         first.mint,
-      )
-   };
-
-   let cancel_payout = if all_pregame { amount } else { 0 };
-   if netted_grid_profit == 0 && cancel_payout == 0 {
-      return Ok(0);
-   }
-
-   if unlikely(!verify_netting_pda(
-      mm_netting_pda,
-      mm_address,
-      &event_wire,
-      period,
-      &operator,
-      &mint,
-   )) {
-      log!("settle_parlay: invalid Mode 0 SGP netting pda");
-      return Err(ProgramError::InvalidAccountData);
-   }
-
-   apply_settle_sgp_netting(
-      mm_netting_pda,
-      period,
-      &legs[..num_legs],
-      netted_grid_profit,
-      cancel_payout,
-   )
 }

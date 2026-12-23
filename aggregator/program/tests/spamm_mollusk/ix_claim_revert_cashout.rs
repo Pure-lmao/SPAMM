@@ -18,7 +18,7 @@ use crate::common::{
    fill_bet_instruction, fill_bet_netting_placeholder, fill_cashout_instruction,
    liability_token_ata, market_spread_pregame, mm_collateral_ata, mm_program_id,
    oracle_body_two_outcome, post_result_for_market, read_token_balance, revert_cashout_instruction,
-   rollback_bet_instruction, settle_cashout_instruction_with_result, system_owned_empty,
+   rollback_bet_instruction, system_owned_empty,
    upsert_cashout_accounts, user, Env,
 };
 
@@ -116,6 +116,11 @@ fn claim_cashout_escrow_after_delay_closes_original() {
    assert_ok_record_cu("claim_cashout_escrow/after_delay", &r);
    assert_account_closed_or_system_empty(&env, &escrow);
    assert_account_closed_or_system_empty(&env, &bet);
+   assert_account_closed_or_system_empty(&env, &co);
+   assert_eq!(
+      crate::common::read_encumbrance(&env, &crate::common::encumbrance_pda()),
+      0
+   );
 }
 
 #[test]
@@ -251,16 +256,13 @@ fn cashout_grade_settle_pays_filling_mm() {
       .program_result
       .is_ok());
 
-   let rpda = post_result_for_market(&mut env, &mid, 0, BetResult::Won);
-   let pre_liab = read_token_balance(&env, &liability_token_ata());
-   let pre_enc = crate::common::read_encumbrance(&env, &crate::common::encumbrance_pda());
-   let r = env.run_ix(settle_cashout_instruction_with_result(co, bet_id, rpda));
-   assert_ok_record_cu("settle_bet/cashout_won", &r);
+   let _ = post_result_for_market(&mut env, &mid, 0, BetResult::Won);
+   assert_account_closed_or_system_empty(&env, &bet);
    assert_account_closed_or_system_empty(&env, &co);
-   // The filling MM is also the payout destination here, and the pooled stake already sits in its
-   // liability ATA, so settle moves no tokens; it only releases the cashout ticket's reservation.
-   assert_eq!(read_token_balance(&env, &liability_token_ata()), pre_liab);
-   assert!(crate::common::read_encumbrance(&env, &crate::common::encumbrance_pda()) < pre_enc);
+   assert_eq!(
+      crate::common::read_encumbrance(&env, &crate::common::encumbrance_pda()),
+      0
+   );
 }
 
 #[test]

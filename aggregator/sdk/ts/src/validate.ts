@@ -139,11 +139,11 @@ export function ensureParlayOddsProductMatches(
  * Matches on-chain: reject when `clock.unix_timestamp > offer_expiry`.
  */
 export function validateOfferExpiry(
-   offerExpiry: number,
+   offerExpiry: bigint,
    label = 'offerExpiry',
-   nowUnixSecs: number = Math.floor(Date.now() / 1000),
+   nowUnixSecs: bigint = BigInt(Math.floor(Date.now() / 1000)),
 ): void {
-   validateU32Number(offerExpiry, label);
+   validateU64(offerExpiry, label);
    if (nowUnixSecs > offerExpiry) {
       throw new RangeError(`${label} has passed (now=${nowUnixSecs}, expiry=${offerExpiry})`);
    }
@@ -394,7 +394,7 @@ export function validateFillParlayIxData(data: FillParlayIxData, label = 'fillPa
 export function validateFillRfqBetIxData(
    data: FillRfqBetIxData,
    label = 'fillRfqBet',
-   nowUnixSecs?: number,
+   nowUnixSecs?: bigint,
 ): void {
    validatePositiveU64(data.betId, `${label}.betId`);
    validateMarketId(data.marketId, `${label}.marketId`);
@@ -411,7 +411,7 @@ export function validateFillRfqBetIxData(
    validateOfferExpiry(
       data.offerExpiry,
       `${label}.offerExpiry`,
-      nowUnixSecs ?? Math.floor(Date.now() / 1000),
+      nowUnixSecs ?? BigInt(Math.floor(Date.now() / 1000)),
    );
    validateU64(data.makerSalt, `${label}.makerSalt`);
    validateU16(data.eventStateSequence, `${label}.eventStateSequence`);
@@ -434,7 +434,7 @@ export function validateFillRfqBetIxData(
 export function validateFillRfqParlayIxData(
    data: FillRfqParlayIxData,
    label = 'fillRfqParlay',
-   nowUnixSecs?: number,
+   nowUnixSecs?: bigint,
 ): void {
    validatePositiveU64(data.betId, `${label}.betId`);
    validateMinBetAmount(data.amount, `${label}.amount`);
@@ -449,7 +449,7 @@ export function validateFillRfqParlayIxData(
    validateOfferExpiry(
       data.offerExpiry,
       `${label}.offerExpiry`,
-      nowUnixSecs ?? Math.floor(Date.now() / 1000),
+      nowUnixSecs ?? BigInt(Math.floor(Date.now() / 1000)),
    );
    validateU64(data.makerSalt, `${label}.makerSalt`);
    validateU8(data.numLegs, `${label}.numLegs`);
@@ -560,14 +560,14 @@ export function validateLiveRollbackBucketSecs(
  * Matches on-chain `claim_cashout_escrow` delay check (reading `config.liveCashoutDelay`).
  */
 export function validateCashoutClaimDelay(
-   escrowTimestamp: number,
+   escrowTimestamp: bigint,
    liveCashoutDelay: number = DEFAULT_LIVE_CASHOUT_DELAY,
    label = 'cashoutClaim',
-   nowUnixSecs: number = Math.floor(Date.now() / 1000),
+   nowUnixSecs: bigint = BigInt(Math.floor(Date.now() / 1000)),
 ): void {
-   validateU32Number(escrowTimestamp, `${label}.escrowTimestamp`);
+   validateU64(escrowTimestamp, `${label}.escrowTimestamp`);
    validateU32Number(liveCashoutDelay, `${label}.liveCashoutDelay`);
-   const readyAt = escrowTimestamp + liveCashoutDelay;
+   const readyAt = escrowTimestamp + BigInt(liveCashoutDelay);
    if (nowUnixSecs < readyAt) {
       throw new RangeError(
          `${label}: delay not elapsed (now=${nowUnixSecs}, readyAt=${readyAt}, delay=${liveCashoutDelay}s)`,
@@ -709,7 +709,7 @@ export function validateFillParlayCashoutIxData(
 export function validateFillRfqCashoutIxData(
    data: FillRfqCashoutIxData,
    label = 'fillRfqCashout',
-   nowUnixSecs?: number,
+   nowUnixSecs?: bigint,
    opts?: FillCashoutValidateOpts,
 ): void {
    validateFillCashoutIxData(data, label, opts);
@@ -723,7 +723,7 @@ export function validateFillRfqCashoutIxData(
    validateOfferExpiry(
       data.offerExpiry,
       `${label}.offerExpiry`,
-      nowUnixSecs ?? Math.floor(Date.now() / 1000),
+      nowUnixSecs ?? BigInt(Math.floor(Date.now() / 1000)),
    );
    validateU64(data.makerSalt, `${label}.makerSalt`);
    if (data.signature.length !== RFQ_SIGNATURE_LEN) {
@@ -734,7 +734,7 @@ export function validateFillRfqCashoutIxData(
 export function validateFillRfqParlayCashoutIxData(
    data: FillRfqParlayCashoutIxData,
    label = 'fillRfqParlayCashout',
-   nowUnixSecs?: number,
+   nowUnixSecs?: bigint,
    opts?: FillParlayCashoutValidateOpts,
 ): void {
    validateFillParlayCashoutIxData(data, label, {
@@ -751,7 +751,7 @@ export function validateFillRfqParlayCashoutIxData(
    validateOfferExpiry(
       data.offerExpiry,
       `${label}.offerExpiry`,
-      nowUnixSecs ?? Math.floor(Date.now() / 1000),
+      nowUnixSecs ?? BigInt(Math.floor(Date.now() / 1000)),
    );
    validateU64(data.makerSalt, `${label}.makerSalt`);
    if (data.signature.length !== RFQ_SIGNATURE_LEN) {
@@ -764,7 +764,7 @@ export function validateIssueFreebetIxData(data: IssueFreebetIxData, label = 'is
    if (data.freebetId === 0) {
       throw new RangeError(`${label}.freebetId 0 is reserved for non-freebet tickets`);
    }
-   validateU32Number(data.expiry, `${label}.expiry`);
+   validateU64(data.expiry, `${label}.expiry`);
    validateMinBetAmount(data.amount, `${label}.amount`);
    validateU32Bigint(data.minOddsScaled, `${label}.minOddsScaled`);
    validateU32Bigint(data.maxOddsScaled, `${label}.maxOddsScaled`);
@@ -790,7 +790,7 @@ export function validateIssueBoostIxData(data: IssueBoostIxData, label = 'issueB
    if (data.boostId === 0) {
       throw new RangeError(`${label}.boostId 0 is reserved`);
    }
-   validateU32Number(data.expiry, `${label}.expiry`);
+   validateU64(data.expiry, `${label}.expiry`);
    validateMinBetAmount(data.maxStake, `${label}.maxStake`);
    validateU32Bigint(data.minOddsScaled, `${label}.minOddsScaled`);
    validateU32Bigint(data.maxOddsScaled, `${label}.maxOddsScaled`);

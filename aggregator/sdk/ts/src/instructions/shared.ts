@@ -37,6 +37,7 @@ import {
    encodeFillParlayCashoutIxData,
    encodeFillParlayIxData,
    encodeFillRfqBetIxData,
+   decodePostEventSeqIxData,
    encodeFillRfqCashoutIxData,
    encodeFillRfqParlayCashoutIxData,
    encodeFillRfqParlayIxData,
@@ -44,6 +45,7 @@ import {
    encodeIssueBoostIxData,
    encodeIssueFreebetIxData,
    encodeMessageIxData,
+   encodePostEventSeqIxData,
    encodeStartIslandIxData,
    encodeStepVerifyTreeIxData,
    getCreateNettingIxPayloadDecoder,
@@ -192,12 +194,13 @@ export const FILL_RFQ_CASHOUT_IX_DISCRIMINATOR = 92;
 export const FILL_RFQ_PARLAY_CASHOUT_IX_DISCRIMINATOR = 93;
 export const CLAIM_CASHOUT_ESCROW_IX_DISCRIMINATOR = 94;
 export const REVERT_CASHOUT_IX_DISCRIMINATOR = 95;
-// result PDAs & live rollbacks — 102–106
+// result PDAs, event seq, & live rollbacks — 102–107
 export const POST_EVENT_RESULT_IX_DISCRIMINATOR = 102;
 export const POST_MARKET_RESULT_IX_DISCRIMINATOR = 103;
 export const ROLLBACK_BET_IX_DISCRIMINATOR = 104;
 export const APPLY_RESULTS_TO_PARLAY_IX_DISCRIMINATOR = 105;
 export const CLOSE_OLD_RESULT_IX_DISCRIMINATOR = 106;
+export const POST_EVENT_SEQ_IX_DISCRIMINATOR = 107;
 // settle — 110–115
 export const SETTLE_BET_IX_DISCRIMINATOR = 110;
 export const SETTLE_PARLAY_IX_DISCRIMINATOR = 111;
@@ -205,15 +208,16 @@ export const SETTLE_FREEBET_IX_DISCRIMINATOR = 112;
 export const SETTLE_FREEBET_PARLAY_IX_DISCRIMINATOR = 113;
 export const SETTLE_BOOSTED_BET_IX_DISCRIMINATOR = 114;
 export const SETTLE_BOOSTED_PARLAY_IX_DISCRIMINATOR = 115;
-// Mode 0 netting PDA & vault admin — 130, 133–138
+// Mode 0 netting PDA & vault admin — 130–131, 133–138
 export const CREATE_NETTING_ACCOUNT_IX_DISCRIMINATOR = 130;
+export const CRANK_LIVE_NETTING_IX_DISCRIMINATOR = 131;
 export const CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR = 133;
 export const SET_NETTING_OPERATOR_APPROVED_IX_DISCRIMINATOR = 134;
 export const SET_VAULT_PORTFOLIO_MODE_IX_DISCRIMINATOR = 135;
 export const GROW_ACTIVE_BOOK_IX_DISCRIMINATOR = 136;
 export const COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR = 137;
 export const CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR = 138;
-// Mode 1 portfolio streaming proofs — 140–146
+// Mode 1 portfolio streaming proofs — 140–146, 151–152
 export const SNAPSHOT_PORTFOLIO_IX_DISCRIMINATOR = 140;
 export const APPLY_LOG_DELTA_IX_DISCRIMINATOR = 141;
 export const START_PROOF_SESSION_IX_DISCRIMINATOR = 142;
@@ -223,6 +227,9 @@ export const FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR = 145;
 export const ABORT_PROOF_SESSION_IX_DISCRIMINATOR = 146;
 // liability account — 150
 export const WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR = 150;
+// persistent ProofSessionPda lifecycle — 151–152
+export const GROW_PROOF_SESSION_IX_DISCRIMINATOR = 151;
+export const CLOSE_PROOF_SESSION_IX_DISCRIMINATOR = 152;
 // promo issuer admin — 160–168
 export const INIT_FREEBET_ISSUER_IX_DISCRIMINATOR = 160;
 export const REMOVE_FREEBET_ISSUER_IX_DISCRIMINATOR = 161;
@@ -241,9 +248,6 @@ export const GET_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR = 203;
 export const GET_PARLAY_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR = 204;
 // message — 220
 export const MESSAGE_IX_DISCRIMINATOR = 220;
-// temporary migrations — 250–251
-export const MIGRATE_MM_ENCUMBRANCE_IX_DISCRIMINATOR = 250;
-export const MIGRATE_CONFIG_PDA_IX_DISCRIMINATOR = 251;
 // devnet
 export const WRITE_ARBITRARY_DATA_IX_DISCRIMINATOR = 254;
 export const FORCE_CLOSE_PDA_IX_DISCRIMINATOR = 255;
@@ -434,6 +438,8 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
          }
          return concatDiscriminator(POST_MARKET_RESULT_IX_DISCRIMINATOR, p);
       }
+      case 'postEventSeq':
+         return concatDiscriminator(POST_EVENT_SEQ_IX_DISCRIMINATOR, encodePostEventSeqIxData(ix.data));
       case 'rollbackBet':
          return concatDiscriminator(ROLLBACK_BET_IX_DISCRIMINATOR, ix.legIndices);
       case 'applyResultsToParlay': {
@@ -469,6 +475,8 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
          }
          return concatDiscriminator(CREATE_NETTING_ACCOUNT_IX_DISCRIMINATOR, p);
       }
+      case 'crankLiveNetting':
+         return new Uint8Array([CRANK_LIVE_NETTING_IX_DISCRIMINATOR]);
       case 'closeNettingAccount': {
          const p = getNettingScopeIxPayloadEncoder().encode(ix.data);
          if (p.length !== NETTING_SCOPE_IX_LEN) {
@@ -521,6 +529,15 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
          return new Uint8Array([FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR]);
       case 'abortProofSession':
          return new Uint8Array([ABORT_PROOF_SESSION_IX_DISCRIMINATOR]);
+      case 'growProofSession': {
+         validateU32Number(ix.addBytes, 'growProofSession.addBytes');
+         return concatDiscriminator(
+            GROW_PROOF_SESSION_IX_DISCRIMINATOR,
+            getU32Encoder().encode(ix.addBytes),
+         );
+      }
+      case 'closeProofSession':
+         return new Uint8Array([CLOSE_PROOF_SESSION_IX_DISCRIMINATOR]);
       case 'setMmBlacklist':
          return new Uint8Array([SET_MM_BLACKLIST_IX_DISCRIMINATOR, ix.blacklisted ? 1 : 0]);
       case 'withdrawFromLiabilityAccount': {
@@ -529,10 +546,6 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
       }
       case 'message':
          return concatDiscriminator(MESSAGE_IX_DISCRIMINATOR, encodeMessageIxData(ix.message));
-      case 'migrateMmEncumbrance':
-         return new Uint8Array([MIGRATE_MM_ENCUMBRANCE_IX_DISCRIMINATOR]);
-      case 'migrateConfigPda':
-         return new Uint8Array([MIGRATE_CONFIG_PDA_IX_DISCRIMINATOR]);
       case 'writeArbitraryData': {
          return concatDiscriminator(WRITE_ARBITRARY_DATA_IX_DISCRIMINATOR, ix.data);
       }
@@ -796,6 +809,8 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
             throw new RangeError('closeOldResult: expected no payload');
          }
          return { kind: 'closeOldResult' };
+      case POST_EVENT_SEQ_IX_DISCRIMINATOR:
+         return { kind: 'postEventSeq', data: decodePostEventSeqIxData(restBytes) };
       case SETTLE_BET_IX_DISCRIMINATOR:
          if (rest.length !== 0) {
             throw new RangeError('settleBet: expected no payload');
@@ -831,6 +846,11 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
             kind: 'createNettingAccount',
             data: getCreateNettingIxPayloadDecoder().decode(restBytes),
          };
+      case CRANK_LIVE_NETTING_IX_DISCRIMINATOR:
+         if (rest.length !== 0) {
+            throw new RangeError('crankLiveNetting: expected empty payload');
+         }
+         return { kind: 'crankLiveNetting' };
       case CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR:
          if (rest.length !== NETTING_SCOPE_IX_LEN) {
             throw new RangeError(`closeNettingAccount: expected ${NETTING_SCOPE_IX_LEN} bytes`);
@@ -885,6 +905,14 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
       case ABORT_PROOF_SESSION_IX_DISCRIMINATOR:
          if (rest.length !== 0) throw new RangeError('abortProofSession: expected no payload');
          return { kind: 'abortProofSession' };
+      case GROW_PROOF_SESSION_IX_DISCRIMINATOR:
+         if (rest.length !== 4) {
+            throw new RangeError('growProofSession: expected 4 bytes');
+         }
+         return { kind: 'growProofSession', addBytes: getU32Decoder().decode(restBytes) };
+      case CLOSE_PROOF_SESSION_IX_DISCRIMINATOR:
+         if (rest.length !== 0) throw new RangeError('closeProofSession: expected no payload');
+         return { kind: 'closeProofSession' };
       case SET_MM_BLACKLIST_IX_DISCRIMINATOR:
          if (rest.length !== 1 || rest[0]! > 1) {
             throw new RangeError('setMmBlacklist: expected 1 byte (0 or 1)');
@@ -897,12 +925,6 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
          return { kind: 'withdrawFromLiabilityAccount', amount: getU64Decoder().decode(restBytes) };
       case MESSAGE_IX_DISCRIMINATOR:
          return { kind: 'message', message: decodeMessageIxData(restBytes) };
-      case MIGRATE_MM_ENCUMBRANCE_IX_DISCRIMINATOR:
-         if (rest.length !== 0) throw new RangeError('migrateMmEncumbrance: expected no payload');
-         return { kind: 'migrateMmEncumbrance' };
-      case MIGRATE_CONFIG_PDA_IX_DISCRIMINATOR:
-         if (rest.length !== 0) throw new RangeError('migrateConfigPda: expected no payload');
-         return { kind: 'migrateConfigPda' };
       case WRITE_ARBITRARY_DATA_IX_DISCRIMINATOR:
          if (rest.length === 0) {
             throw new RangeError('writeArbitraryData: expected at least one payload byte');

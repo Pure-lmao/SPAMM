@@ -154,19 +154,19 @@ The data is a packed stream of tree ops. The first byte is the tag:
 
 | Tag | Op | Payload | Size |
 | ---: | --- | --- | ---: |
-| `0` | `SplitMarket` | `local_row u8`, `leg_idx u8` | 3 |
+| `0` | `SplitMarket` | `local_row u16`, `leg_idx u8` | 4 |
 | `1` | `LeafSum` | none | 1 |
 | `2` | `LeafCliques` | `num_groups u8`, `num_groups × 32` mask bytes | `2 + 32g` |
-| `3` | `LeafEventGrid` | `local_row u8`, `leg_idx u8` | 3 |
-| `4` | `LeafEventStaircase` | `local_row u8`, `leg_idx u8` | 3 |
-| `5` | `LeafFightGrid` | `local_row u8`, `leg_idx u8` | 3 |
+| `3` | `LeafEventGrid` | `local_row u16`, `leg_idx u8` | 4 |
+| `4` | `LeafEventStaircase` | `local_row u16`, `leg_idx u8` | 4 |
+| `5` | `LeafFightGrid` | `local_row u16`, `leg_idx u8` | 4 |
 
-`local_row` is an index into the current island's `island_rows` list, not a global
+`local_row` is a `u16` index into the current island's `island_rows` list, not a global
 `BookRow` index. `leg_idx` selects a leg within that row. `LeafCliques` masks are four
-`u64` words (256 island bits) per group; `g <= MAX_CLIQUE_GROUPS = 8`.
+`u64` words (256 island bits) per group; `g <= MAX_CLIQUE_GROUPS = 16`.
 
 A `SplitMarket` pushes a frame; a leaf returns the local payoff and continues with the
-next branch. The stack is capped at `MAX_STACK_DEPTH = 24`.
+next branch. The stack is capped at `MAX_STACK_DEPTH = 48`.
 
 ## Proof-session instructions
 
@@ -181,14 +181,17 @@ next branch. The stack is capped at `MAX_STACK_DEPTH = 24`.
 | `commit_staged_deltas` | `148` | `authority` (S), `payer` (W), `mm_program`, `mm_config_pda`, `config_pda`, `mm_encumbrance_pda`, `mint`, `active_book_rows_pda` (W), `active_book_legs_pda` (W), `delta_stage_pda` (W), clock | none or `max_ops u16` |
 | `abort_delta_stage` | `149` | `authority` (S), `payer` (W), `mm_program`, `mm_config_pda`, `config_pda`, `mm_encumbrance_pda`, `mint`, `delta_stage_pda` (W), clock | none |
 | `start_proof_session` | `142` | `payer` (SW), `mm_program`, `mm_config_pda`, `config_pda`, `mm_encumbrance_pda`, `mint`, `active_book_rows_pda` (W), `proof_session_pda` (W), rent, system, clock | none |
-| `start_island` | `143` | `authority` (S), `mm_program`, `mm_config_pda`, `config_pda`, `mm_encumbrance_pda`, `mint`, `active_book_rows_pda`, `proof_session_pda` (W), clock | 10 B + `u16[]` |
+| `start_island` | `143` | `authority` (S), `mm_program`, `mm_config_pda`, `config_pda`, `mm_encumbrance_pda`, `mint`, `active_book_rows_pda`, `proof_session_pda` (W), clock | 10 B + `u16[]` (+ opt `u16[]` weights) |
 | `step_verify_tree` | `144` | see above | tree-op stream |
 | `finalize_proof_session` | `145` | `authority` (S), `payer` (W), `mm_program`, `mm_config_pda`, `config_pda`, `mm_encumbrance_pda` (W), `mint`, `active_book_rows_pda` (W), `proof_session_pda` (W), clock, system | none |
 | `abort_proof_session` | `146` | `authority` (S), `payer` (W), `mm_program`, `mm_config_pda`, `config_pda`, `mm_encumbrance_pda`, `mint`, `active_book_rows_pda` (W), `proof_session_pda` (W), clock, system | none |
+| `grow_proof_session` | `151` | `payer` (SW), `mm_program`, `mm_config_pda`, `config_pda`, `mm_encumbrance_pda`, `mint`, `active_book_rows_pda`, `proof_session_pda` (W), rent, system, clock | `add_bytes u32` |
+| `close_proof_session` | `152` | `authority` (S), `rent_recipient` (W), `mm_program`, `mm_config_pda`, `config_pda`, `mm_encumbrance_pda`, `mint`, `proof_session_pda` (W), system | none |
 
-`start_island` data: `island_cap_c u64`, `island_len u16`, then `island_len × u16` row
-indices. `island_len` must be 1–256 (`MAX_ISLAND_ROWS`), and the exact payload length is
-`10 + 2 × island_len`.
+`start_island` data: `island_cap_c u64`, `island_len u16`, `island_len × u16` row indices,
+and optionally `island_len × u16` fractional weights in bps (`1..=10_000`, defaulting to
+`10_000` when omitted). `island_len` must be 1–256 (`MAX_ISLAND_ROWS`); payload length is
+`10 + 2 × island_len` (unweighted) or `10 + 4 × island_len` (weighted).
 
 ## Proof session lifecycle
 

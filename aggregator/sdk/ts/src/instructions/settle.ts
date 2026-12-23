@@ -17,10 +17,12 @@ import {
    getAta,
    getCashoutEscrowPda,
    getConfigPda,
+   getEventSeqPda,
    getFreebetIssuerPda,
    getMmConfigPda,
    getMmEncumbrancePda,
    getNettingPda,
+   getParlayLiveEventSeqPdas,
    getResultPdaForMarket,
 } from '../helpers/index.js';
 import {
@@ -65,6 +67,10 @@ export async function getSettleBetIx(
       bet.result === BetResult.RolledBack
          ? SYSTEM_PROGRAM_ID
          : (await getResultPdaForMarket(bet.marketId))[0];
+   const eventSeqPda =
+      bet.result === BetResult.RolledBack || bet.marketId.isPregame
+         ? SYSTEM_PROGRAM_ID
+         : (await getEventSeqPda(bet.marketId.operator, bet.marketId.eventId))[0];
    const baseAccounts = [
       rs(signer),
       rw(betPda),
@@ -77,6 +83,7 @@ export async function getSettleBetIx(
       ro(cashoutEscrowPda),
       ro(SYSTEM_PROGRAM_ID),
       ro(resultPda),
+      ro(eventSeqPda),
    ];
    const fillerAccounts: { address: Address; role: AccountRole }[] = [];
    if (bet.fillers.length === 0 || bet.fillers.length !== bet.numFillers) {
@@ -152,6 +159,7 @@ export async function getSettleParlayIx(
       earlyLossLegIdx !== undefined
          ? (await getResultPdaForMarket(parlay.legs[earlyLossLegIdx]!.marketId))[0]
          : SYSTEM_PROGRAM_ID;
+   const eventSeqPdas = await getParlayLiveEventSeqPdas(parlay.legs, earlyLossLegIdx);
    const accounts = [
       rs(signer),
       rw(betPda),
@@ -169,6 +177,7 @@ export async function getSettleParlayIx(
       ro(SYSTEM_PROGRAM_ID),
       mmNettingPdaMeta,
       ro(resultPda),
+      ...eventSeqPdas.map((pda) => ro(pda)),
    ];
    return {
       programAddress: getAggregatorProgramId(),
@@ -204,6 +213,10 @@ export async function getSettleFreebetIx(
       bet.result === BetResult.RolledBack
          ? SYSTEM_PROGRAM_ID
          : (await getResultPdaForMarket(bet.marketId))[0];
+   const eventSeqPda =
+      bet.result === BetResult.RolledBack || bet.marketId.isPregame
+         ? SYSTEM_PROGRAM_ID
+         : (await getEventSeqPda(bet.marketId.operator, bet.marketId.eventId))[0];
    const baseAccounts = [
       rs(signer),
       rw(betPda),
@@ -219,6 +232,7 @@ export async function getSettleFreebetIx(
       ro(SPL_TOKEN_PROGRAM_ID),
       ro(CLOCK_ID),
       ro(resultPda),
+      ro(eventSeqPda),
    ];
    const fillerAccounts: { address: Address; role: AccountRole }[] = [];
    if (bet.fillers.length === 0 || bet.fillers.length !== bet.numFillers) {
@@ -289,6 +303,7 @@ export async function getSettleFreebetParlayIx(
       earlyLossLegIdx !== undefined
          ? (await getResultPdaForMarket(parlay.legs[earlyLossLegIdx]!.marketId))[0]
          : SYSTEM_PROGRAM_ID;
+   const eventSeqPdas = await getParlayLiveEventSeqPdas(parlay.legs, earlyLossLegIdx);
    return {
       programAddress: getAggregatorProgramId(),
       accounts: [
@@ -311,6 +326,7 @@ export async function getSettleFreebetParlayIx(
          rw(mmLiabilityAta),
          mmNettingPdaMeta,
          ro(resultPda),
+         ...eventSeqPdas.map((pda) => ro(pda)),
       ],
       data: encodeAggregatorInstructionData({ kind: 'settleFreebetParlay', earlyLossLegIdx }),
    };
@@ -343,6 +359,10 @@ export async function getSettleBoostedBetIx(
       bet.result === BetResult.RolledBack
          ? SYSTEM_PROGRAM_ID
          : (await getResultPdaForMarket(bet.marketId))[0];
+   const eventSeqPda =
+      bet.result === BetResult.RolledBack || bet.marketId.isPregame
+         ? SYSTEM_PROGRAM_ID
+         : (await getEventSeqPda(bet.marketId.operator, bet.marketId.eventId))[0];
    const baseAccounts = [
       rs(signer),
       rw(betPda),
@@ -358,6 +378,7 @@ export async function getSettleBoostedBetIx(
       ro(SPL_TOKEN_PROGRAM_ID),
       ro(CLOCK_ID),
       ro(resultPda),
+      ro(eventSeqPda),
    ];
    const fillerAccounts: { address: Address; role: AccountRole }[] = [];
    if (bet.fillers.length === 0 || bet.fillers.length !== bet.numFillers) {
@@ -428,6 +449,7 @@ export async function getSettleBoostedParlayIx(
       earlyLossLegIdx !== undefined
          ? (await getResultPdaForMarket(parlay.legs[earlyLossLegIdx]!.marketId))[0]
          : SYSTEM_PROGRAM_ID;
+   const eventSeqPdas = await getParlayLiveEventSeqPdas(parlay.legs, earlyLossLegIdx);
    return {
       programAddress: getAggregatorProgramId(),
       accounts: [
@@ -450,6 +472,7 @@ export async function getSettleBoostedParlayIx(
          rw(mmLiabilityAta),
          mmNettingPdaMeta,
          ro(resultPda),
+         ...eventSeqPdas.map((pda) => ro(pda)),
       ],
       data: encodeAggregatorInstructionData({ kind: 'settleBoostedParlay', earlyLossLegIdx }),
    };

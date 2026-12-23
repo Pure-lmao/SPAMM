@@ -27,7 +27,7 @@ pub struct FreebetAccountHeader {
    pub min_legs: u8,
    pub num_operators: u8,
    pub freebet_id: u32,
-   pub expiry: u32,
+   pub expiry: u64,
    pub min_odds_scaled: u32,
    pub max_odds_scaled: u32,
    pub amount: u64,
@@ -44,7 +44,7 @@ assert_wire_fields!(FreebetAccountHeader;
    min_legs: 1,
    num_operators: 1,
    freebet_id: 4,
-   expiry: 4,
+   expiry: 8,
    min_odds_scaled: 4,
    max_odds_scaled: 4,
    amount: 8,
@@ -76,7 +76,7 @@ pub struct FreebetAccountData {
    pub min_legs: u8,
    pub num_operators: u8,
    pub freebet_id: u32,
-   pub expiry: u32,
+   pub expiry: u64,
    pub min_odds_scaled: u32,
    pub max_odds_scaled: u32,
    pub amount: u64,
@@ -246,7 +246,7 @@ impl FreebetAccountData {
    }
 
    #[inline(always)]
-   pub fn patch_expiry(data: &mut [u8], expiry: u32) -> Result<(), ProgramError> {
+   pub fn patch_expiry(data: &mut [u8], expiry: u64) -> Result<(), ProgramError> {
       if unlikely(data.len() < FREEBET_ACCOUNT_HEADER_LEN) {
          return Err(ProgramError::InvalidAccountData);
       }

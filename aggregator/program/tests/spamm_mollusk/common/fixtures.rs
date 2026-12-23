@@ -344,6 +344,22 @@ pub fn event_result_pda(
    .0
 }
 
+pub fn event_seq_pda(
+   eid: &EventId,
+   operator: &pinocchio::Address,
+) -> Pubkey {
+   let e = eid.as_wire_bytes();
+   Pubkey::find_program_address(
+      &[
+         spamm_aggregator::state::EVENT_SEQ_SEED,
+         operator.as_ref(),
+         e.as_slice(),
+      ],
+      &agg_program_id(),
+   )
+   .0
+}
+
 pub fn market_result_pda(mid: &MarketId) -> Pubkey {
    let e = mid.event_id.as_wire_bytes();
    let player_bytes = mid.player.to_le_bytes();

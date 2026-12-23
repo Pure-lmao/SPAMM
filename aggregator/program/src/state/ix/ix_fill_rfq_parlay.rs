@@ -33,7 +33,7 @@ pub struct FillRfqParlayIxHeader {
    pub amount: u64,
    pub odds_scaled: u32,
    pub max_stake: u64,
-   pub offer_expiry: u32,
+   pub offer_expiry: u64,
    pub maker_salt: u64,
    pub num_legs: u8,
 }
@@ -43,7 +43,7 @@ assert_wire_fields!(FillRfqParlayIxHeader;
    amount: 8,
    odds_scaled: 4,
    max_stake: 8,
-   offer_expiry: 4,
+   offer_expiry: 8,
    maker_salt: 8,
    num_legs: 1,
 );
@@ -60,7 +60,7 @@ pub struct FillRfqParlayView<'a> {
    pub amount: u64,
    pub max_stake: u64,
    pub odds_scaled: u32,
-   pub offer_expiry: u32,
+   pub offer_expiry: u64,
    pub maker_salt: u64,
    pub num_legs: u8,
    pub leg_bytes: &'a [u8],
@@ -126,7 +126,7 @@ pub struct FillRfqParlayIxData {
    pub amount: u64,
    pub max_stake: u64,
    pub odds_scaled: u32,
-   pub offer_expiry: u32,
+   pub offer_expiry: u64,
    pub maker_salt: u64,
    pub num_legs: u8,
    /// Capacity buffer; only `0..num_legs` are written on the wire.

@@ -9,8 +9,9 @@ use solana_pubkey::Pubkey;
 use spamm_aggregator::instructions::{
    ABORT_DELTA_STAGE_IX_DISCRIMINATOR, ABORT_PROOF_SESSION_IX_DISCRIMINATOR,
    APPLY_LOG_DELTA_IX_DISCRIMINATOR, CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR,
-   COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR, COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR,
-   FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR, GROW_ACTIVE_BOOK_IX_DISCRIMINATOR,
+   CLOSE_PROOF_SESSION_IX_DISCRIMINATOR, COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR,
+   COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR, FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR,
+   GROW_ACTIVE_BOOK_IX_DISCRIMINATOR, GROW_PROOF_SESSION_IX_DISCRIMINATOR,
    SNAPSHOT_PORTFOLIO_IX_DISCRIMINATOR, STAGE_LOG_DELTA_IX_DISCRIMINATOR,
    START_ISLAND_IX_DISCRIMINATOR, START_PROOF_SESSION_IX_DISCRIMINATOR,
    STEP_VERIFY_TREE_IX_DISCRIMINATOR,
@@ -267,6 +268,55 @@ pub fn sync_mode1_deltas(
    }
 }
 
+pub fn grow_proof_session_instruction(
+   payer: Pubkey,
+   keys: &MmKeys,
+   add_bytes: u32,
+) -> Instruction {
+   let mut data = Vec::with_capacity(5);
+   data.push(GROW_PROOF_SESSION_IX_DISCRIMINATOR);
+   data.extend_from_slice(&add_bytes.to_le_bytes());
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &data,
+      vec![
+         AccountMeta::new(payer, true),
+         AccountMeta::new_readonly(keys.program_id, false),
+         AccountMeta::new_readonly(keys.config, false),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new_readonly(keys.encumbrance(), false),
+         AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new_readonly(keys.active_book_rows(), false),
+         AccountMeta::new(keys.proof_session(), false),
+         AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
+         AccountMeta::new_readonly(system_program_id(), false),
+         AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      ],
+   )
+}
+
+pub fn close_proof_session_instruction(
+   authority: Pubkey,
+   rent_recipient: Pubkey,
+   keys: &MmKeys,
+) -> Instruction {
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &[CLOSE_PROOF_SESSION_IX_DISCRIMINATOR],
+      vec![
+         AccountMeta::new_readonly(authority, true),
+         AccountMeta::new(rent_recipient, false),
+         AccountMeta::new_readonly(keys.program_id, false),
+         AccountMeta::new_readonly(keys.config, false),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new_readonly(keys.encumbrance(), false),
+         AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new(keys.proof_session(), false),
+         AccountMeta::new_readonly(system_program_id(), false),
+      ],
+   )
+}
+
 pub fn start_proof_session_instruction(payer: Pubkey, keys: &MmKeys) -> Instruction {
    Instruction::new_with_bytes(
       agg_program_id(),
@@ -350,7 +400,7 @@ pub fn finalize_proof_session_instruction(
          AccountMeta::new_readonly(authority, true),
          AccountMeta::new(payer, false),
          AccountMeta::new_readonly(keys.program_id, false),
-         AccountMeta::new_readonly(keys.config, false),
+         AccountMeta::new(keys.config, false),
          AccountMeta::new_readonly(config_pda(), false),
          AccountMeta::new(keys.encumbrance(), false),
          AccountMeta::new_readonly(mint_pubkey(), false),
@@ -358,6 +408,10 @@ pub fn finalize_proof_session_instruction(
          AccountMeta::new(keys.proof_session(), false),
          AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
          AccountMeta::new_readonly(system_program_id(), false),
+         AccountMeta::new_readonly(keys.mm_info(), false),
+         AccountMeta::new(keys.collateral_ata(), false),
+         AccountMeta::new(keys.liability_ata(), false),
+         AccountMeta::new_readonly(mollusk_svm_programs_token::token::ID, false),
       ],
    )
 }
@@ -388,7 +442,7 @@ pub fn abort_proof_session_instruction(
 
 /// On-chain rollback_deadline for a leg filled at fill_ts with the default config bucket:
 /// 0 for pregame, ((fill_ts / bucket) + 2) * bucket for live.
-pub fn rollback_deadline_for(market: &MarketId, fill_ts: u32) -> u32 {
+pub fn rollback_deadline_for(market: &MarketId, fill_ts: u64) -> u64 {
    if market.is_pregame {
       0
    } else {
@@ -406,7 +460,7 @@ pub fn leg_input_from_market_at(
    market: &MarketId,
    side: u8,
    odds_scaled: u32,
-   fill_ts: u32,
+   fill_ts: u64,
 ) -> MirrorLegInput {
    MirrorLegInput {
       event_id: market.event_id,
@@ -435,7 +489,7 @@ pub fn delta_add_single_at(
    side: u8,
    stake: u64,
    reserved_profit: u64,
-   fill_ts: u32,
+   fill_ts: u64,
 ) -> DeltaEvent {
    DeltaEvent::Add {
       kind: TICKET_KIND_SINGLE,
@@ -460,7 +514,7 @@ pub fn delta_remove_single_at(
    side: u8,
    stake: u64,
    reserved_profit: u64,
-   fill_ts: u32,
+   fill_ts: u64,
 ) -> DeltaEvent {
    DeltaEvent::Remove {
       kind: TICKET_KIND_SINGLE,

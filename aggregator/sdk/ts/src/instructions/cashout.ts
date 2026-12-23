@@ -23,6 +23,7 @@ import {
    getCashoutPda,
    getCashoutParlayPda,
    getConfigPda,
+   getEventSeqPda,
    getEventStatePda,
    getMmConfigPda,
    getMmEncumbrancePda,
@@ -30,6 +31,7 @@ import {
    getNettingPda,
    getMmInfoPda,
    getParlayBetPda,
+   getParlayLiveEventSeqPdas,
    getResultPdaForMarket,
 } from '../helpers/index.js';
 import {
@@ -140,6 +142,20 @@ export async function getFillCashoutIx(
       const mmLiabilityAta = await getAta(mmEncumbrancePda, mint);
       const mmTokenAta = await getAta(mmConfigPda, mint);
       const [mmInfoPda] = await getMmInfoPda(mmProgram);
+      const selfFiller = !delay
+         ? bet.fillers.find((f) => f.mmAddress === mmProgram && f.isPotentiallyNetted)
+         : undefined;
+      const mmNettingPdaMeta = selfFiller
+         ? rw((
+            await getNettingPda(
+               mmProgram,
+               marketId.eventId,
+               marketId.period,
+               marketId.operator,
+               mint,
+            ))[0],
+         )
+         : ro(SYSTEM_PROGRAM_ID);
       accounts.push(
          ro(mmProgram),
          rw(mmConfigPda),
@@ -149,6 +165,7 @@ export async function getFillCashoutIx(
          rw(mmLiabilityAta),
          rw(mmTokenAta),
          rw(mmInfoPda),
+         mmNettingPdaMeta,
       );
    }
    return {
@@ -160,7 +177,7 @@ export async function getFillCashoutIx(
 
 /**
  * **`fill_parlay_cashout`** — single-MM auction cashout of a parlay ticket.
- * Same first **17** accounts as {@link getFillCashoutIx}, then 6 MM accounts + 2 per leg.
+ * Same first **16** accounts as {@link getFillCashoutIx}, then 7 MM accounts (`mm_netting_pda` at idx 6) + 2 per leg.
  * Free liability covers as much of the quoted payment as possible; the MM CPI sends the remainder.
  *
  * @param parlay - **TS:** {@link ParlayBetAccountData} — original ticket; `parlay.feepayer` is the rent dest on full pregame close.
@@ -207,6 +224,19 @@ export async function getFillParlayCashoutIx(
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint);
    const mmTokenAta = await getAta(mmConfigPda, mint);
    const [mmInfoPda] = await getMmInfoPda(fillingMm);
+   const sgpNetted = (parlay.nettingModeFlags & NETTING_MODE_FLAG_SGP_NETTED) !== 0;
+   const firstLeg = parlay.legs[0]!.marketId;
+   const mmNettingPdaMeta = !delay && parlay.fillerAddress === fillingMm && sgpNetted
+      ? rw((
+         await getNettingPda(
+            fillingMm,
+            firstLeg.eventId,
+            firstLeg.period,
+            firstLeg.operator,
+            mint,
+         ))[0],
+      )
+      : ro(SYSTEM_PROGRAM_ID);
    const legAccounts: { address: Address; role: AccountRole }[] = [];
    for (const mid of marketIds) {
       const [marketDataPda] = await getMmMarketDataPda(fillingMm, mid);
@@ -238,6 +268,7 @@ export async function getFillParlayCashoutIx(
          rw(mmLiabilityAta),
          rw(mmTokenAta),
          rw(mmInfoPda),
+         mmNettingPdaMeta,
          ...legAccounts,
       ],
       data: encodeAggregatorInstructionData({ kind: 'fillParlayCashout', data: fill }),
@@ -294,6 +325,20 @@ export async function getFillRfqCashoutIx(
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint);
    const mmTokenAta = await getAta(mmConfigPda, mint);
    const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const selfFiller = !delay
+      ? bet.fillers.find((f) => f.mmAddress === mmProgram && f.isPotentiallyNetted)
+      : undefined;
+   const mmNettingPdaMeta = selfFiller
+      ? rw((
+         await getNettingPda(
+            mmProgram,
+            marketId.eventId,
+            marketId.period,
+            marketId.operator,
+            mint,
+         ))[0],
+      )
+      : ro(SYSTEM_PROGRAM_ID);
    return {
       programAddress: getAggregatorProgramId(),
       accounts: [
@@ -321,6 +366,7 @@ export async function getFillRfqCashoutIx(
          rw(mmLiabilityAta),
          rw(mmTokenAta),
          rw(mmInfoPda),
+         mmNettingPdaMeta,
       ],
       data: encodeAggregatorInstructionData({ kind: 'fillRfqCashout', data: fill }),
    };
@@ -329,13 +375,12 @@ export async function getFillRfqCashoutIx(
 /**
  * **`fill_rfq_parlay_cashout`** — RFQ cashout of a parlay ticket (one MM).
  *
- * Same first **18** fixed accounts as other cashouts, then **exactly 6** MM
- * accounts (program, config, encumbrance, liability ATA, MM ATA, RFQ register). No per-leg
+ * Same first **16** fixed accounts as other cashouts, then **exactly 7** MM
+ * accounts (program, config, encumbrance, liability ATA, MM ATA, RFQ register, netting PDA). No per-leg
  * market-data / event-state accounts — legs are in the signed RFQ message.
  * Signed `maxPayment` is the full cash; the MM CPI `amount_to_send` is the remainder after free liability.
  *
  * @param parlay - **TS:** {@link ParlayBetAccountData} — original ticket; `parlay.feepayer` is the rent dest on full pregame close.
- * @param origLegs - length check only (`origLegs.length` must equal `fill.numLegs`); not placed in the account list.
  */
 export async function getFillRfqParlayCashoutIx(
    fill: FillRfqParlayCashoutIxData,
@@ -379,6 +424,19 @@ export async function getFillRfqParlayCashoutIx(
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint);
    const mmTokenAta = await getAta(mmConfigPda, mint);
    const [mmInfoPda] = await getMmInfoPda(fillingMm);
+   const sgpNetted = (parlay.nettingModeFlags & NETTING_MODE_FLAG_SGP_NETTED) !== 0;
+   const firstLeg = parlay.legs[0]!.marketId;
+   const mmNettingPdaMeta = !delay && parlay.fillerAddress === fillingMm && sgpNetted
+      ? rw((
+         await getNettingPda(
+            fillingMm,
+            firstLeg.eventId,
+            firstLeg.period,
+            firstLeg.operator,
+            mint,
+         ))[0],
+      )
+      : ro(SYSTEM_PROGRAM_ID);
    return {
       programAddress: getAggregatorProgramId(),
       accounts: [
@@ -404,6 +462,7 @@ export async function getFillRfqParlayCashoutIx(
          rw(mmLiabilityAta),
          rw(mmTokenAta),
          rw(mmInfoPda),
+         mmNettingPdaMeta,
       ],
       data: encodeAggregatorInstructionData({ kind: 'fillRfqParlayCashout', data: fill }),
    };
@@ -411,16 +470,19 @@ export async function getFillRfqParlayCashoutIx(
 
 /**
  * **`claim_cashout_escrow`** — permissionless claim after `LIVE_CASHOUT_DELAY`.
+ * Also unwinds deferred live self-fill slices (closing or zeroing `cashout_pda` in place).
  *
  * @param feepayer - **TS:** `Address` — writable signer paying tx fees. **Rust:** `feepayer` (writable signer); not the rent destination.
  * @param escrow - **TS:** {@link CashoutEscrow} — decoded escrow; `escrow.feepayer` is passed as writable `rent_recipient`.
  * @param ticket - **TS:** original {@link BetAccountData} or {@link ParlayBetAccountData}; `ticket.feepayer` receives orig PDA/ATA rent on full cashout.
+ * @param mmNettingPda - Optional Mode 0 netting PDA for netted self-fills (defaults to `SYSTEM_PROGRAM_ID`).
  */
 export async function getClaimCashoutEscrowIx(
    feepayer: Address,
    escrow: CashoutEscrowAccountData,
    ticket: Pick<BetAccountData, 'feepayer'> | Pick<ParlayBetAccountData, 'feepayer'>,
    mint: Address,
+   mmNettingPda: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const user = escrow.owner;
    const userAta = await getAta(user, mint);
@@ -433,6 +495,10 @@ export async function getClaimCashoutEscrowIx(
       ? await getCashoutParlayPda(escrow.marketMaker, escrow.cashoutId)
       : await getCashoutPda(escrow.marketMaker, escrow.cashoutId);
    const [configPda] = await getConfigPda();
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(escrow.marketMaker, mint);
+   const mmNettingPdaMeta = mmNettingPda !== SYSTEM_PROGRAM_ID
+      ? rw(mmNettingPda)
+      : ro(SYSTEM_PROGRAM_ID);
    return {
       programAddress: getAggregatorProgramId(),
       accounts: [
@@ -444,12 +510,14 @@ export async function getClaimCashoutEscrowIx(
          rw(escrowPda),
          rw(escrowAta),
          rw(originalBetPda),
-         ro(cashoutPda),
+         rw(cashoutPda),
          ro(configPda),
          ro(mint),
          ro(SPL_TOKEN_PROGRAM_ID),
          ro(SYSTEM_PROGRAM_ID),
          ro(CLOCK_ID),
+         rw(mmEncumbrancePda),
+         mmNettingPdaMeta,
       ],
       data: encodeAggregatorInstructionData({ kind: 'claimCashoutEscrow' }),
    };
@@ -527,6 +595,10 @@ export async function getSettleCashoutIx(
       cashout.result === BetResult.RolledBack
          ? SYSTEM_PROGRAM_ID
          : (await getResultPdaForMarket(cashout.marketId))[0];
+   const eventSeqPda =
+      cashout.result === BetResult.RolledBack || cashout.marketId.isPregame
+         ? SYSTEM_PROGRAM_ID
+         : (await getEventSeqPda(cashout.marketId.operator, cashout.marketId.eventId))[0];
    const baseAccounts = [
       rs(signer),
       rw(cashoutPda),
@@ -539,6 +611,7 @@ export async function getSettleCashoutIx(
       ro(cashoutEscrowPda),
       rw(encumbrancePda),
       ro(resultPda),
+      ro(eventSeqPda),
    ];
    const fillerAccounts: { address: Address; role: AccountRole }[] = [];
    if (cashout.fillers.length === 0 || cashout.fillers.length !== cashout.numFillers) {
@@ -605,6 +678,7 @@ export async function getSettleCashoutParlayIx(
       earlyLossLegIdx !== undefined
          ? (await getResultPdaForMarket(cashout.legs[earlyLossLegIdx]!.marketId))[0]
          : SYSTEM_PROGRAM_ID;
+   const eventSeqPdas = await getParlayLiveEventSeqPdas(cashout.legs, earlyLossLegIdx);
    return {
       programAddress: getAggregatorProgramId(),
       accounts: [
@@ -624,6 +698,7 @@ export async function getSettleCashoutParlayIx(
          rw(destEncumbrancePda),
          mmNettingPdaMeta,
          ro(resultPda),
+         ...eventSeqPdas.map((pda) => ro(pda)),
       ],
       data: encodeAggregatorInstructionData({ kind: 'settleParlay', earlyLossLegIdx }),
    };

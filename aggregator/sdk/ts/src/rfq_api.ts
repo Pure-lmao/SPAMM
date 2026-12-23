@@ -54,7 +54,7 @@ export type RfqQuoteJson = {
    /** Combined decimal odds × ODDS_SCALE. */
    oddsScaled: string;
    /** Unix seconds; on-chain rejects after this. */
-   offerExpiry: number;
+   offerExpiry: bigint;
    /** Unique salt recorded in the MM RFQ register on fill. */
    makerSalt: string;
    /** Ed25519 signature over the canonical RFQ message (base64, 64 bytes). */
@@ -110,7 +110,7 @@ export type RfqCashoutQuoteJson = {
    /** Full cash payment the MM will pay (≤ payout removed from ticket). */
    maxPayment: string;
    /** Unix seconds; on-chain rejects after this. */
-   offerExpiry: number;
+   offerExpiry: bigint;
    /** Unique salt recorded in the MM RFQ register on fill. */
    makerSalt: string;
    /** Ed25519 signature over the canonical cashout RFQ message (base64, 64 bytes). */
@@ -156,7 +156,7 @@ export type RfqWsQuoteMessage = {
    mmProgramId: string;
    maxStake: string;
    oddsScaled: string;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: string;
    signature: string;
    /** Per-leg odds × ODDS_SCALE; length must match the request selection count. */
@@ -169,7 +169,7 @@ export type RfqWsCashoutQuoteMessage = {
    requestId: string;
    mmProgramId: string;
    maxPayment: string;
-   offerExpiry: number;
+   offerExpiry: bigint;
    makerSalt: string;
    signature: string;
 };
@@ -188,7 +188,7 @@ export type RfqWsHelloMessage = {
    /** Claimed RFQ ed25519 pubkey; must match on-chain `MmAccountConfig.rfqSigner`. */
    rfqSigner: string;
    /** Unix seconds when the MM signed; must be recent ({@link MM_HELLO_AUTH_MAX_AGE_SECS}). */
-   timestamp: number;
+   timestamp: bigint;
    /** Ed25519 signature over {@link encodeMmHelloAuthMessage} (base64, 64 bytes). */
    signature: string;
 };
@@ -215,7 +215,7 @@ export const MM_HELLO_AUTH_MAX_AGE_SECS = 60;
 export function encodeMmHelloAuthMessage(input: {
    mmProgramId: string;
    rfqSigner: string;
-   timestamp: number;
+   timestamp: bigint;
 }): Uint8Array {
    if (!Number.isInteger(input.timestamp) || input.timestamp < 0) {
       throw new RangeError('timestamp must be a non-negative integer (unix seconds)');
@@ -419,7 +419,7 @@ export function parseRfqWsQuoteMessage(raw: unknown): RfqWsQuoteMessage {
       mmProgramId,
       maxStake: requireString(raw, 'maxStake'),
       oddsScaled: requireString(raw, 'oddsScaled'),
-      offerExpiry,
+      offerExpiry: BigInt(offerExpiry),
       makerSalt: requireString(raw, 'makerSalt'),
       signature: requireString(raw, 'signature'),
       legOddsScaled,
@@ -443,7 +443,7 @@ export function parseRfqWsHelloMessage(raw: unknown): RfqWsHelloMessage {
       type: 'mm.hello',
       mmProgramId,
       rfqSigner,
-      timestamp,
+      timestamp: BigInt(timestamp),
       signature: requireString(raw, 'signature'),
    };
 }
@@ -540,7 +540,7 @@ export function parseRfqWsCashoutQuoteMessage(raw: unknown): RfqWsCashoutQuoteMe
       requestId: requireString(raw, 'requestId'),
       mmProgramId,
       maxPayment: requireString(raw, 'maxPayment'),
-      offerExpiry,
+      offerExpiry: BigInt(offerExpiry),
       makerSalt: requireString(raw, 'makerSalt'),
       signature: requireString(raw, 'signature'),
    };

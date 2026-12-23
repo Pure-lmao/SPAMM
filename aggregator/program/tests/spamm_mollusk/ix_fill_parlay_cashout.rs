@@ -69,7 +69,8 @@ fn fill_parlay_cashout_pregame_full_success() {
       &[m1, m2],
    ));
    assert_ok_record_cu("fill_parlay_cashout/pregame_full", &r);
-   assert!(env.get_account(&co).unwrap().data.len() > 0);
+   assert_eq!(env.get_account(&co).map(|a| a.data.len()).unwrap_or(0), 0);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }
 
 #[test]
@@ -203,7 +204,6 @@ fn fill_parlay_cashout_full_free_liability() {
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
    let pre_liab = read_token_balance(&env, &liability_token_ata());
    let pre_mm = read_token_balance(&env, &mm_collateral_ata());
-   let pre_enc = read_encumbrance(&env, &encumbrance_pda());
    let pre_u = read_token_balance(&env, &crate::common::user_collateral_ata());
    let payload = FillParlayCashoutIxData {
       orig_bet_id: bet_id,
@@ -231,7 +231,7 @@ fn fill_parlay_cashout_full_free_liability() {
       pre_liab - expected_c
    );
    assert_eq!(read_token_balance(&env, &mm_collateral_ata()), pre_mm);
-   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), pre_enc);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }
 
 #[test]
@@ -244,14 +244,12 @@ fn fill_parlay_cashout_partial_free_liability() {
    let combined = crate::common::uniform_parlay_combined_odds(20_000, 2);
    let expected_c = crate::common::expected_cashout_payment(stake, bd.payout, combined);
    let amount_from_liability = expected_c / 2;
-   let amount_to_send = expected_c - amount_from_liability;
    credit_liability_free(&mut env, amount_from_liability);
    let cashout_id = 9105u64;
    let co = cashout_parlay_pda_for(&mm_program_id(), cashout_id);
    upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
    let pre_liab = read_token_balance(&env, &liability_token_ata());
    let pre_mm = read_token_balance(&env, &mm_collateral_ata());
-   let pre_enc = read_encumbrance(&env, &encumbrance_pda());
    let pre_u = read_token_balance(&env, &crate::common::user_collateral_ata());
    let payload = FillParlayCashoutIxData {
       orig_bet_id: bet_id,
@@ -276,11 +274,8 @@ fn fill_parlay_cashout_partial_free_liability() {
    );
    assert_eq!(
       read_token_balance(&env, &liability_token_ata()),
-      pre_liab - amount_from_liability
+      pre_liab - expected_c
    );
-   assert_eq!(
-      read_token_balance(&env, &mm_collateral_ata()),
-      pre_mm - amount_to_send
-   );
-   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), pre_enc);
+   assert_eq!(read_token_balance(&env, &mm_collateral_ata()), pre_mm);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }

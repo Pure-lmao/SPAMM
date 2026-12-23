@@ -39,7 +39,7 @@ use pinocchio_system::ID as SYSTEM_ID;
 use crate::{
    errors::SpammError,
    helpers::{
-      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u32, ensure_pda_unused,
+      calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u64, ensure_pda_unused,
       fill_helpers::{
          compute_liability_shortfall, create_single_bet_account, require_exact_token_increase,
       },
@@ -196,7 +196,7 @@ pub(crate) fn run_fill_rfq_bet(
    let event_state_sequence = parsed.event_state_sequence;
    let odds_scaled = parsed.odds_scaled;
 
-   let now = clock_unix_timestamp_u32(clock_sysvar)?;
+   let now = clock_unix_timestamp_u64(clock_sysvar)?;
    if unlikely(now > parsed.offer_expiry) {
       log!("fill_rfq_bet: quote expired");
       return Err(SpammError::QuoteExpired.into());
@@ -322,7 +322,14 @@ pub(crate) fn run_fill_rfq_bet(
       .checked_add(gross_margin_u64)
       .ok_or(ProgramError::ArithmeticOverflow)?;
    let netting_delta: Option<u64> = if !address_eq(mm_netting_pda.address(), &SYSTEM_ID) {
-      preview_single_netting(mm_netting_pda, &market_id, side, amount, gross_margin_u64)
+      preview_single_netting(
+         mm_netting_pda,
+         &market_id,
+         side,
+         amount,
+         gross_margin_u64,
+         rollback_deadline != 0,
+      )
    } else {
       None
    };
@@ -406,6 +413,7 @@ pub(crate) fn run_fill_rfq_bet(
          side,
          amount,
          gross_margin_u64,
+         rollback_deadline != 0,
          feepayer,
          rent_sysvar,
       )?;
@@ -454,6 +462,7 @@ pub(crate) fn run_fill_rfq_bet(
       result: BetResult::Pending,
       num_fillers: 1,
       rollback_deadline,
+      mode0_live_cranked: false,
    };
    create_single_bet_account(
       feepayer,

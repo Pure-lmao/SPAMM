@@ -60,6 +60,12 @@ name = "fuzz_solvency"
 path = "tests/fuzz_solvency.rs"
 
 [dev-dependencies]
+solana-program-runtime = "=4.4.0"
+solana-bpf-loader-program = "=4.4.0"
+solana-compute-budget = "=4.4.0"
+solana-svm = "=4.4.0"
+solana-syscalls = "=4.4.0"
+solana-system-program = "=4.4.0"
 portfolio_prover = { path = "../../portfolio_prover", default-features = false, features = ["devnet"] }
 proptest = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }

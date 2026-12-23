@@ -120,7 +120,7 @@ fn settle_freebet_cancel_reinstates() {
    let fb = decode_freebet(&env, FREEBET_ID_BASIC);
    assert_eq!(fb.state, PromoState::Available);
    assert_eq!(fb.amount, STAKE);
-   assert_eq!(fb.expiry, 10 + FREEBET_REINSTATE_SECS);
+   assert_eq!(fb.expiry, 10 + FREEBET_REINSTATE_SECS as u64);
    assert_eq!(decode_issuer(&env).open_count, 1);
 }
 
@@ -143,7 +143,7 @@ fn settle_freebet_half_lost_halves_amount() {
    let fb = decode_freebet(&env, FREEBET_ID_BASIC);
    assert_eq!(fb.state, PromoState::Available);
    assert_eq!(fb.amount, STAKE / 2);
-   assert_eq!(fb.expiry, 20 + FREEBET_REINSTATE_SECS);
+   assert_eq!(fb.expiry, 20 + FREEBET_REINSTATE_SECS as u64);
 }
 
 #[test]
