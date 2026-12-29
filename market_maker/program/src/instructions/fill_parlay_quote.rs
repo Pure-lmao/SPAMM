@@ -46,6 +46,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
 
    if likely(ix_data.amount_to_send > 0) {
       transfer_mm_config_signed(
+         program_id,
          mm_config_pda,
          mm_token_account,
          liability_account,

@@ -6,7 +6,7 @@
 //! 0. `user`
 //! 1. `frontend` (readonly)
 //! 2. `clock_sysvar`
-//! 3. `mm_market_data_pda` — [`crate::mm_helpers::mm_market_data_pda_ok`]; layout `[disc u8][bump u8][u32 seq LE][u32 odds…]` (`init_market`)
+//! 3. `mm_market_data_pda` — [`crate::mm_helpers::mm_market_data_pda_ok`]; layout `[disc u8][bump u8][market_id][u32 seq LE][u32 odds…]` (`init_market`)
 //! 4. `event_state_pda` — [`crate::mm_helpers::verify_event_state`]
 //! 5. `mm_config_pda` — MM `["config"]` PDA
 //!
@@ -16,13 +16,17 @@
 //! Return data (`sol_set_return_data`): packed `max_amount` (u64 LE) + `odds_scaled` (u32 LE).
 
 use pinocchio::{AccountView, Address, hint::unlikely};
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+use pinocchio::syscalls::sol_set_return_data;
 use pinocchio_log::log;
 use zeropod::ZeroPod;
 
 use crate::{
    constants::MAX_QUOTE_STAKE_UNITS,
    instructions::quote_helpers::{odds_from_market_data_body, validate_quote_leg_context},
-   mm_helpers::{mm_config_address_ok, mm_market_data_pda_ok, verify_event_state},
+   mm_helpers::{
+      MM_MARKET_DATA_BODY_OFFSET, mm_config_address_ok, mm_market_data_pda_ok, verify_event_state,
+   },
    state::{GetQuoteIxPayload, GetQuoteReturnWire},
 };
 use spamm_aggregator::QuoteResult;
@@ -49,14 +53,13 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       }
    };
    log!(
-      "get_quote: decoded amount {} min_odds_scaled {} side {} ev_seq {} mkt {} sport {} pregame {}",
+      "get_quote: decoded amount {} min_odds_scaled {} side {} ev_seq {} mkt {} sport {}",
       parsed_data.amount,
       parsed_data.odds_scaled,
       parsed_data.side,
       parsed_data.event_state_sequence,
       parsed_data.market_id.mkt,
-      parsed_data.market_id.event_id.sport as u8,
-      parsed_data.market_id.is_pregame() as u8
+      parsed_data.market_id.event_id.sport as u8
    );
    let side = parsed_data.side;
    let market_id = parsed_data.market_id;
@@ -94,7 +97,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    let market_data = match mm_market_data_pda.try_borrow() {
-      Ok(d) if d.len() >= 6 => d,
+      Ok(d) if d.len() >= MM_MARKET_DATA_BODY_OFFSET => d,
       _ => {
          log!("get_quote: market data borrow failed or too short");
          set_get_quote_return_data(0, 0)?;
@@ -102,8 +105,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       }
    };
    log!("get_quote: market_data_len {}", market_data.len());
-   // Market data: [disc][bump][u32 seq][body]; odds start at byte 6 (`init_market`).
-   let body = &market_data[6..] as &[u8];
+   let body = &market_data[MM_MARKET_DATA_BODY_OFFSET..] as &[u8];
    log!("get_quote: body_len {} side {}", body.len(), side);
    let odds_scaled = match odds_from_market_data_body(&market_id, body, side) {
       Ok(o) => o,
@@ -141,7 +143,7 @@ fn set_get_quote_return_data(max_amount: u64, odds_scaled: u32) -> QuoteResult {
    let _ = zeropod::write(&ret, &mut out);
    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
    unsafe {
-      pinocchio::syscalls::sol_set_return_data(out.as_ptr(), out.len() as u64);
+      sol_set_return_data(out.as_ptr(), out.len() as u64);
       log!("get_quote: sol_set_return_data len {}", out.len());
    }
    #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]

@@ -81,11 +81,13 @@ export async function requestRfqQuotes(params: {
    betId: bigint;
    amount: bigint;
    selections: readonly BetSlipSelection[];
+   isNegated?: boolean;
 }): Promise<RfqHttpResponseJson> {
    const body: RfqHttpRequestJson = {
       user: String(params.user),
       betId: params.betId.toString(),
       amount: params.amount.toString(),
+      isNegated: params.isNegated ?? false,
       selections: rfqSelectionsFromSlip(params.selections),
    };
    const res = await fetch(`${LABS_DOMAIN}/api/rfq`, {
@@ -112,11 +114,13 @@ export function rfqRequestBody(params: {
    betId: bigint;
    amount: bigint;
    selections: readonly BetSlipSelection[];
+   isNegated?: boolean;
 }): RfqHttpRequestJson {
    return {
       user: String(params.user),
       betId: params.betId.toString(),
       amount: params.amount.toString(),
+      isNegated: params.isNegated ?? false,
       selections: rfqSelectionsFromSlip(params.selections),
    };
 }

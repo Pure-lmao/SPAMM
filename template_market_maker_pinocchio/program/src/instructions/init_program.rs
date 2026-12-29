@@ -3,12 +3,12 @@ use pinocchio::{
    Address, ProgramResult,
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
+use pinocchio_system::ID as SYSTEM_ID;
 
 use spamm_aggregator::{
    constants::ADDRESS_LEN,
    helpers::{
-      get_rent, verify_rent_sysvar, verify_signer, verify_system_program,
+      create_pda_account, get_rent, verify_rent_sysvar, verify_signer, verify_system_program,
    },
    readers::read_address_unchecked,
    state::{
@@ -45,8 +45,8 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Err(ProgramError::InvalidInstructionData);
    }
    if unlikely(
-      config_pda.lamports() > 0
-         || config_pda.data_len() != 0
+      config_pda.data_len() != 0
+         || !config_pda.owned_by(&SYSTEM_ID)
    ) {
       log!("init_program: accounts must be empty");
       return Err(ProgramError::InvalidAccountData);
@@ -57,15 +57,23 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Err(ProgramError::InvalidSeeds);
    }
 
-   create_pda(
-      feepayer,
-      config_pda,
-      rent_sysvar,
-      program_id,
-      MM_CONFIG_PDA_HEADER_LEN as u64,
-      MM_ACCOUNT_CONFIG_SEED,
-      config_bump,
-   )?;
+   {
+      let bump_seed = [config_bump];
+      let signer_seeds = [
+         Seed::from(MM_ACCOUNT_CONFIG_SEED),
+         Seed::from(&bump_seed as &[u8]),
+      ];
+      let signers = [Signer::from(&signer_seeds)];
+      let space = MM_CONFIG_PDA_HEADER_LEN as u64;
+      create_pda_account(
+         feepayer,
+         config_pda,
+         get_rent(rent_sysvar, space)?,
+         space,
+         program_id,
+         &signers,
+      )?;
+   }
    {
       let mut body = config_pda.try_borrow_mut()?;
       let initial = MmAccountConfig {
@@ -73,34 +81,10 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
          bump: config_bump,
          admin,
          rfq_signer,
+         allow_rfq_without_pdas: false,
       };
       zeropod::write(&initial, &mut body[..MM_CONFIG_PDA_HEADER_LEN])?;
    }
 
    Ok(())
-}
-
-fn create_pda(
-   from: &AccountView,
-   to: &AccountView,
-   rent: &AccountView,
-   owner: &Address,
-   space: u64,
-   seed: &[u8],
-   bump: u8,
-) -> ProgramResult {
-   let bump_seed = [bump];
-   let signer_seeds = [
-      Seed::from(seed),
-      Seed::from(&bump_seed as &[u8]),
-   ];
-   let signers = [Signer::from(&signer_seeds)];
-   CreateAccount {
-      from,
-      to,
-      lamports: get_rent(rent, space)?,
-      space,
-      owner,
-   }
-   .invoke_signed(&signers)
 }

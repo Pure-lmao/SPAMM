@@ -1,8 +1,8 @@
 //! Single-MM cashout of a parlay ticket.
 //!
-//! Accounts: **16** then **7 + 2 × L** (`L` = `num_legs`, 2..=20).
+//! Accounts: **17** then **7 + 2 × L** (`L` = `num_legs`, 2..=20).
 //!
-//! **Fixed (16)**
+//! **Fixed (17)**
 //! 0. `feepayer` (writable signer)
 //! 1. `frontend` (readonly; any account)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
@@ -13,12 +13,13 @@
 //! 7. `escrow_pda` (writable) — unused pregame (may be system program)
 //! 8. `escrow_ata` (writable) — unused pregame (may be system program)
 //! 9. `config_pda` (readonly)
-//! 10. `mint` (readonly)
-//! 11. `token_program` (readonly)
-//! 12. `associated_token_program` (readonly)
-//! 13. `rent_sysvar` (readonly)
-//! 14. `system_program` (readonly)
-//! 15. `clock_sysvar` (readonly)
+//! 10. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 11. `mint` (readonly)
+//! 12. `token_program` (readonly)
+//! 13. `associated_token_program` (readonly)
+//! 14. `rent_sysvar` (readonly)
+//! 15. `system_program` (readonly)
+//! 16. `clock_sysvar` (readonly)
 //!
 //! **MM (7 + 2 × L)**
 //! 0. `mm_program` (readonly)
@@ -26,7 +27,7 @@
 //! 2. `mm_encumbrance_pda` (writable)
 //! 3. `mm_liability_token_account` (writable)
 //! 4. `mm_token_account` (writable)
-//! 5. `mm_info_pda` (writable) — checked `!blacklisted`, signs fill CPI, tracks `open_cashout_tickets`
+//! 5. `mm_info_pda` (writable) — checked `!blacklisted`, signs fill CPI (`open_cashout_tickets` lives on `mm_encumbrance_pda`)
 //! 6. `mm_netting_pda` (writable) — Mode 0 SGP netting PDA if netted self-fill, else system program
 //! 7+2*i. `mm_market_data` (readonly),
 //!    `mm_event_state` (readonly) per leg *i*
@@ -42,7 +43,7 @@ use crate::{
    errors::SpammError,
    helpers::{frontend_cpi_account, 
       clock_unix_timestamp_u64, get_token_account_balance, verify_mm_config_pda, verify_mm_info_pda,
-      verify_mm_program_executable, verify_token_account,
+      verify_mm_program_executable, verify_self_program, verify_vault_mm_token_account,
       cashout_helpers::{
          accept_cashout_payment, cashout_payment_dest, cpi_get_cashout_quote_parlay, finish_cashout_parlay,
          maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow, parse_cashout_quote_return_for_mm, pay_cashout_from_free_liability,
@@ -71,23 +72,24 @@ struct ParlayCashoutIxMeta {
 
 #[inline(never)]
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-   // Fixed prefix is 16; MM accounts follow (checked later).
-   if accounts.len() < 16 {
+   // Fixed prefix is 17; MM accounts follow (checked later).
+   if accounts.len() < 17 {
       log!("fill_parlay_cashout: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    }
+   verify_self_program(&accounts[10])?;
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer: &accounts[0],
       user: &accounts[3],
       user_ata: &accounts[4],
       cashout_pda: &accounts[6],
       config_pda: &accounts[9],
-      mint: &accounts[10],
-      token_program: &accounts[11],
-      associated_token_program: &accounts[12],
-      rent_sysvar: &accounts[13],
-      system_program: &accounts[14],
-      clock_sysvar: &accounts[15],
+      mint: &accounts[11],
+      token_program: &accounts[12],
+      associated_token_program: &accounts[13],
+      rent_sysvar: &accounts[14],
+      system_program: &accounts[15],
+      clock_sysvar: &accounts[16],
       label: "fill_parlay_cashout",
    })?;
    run_fill_parlay_cashout(accounts, data)
@@ -118,12 +120,12 @@ fn validate_mm_and_ticket_for_parlay_cashout(
    ticket: &mut ParlayCashoutOrigTicket,
    snapshots_out: &mut [CashoutSnapshot; MAX_PARLAY_LEGS],
 ) -> Result<(u8, u8, ParlayCashoutIxMeta), ProgramError> {
-   let (fixed, mm_accounts) = accounts.split_at_mut(16);
+   let (fixed, mm_accounts) = accounts.split_at_mut(17);
    let ticket_feepayer = &fixed[2];
    let user = &fixed[3];
    let bet_pda = &fixed[5];
-   let mint = &fixed[10];
-   let token_program = &fixed[11];
+   let mint = &fixed[11];
+   let token_program = &fixed[12];
 
    let parsed = FillParlayCashoutIxData::decode(data)?;
    let ix_data_meta = ParlayCashoutIxMeta {
@@ -163,9 +165,6 @@ fn validate_mm_and_ticket_for_parlay_cashout(
    if !verify_mm_config_pda(mm_config, mm_program) {
       return Err(SpammError::MmNotRegistered.into());
    }
-   if !verify_token_account(false, mm_token_account, mm_config, mint, token_program, true)? {
-      return Err(ProgramError::InvalidAccountData);
-   }
    let Some(encumbrance_pda_bump) = verify_cashout_mm_encumbrance(
       mm_encumbrance_pda,
       mm_liability_token_account,
@@ -175,6 +174,16 @@ fn validate_mm_and_ticket_for_parlay_cashout(
    )? else {
       return Err(ProgramError::InvalidAccountData);
    };
+   if !verify_vault_mm_token_account(
+      false,
+      mm_token_account,
+      mm_config,
+      mm_encumbrance_pda,
+      mint,
+      token_program,
+   )? {
+      return Err(ProgramError::InvalidAccountData);
+   }
    Ok((encumbrance_pda_bump, mm_info_bump, ix_data_meta))
 }
 
@@ -188,8 +197,8 @@ fn finish_fill_parlay_cashout_after_ticket(
    ix_data_meta: ParlayCashoutIxMeta,
    snapshots: &[CashoutSnapshot],
 ) -> ProgramResult {
-   let (fixed, mm_accounts) = accounts.split_at_mut(16);
-   // Exact fixed layout (16). `config_pda` / `associated_token_program` already checked in preamble.
+   let (fixed, mm_accounts) = accounts.split_at_mut(17);
+   // Exact fixed layout (17). `config_pda` / `associated_token_program` already checked in preamble.
    let [
       feepayer,
       frontend,
@@ -201,6 +210,7 @@ fn finish_fill_parlay_cashout_after_ticket(
       escrow_pda,
       escrow_ata,
       config_pda,
+      _aggregator_program,
       mint,
       token_program,
       _associated_token_program,
@@ -266,6 +276,7 @@ fn finish_fill_parlay_cashout_after_ticket(
    let self_fill_burned = !ticket.delay && address_eq(&ticket.orig_filler, mm_program.address());
    let precomputed_grid_split = if self_fill_burned {
       Some(unwind_pregame_parlay_self_fill(
+         config_pda,
          mm_encumbrance_pda,
          mm_netting_pda,
          mm_program.address(),
@@ -433,7 +444,7 @@ fn invoke_fill_cashout_parlay_quote(
    let fill_metas = [
       InstructionAccount::new(user.address(), false, false),
       InstructionAccount::new(mm_info_pda.address(), false, true),
-      InstructionAccount::new(mm_config.address(), false, false),
+      InstructionAccount::new(mm_config.address(), true, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
       InstructionAccount::new(payment_dest.address(), true, false),
       InstructionAccount::new(mint.address(), false, false),

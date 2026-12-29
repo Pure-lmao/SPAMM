@@ -26,7 +26,7 @@ use pinocchio::{
 use pinocchio_log::log;
 
 use crate::{
-   constants::{MAX_NUMBER_OF_MMS_PROXY, MAX_PARLAY_LEGS},
+   constants::{MAX_NUMBER_OF_MMS_PROXY, MAX_PARLAY_LEGS, ODDS_SCALE},
    errors::SpammError,
    helpers::{
       set_proxy_parlay_return_data, verify_clock_sysvar, verify_mm_config_pda, frontend_cpi_account, verify_system_program,
@@ -54,6 +54,7 @@ fn invoke_get_quote_parlay_proxy(
    num_legs: usize,
    amount: u64,
    min_odds_scaled: u32,
+   is_negated: bool,
    leg_bytes: &[u8],
    user: &AccountView,
    frontend: &AccountView,
@@ -66,6 +67,7 @@ fn invoke_get_quote_parlay_proxy(
       num_legs,
       amount,
       min_odds_scaled,
+      is_negated,
       leg_bytes,
       user,
       frontend,
@@ -82,6 +84,7 @@ fn cpi_get_quote_parlay_for_proxy(
    num_legs: usize,
    amount: u64,
    min_odds_scaled: u32,
+   is_negated: bool,
    leg_bytes: &[u8],
    user: &AccountView,
    frontend: &AccountView,
@@ -104,6 +107,7 @@ fn cpi_get_quote_parlay_for_proxy(
       num_legs,
       amount,
       min_odds_scaled,
+      is_negated,
       leg_bytes,
       user,
       frontend,
@@ -138,6 +142,16 @@ fn cpi_get_quote_parlay_for_proxy(
    {
       return None;
    }
+   if is_negated && leg_odds_out[..num_legs].iter().any(|&o| o != 0) {
+      return None;
+   }
+   if !is_negated
+      && leg_odds_out[..num_legs]
+         .iter()
+         .any(|&o| o > 0 && o < ODDS_SCALE as u32)
+   {
+      return None;
+   }
 
    Some((max_amount, odds_scaled, num_legs_ret))
 }
@@ -146,6 +160,7 @@ fn cpi_get_quote_parlay_for_proxy(
 fn collect_and_set_parlay_proxy_quotes(
    amount: u64,
    min_odds_scaled: u32,
+   is_negated: bool,
    num_legs: usize,
    leg_bytes: &[u8],
    user: &AccountView,
@@ -180,6 +195,7 @@ fn collect_and_set_parlay_proxy_quotes(
          num_legs,
          amount,
          min_odds_scaled,
+         is_negated,
          leg_bytes,
          user,
          frontend,
@@ -236,6 +252,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       bet_id: _,
       amount,
       min_odds_scaled,
+      is_negated,
       num_legs: num_legs_u8,
       leg_bytes,
    } = FillParlayView::decode(data)?;
@@ -249,6 +266,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    collect_and_set_parlay_proxy_quotes(
       amount,
       min_odds_scaled,
+      is_negated,
       num_legs,
       leg_bytes,
       user,

@@ -65,13 +65,17 @@ pub struct CashoutParlayHeader {
    pub amount: u64,
    pub payout: u64,
    pub timestamp: u64,
+   pub orig_timestamp: u64,
    pub rollback_deadline: u64,
    pub late_rolled_back_mask: u64,
    pub result: BetResult,
    pub original_filler_address: Address,
    pub num_legs: u8,
+   pub is_negated: bool,
    pub netting_mode_flags: u8,
    pub netted_grid_profit: u64,
+   pub mode1_fill_seq: u64,
+   pub has_live_escrow: bool,
 }
 
 assert_wire_fields!(CashoutParlayHeader;
@@ -85,13 +89,17 @@ assert_wire_fields!(CashoutParlayHeader;
    amount: 8,
    payout: 8,
    timestamp: 8,
+   orig_timestamp: 8,
    rollback_deadline: 8,
    late_rolled_back_mask: 8,
    result: 1,
    original_filler_address: ADDRESS_LEN,
    num_legs: 1,
+   is_negated: 1,
    netting_mode_flags: 1,
    netted_grid_profit: 8,
+   mode1_fill_seq: 8,
+   has_live_escrow: 1,
 );
 
 pub const CASHOUT_PARLAY_HEADER_LEN: usize = match CashoutParlayHeader::SIZE {
@@ -119,13 +127,17 @@ pub struct CashoutParlayAccountData {
    pub amount: u64,
    pub payout: u64,
    pub timestamp: u64,
+   pub orig_timestamp: u64,
    pub rollback_deadline: u64,
    pub late_rolled_back_mask: u64,
    pub result: BetResult,
    pub original_filler_address: Address,
    pub num_legs: u8,
+   pub is_negated: bool,
    pub netting_mode_flags: u8,
    pub netted_grid_profit: u64,
+   pub mode1_fill_seq: u64,
+   pub has_live_escrow: bool,
    pub legs: [CashoutParlayLeg; MAX_RFQ_PARLAY_LEGS],
 }
 

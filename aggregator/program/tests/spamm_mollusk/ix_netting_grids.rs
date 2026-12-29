@@ -35,15 +35,16 @@ use crate::common::{
 };
 
 fn mkt_for(eid: EventId, mkt: u16, period: u8, is_pregame: bool) -> MarketId {
-   MarketId {
+   let m = MarketId {
       event_id: eid,
       player: 0,
       mkt,
       period,
-      is_pregame,
       operator: market_operator(),
       mint: mint_pubkey(),
-   }
+   };
+   crate::common::set_test_market_pregame(&m, is_pregame);
+   m
 }
 
 fn fill_netted_single(
@@ -58,7 +59,7 @@ fn fill_netted_single(
    let bet = bet_pda_for(&user(), bet_id);
    let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   let seq = if mid.is_pregame { 1 } else { 2 };
+   let seq = if crate::common::test_market_is_pregame(&mid) { 1 } else { 2 };
    let data = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -74,7 +75,7 @@ fn fill_netted_single(
    } else {
       assert!(r.program_result.is_ok(), "fill netted single {bet_id} {:?}", r);
    }
-   assert!(decode_bet(env, &bet).fillers[0].is_potentially_netted);
+   assert!(decode_bet(env, &bet).fillers[0].netting_route == 1);
    (bet, bat)
 }
 
@@ -91,7 +92,7 @@ fn fill_netted_sgp(
    let quoted: Vec<_> = legs_in
       .iter()
       .map(|(m, s, o)| {
-         let seq = if m.is_pregame { 1 } else { 2 };
+         let seq = if crate::common::test_market_is_pregame(m) { 1 } else { 2 };
          parlay_leg(*m, *s, seq, gs).with_odds(*o)
       })
       .collect();
@@ -110,6 +111,7 @@ fn fill_netted_sgp(
    let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: stake,
       max_stake: stake * 2,
@@ -441,8 +443,7 @@ fn separate_1d_staircases_live_volatility() {
 fn mode0_unapproved_operator_rejected_and_live_sgp_p_mod() {
    let mut env = Env::new();
    let eid = event_id_soccer();
-   let mut m_1x2_live = mkt_for(eid, 1, 1, false);
-   m_1x2_live.is_pregame = false;
+   let m_1x2_live = mkt_for(eid, 1, 1, false);
    let m_ou25_pre = mkt_for(eid, 1005, 1, true);
    let b3 = oracle_body_three_outcome(20_000, 20_000, 20_000);
    let b2 = oracle_body_two_outcome(30_000, 30_000);
@@ -508,6 +509,15 @@ fn mode0_unapproved_operator_rejected_and_live_sgp_p_mod() {
    let eseq = crate::common::event_seq_pda(&eid, &market_operator());
    env.upsert(eseq, system_owned_empty());
    assert!(env
+      .run_ix(crate::common::post_event_seq_instruction(
+         admin(),
+         &eid,
+         market_operator(),
+         &[(2, u64::MAX)],
+      ))
+      .program_result
+      .is_ok());
+   assert!(env
       .run_ix(crate::common::settle_bet_instruction_with_result_seq_and_netting(
          s_bet, 2501, er, eseq, np,
       ))
@@ -551,7 +561,7 @@ fn fill_netted_rfq_single(
 ) -> Pubkey {
    let bet = bet_pda_for(&user(), bet_id);
    env.upsert(bet, system_owned_empty());
-   let seq = if mid.is_pregame { 1 } else { 2 };
+   let seq = if crate::common::test_market_is_pregame(&mid) { 1 } else { 2 };
    let gs = EventGameState::zeroed();
    let sig = sign_rfq_bet_quote_with_salt(
       &user(),
@@ -581,7 +591,7 @@ fn fill_netted_rfq_single(
    let r = env.run_ix(fill_rfq_bet_instruction(&data, &sig, bet, &mid, np));
    assert!(r.program_result.is_ok(), "fill rfq netted single {bet_id} {:?}", r);
    if np != fill_bet_netting_placeholder() {
-      assert!(decode_bet(env, &bet).fillers[0].is_potentially_netted);
+      assert!(decode_bet(env, &bet).fillers[0].netting_route == 1);
    }
    bet
 }
@@ -1040,4 +1050,60 @@ fn mode0_quarter_ball_odd_partial_cashout_unwinds_to_zero() {
       mint_pubkey(),
    ));
    assert!(close_r.program_result.is_ok(), "close_netting_account {:?}", close_r);
+}
+
+#[test]
+fn mode0_grid_rejects_negated_parlay() {
+   let mut env = Env::new();
+   let eid = event_id_soccer();
+   let b3 = oracle_body_three_outcome(20_000, 20_000, 20_000);
+   let m_1x2 = mkt_for(eid, 1, 1, true);
+   let m_ou25 = mkt_for(eid, 1005, 1, true);
+   env.bootstrap_mm_with_markets(&[(m_1x2, b3.as_slice()), (m_ou25, b3.as_slice())]);
+
+   let mm = MmKeys::default_mm();
+   let np = env.create_netting_for_event_kind(&mm, &eid, 1, NettingKind::FixedScorelineGrid);
+
+   let bet_id = 2099u64;
+   let stake = 5_000_000u64;
+   let combined_odds = 13_333u32;
+   let gs = EventGameState::zeroed();
+   let quoted = [
+      parlay_leg(m_1x2, 0, 1, gs).with_odds(0),
+      parlay_leg(m_ou25, 0, 1, gs).with_odds(0),
+   ];
+   let table = parlay_legs_rfq(&quoted);
+   let mut msg = vec![0u8; spamm_aggregator::state::rfq_parlay_message_len(2)];
+   let user_addr = pinocchio::Address::new_from_array(user().to_bytes());
+   let mm_addr = pinocchio::Address::new_from_array(mm.program_id.to_bytes());
+   spamm_aggregator::state::build_rfq_parlay_message(
+      &mut msg,
+      &user_addr,
+      bet_id,
+      true,
+      2,
+      &table[..2],
+      stake * 2,
+      combined_odds,
+      RFQ_OFFER_EXPIRY,
+      1,
+      &mm_addr,
+   )
+   .unwrap();
+   let sig = crate::common::rfq::sign_rfq_message(&msg);
+   let bet = parlay_bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let data = FillRfqParlayIxData {
+      is_negated: true,
+      bet_id,
+      amount: stake,
+      max_stake: stake * 2,
+      odds_scaled: combined_odds,
+      offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
+      num_legs: 2,
+      legs: Box::new(table),
+   };
+   let r = env.run_ix(fill_rfq_parlay_instruction_for(&mm, &data, &sig, bet, np));
+   assert_spamm_err(&r, SpammError::PortfolioModeMismatch);
 }

@@ -1,8 +1,8 @@
 //! RFQ cashout of a parlay ticket.
 //!
-//! Accounts: **16** fixed + **7** MM.
+//! Accounts: **17** fixed + **7** MM.
 //!
-//! **Fixed (16)**
+//! **Fixed (17)**
 //! 0. `feepayer` (writable signer)
 //! 1. `frontend` (readonly; any account)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
@@ -13,12 +13,13 @@
 //! 7. `escrow_pda` (writable) — unused pregame (may be system program)
 //! 8. `escrow_ata` (writable) — unused pregame (may be system program)
 //! 9. `config_pda` (readonly)
-//! 10. `mint` (readonly)
-//! 11. `token_program` (readonly)
-//! 12. `associated_token_program` (readonly)
-//! 13. `rent_sysvar` (readonly)
-//! 14. `system_program` (readonly)
-//! 15. `clock_sysvar` (readonly)
+//! 10. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 11. `mint` (readonly)
+//! 12. `token_program` (readonly)
+//! 13. `associated_token_program` (readonly)
+//! 14. `rent_sysvar` (readonly)
+//! 15. `system_program` (readonly)
+//! 16. `clock_sysvar` (readonly)
 //!
 //! **MM (7)**
 //! 0. `mm_program` (readonly)
@@ -49,7 +50,7 @@ use crate::{
          verify_cashout_fill_preamble, verify_cashout_mm_encumbrance, verify_ticket_feepayer,
       },
       clock_unix_timestamp_u64, get_token_account_balance, verify_mm_config_pda, verify_mm_info_pda,
-      verify_mm_program_executable, verify_token_account,
+      verify_mm_program_executable, verify_self_program, verify_vault_mm_token_account,
    },
    rfq_verify::verify_rfq_ed25519_signature_parts,
    state::{
@@ -74,22 +75,23 @@ struct RfqParlayCashoutIxMeta {
 
 #[inline(never)]
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-   if accounts.len() < 16 {
+   if accounts.len() < 17 {
       log!("fill_rfq_parlay_cashout: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    }
+   verify_self_program(&accounts[10])?;
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer: &accounts[0],
       user: &accounts[3],
       user_ata: &accounts[4],
       cashout_pda: &accounts[6],
       config_pda: &accounts[9],
-      mint: &accounts[10],
-      token_program: &accounts[11],
-      associated_token_program: &accounts[12],
-      rent_sysvar: &accounts[13],
-      system_program: &accounts[14],
-      clock_sysvar: &accounts[15],
+      mint: &accounts[11],
+      token_program: &accounts[12],
+      associated_token_program: &accounts[13],
+      rent_sysvar: &accounts[14],
+      system_program: &accounts[15],
+      clock_sysvar: &accounts[16],
       label: "fill_rfq_parlay_cashout",
    })?;
    run_fill_rfq_parlay_cashout(accounts, data)
@@ -99,7 +101,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 #[inline(never)]
 fn run_fill_rfq_parlay_cashout(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let now = {
-      let clock_sysvar = accounts.get(15).ok_or(ProgramError::NotEnoughAccountKeys)?;
+      let clock_sysvar = accounts.get(16).ok_or(ProgramError::NotEnoughAccountKeys)?;
       clock_unix_timestamp_u64(clock_sysvar)?
    };
    let mut ticket = ParlayCashoutOrigTicket::blank();
@@ -126,12 +128,12 @@ fn decode_validate_rfq_parlay_cashout(
    ticket: &mut ParlayCashoutOrigTicket,
    snapshots_out: &mut [CashoutSnapshot; MAX_RFQ_PARLAY_LEGS],
 ) -> Result<(u8, u8, RfqParlayCashoutIxMeta), ProgramError> {
-   let (fixed, mm_rest) = accounts.split_at_mut(16);
+   let (fixed, mm_rest) = accounts.split_at_mut(17);
    let ticket_feepayer = &fixed[2];
    let user = &fixed[3];
    let bet_pda = &fixed[5];
-   let mint = &fixed[10];
-   let token_program = &fixed[11];
+   let mint = &fixed[11];
+   let token_program = &fixed[12];
 
    let (parsed, sig) = FillRfqParlayCashoutIxData::decode_with_signature(data)?;
    let ix_data_meta = RfqParlayCashoutIxMeta {
@@ -171,9 +173,6 @@ fn decode_validate_rfq_parlay_cashout(
       return Err(SpammError::MmNotRegistered.into());
    }
    let mm_info_bump = verify_mm_info_pda(mm_info_pda, mm_program, true)?;
-   if !verify_token_account(false, mm_token_account, mm_config, mint, token_program, true)? {
-      return Err(ProgramError::InvalidAccountData);
-   }
    let Some(encumbrance_pda_bump) = verify_cashout_mm_encumbrance(
       mm_encumbrance_pda,
       mm_liability_token_account,
@@ -183,6 +182,16 @@ fn decode_validate_rfq_parlay_cashout(
    )? else {
       return Err(ProgramError::InvalidAccountData);
    };
+   if !verify_vault_mm_token_account(
+      false,
+      mm_token_account,
+      mm_config,
+      mm_encumbrance_pda,
+      mint,
+      token_program,
+   )? {
+      return Err(ProgramError::InvalidAccountData);
+   }
    if parsed.offer_expiry < now {
       return Err(SpammError::QuoteExpired.into());
    }
@@ -218,9 +227,8 @@ fn finish_rfq_parlay_cashout_after_ticket(
    meta: RfqParlayCashoutIxMeta,
    snapshots: &[CashoutSnapshot],
 ) -> ProgramResult {
-   let (fixed, mm_rest) = accounts.split_at_mut(16);
-   // Exact fixed layout (16). Prefixed slots already checked in preamble / unused on this path.
-   #[allow(unused_variables)]
+   let (fixed, mm_rest) = accounts.split_at_mut(17);
+   // Exact fixed layout (17). Prefixed slots already checked in preamble / unused on this path.
    let [
       feepayer,
       frontend,
@@ -232,12 +240,13 @@ fn finish_rfq_parlay_cashout_after_ticket(
       escrow_pda,
       escrow_ata,
       config_pda,
+      _aggregator_program,
       mint,
       token_program,
-      associated_token_program,
+      _associated_token_program,
       rent_sysvar,
       system_program,
-      clock_sysvar,
+      _clock_sysvar,
    ] = fixed else {
       return Err(ProgramError::NotEnoughAccountKeys);
    };
@@ -279,6 +288,7 @@ fn finish_rfq_parlay_cashout_after_ticket(
    let self_fill_burned = !ticket.delay && address_eq(&ticket.orig_filler, mm_program.address());
    let precomputed_grid_split = if self_fill_burned {
       Some(unwind_pregame_parlay_self_fill(
+         config_pda,
          mm_encumbrance_pda,
          mm_netting_pda,
          mm_program.address(),
@@ -371,7 +381,7 @@ fn invoke_fill_rfq_parlay_cashout_mm(
       InstructionAccount::new(user.address(), false, false),
       InstructionAccount::new(frontend.address(), false, false),
       InstructionAccount::new(mm_info_pda.address(), false, true),
-      InstructionAccount::new(mm_config.address(), false, false),
+      InstructionAccount::new(mm_config.address(), true, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
       InstructionAccount::new(payment_dest.address(), true, false),
       InstructionAccount::new(mint.address(), false, false),
@@ -403,20 +413,22 @@ fn invoke_fill_rfq_parlay_cashout_mm(
    )
 }
 
-/// Legs wire lives on the program heap (Solana) / BSS scratch (host) so this frame stays under 4KiB.
+const RFQ_CASHOUT_PARLAY_LEGS_BUF_LEN: usize = MAX_RFQ_PARLAY_LEGS * PARLAY_LEG_QUOTED_LEN;
+
+/// Legs wire lives on the program heap (Solana) / caller-owned buffer (host) so the SBF frame stays under 4KiB.
 #[inline(always)]
-fn rfq_cashout_parlay_legs_scratch() -> &'static mut [u8] {
-   const LEN: usize = MAX_RFQ_PARLAY_LEGS * PARLAY_LEG_QUOTED_LEN;
+fn rfq_cashout_parlay_legs_scratch<'a>(
+   #[cfg_attr(target_os = "solana", allow(unused_variables))] host_buf: &'a mut [u8],
+) -> &'a mut [u8] {
    #[cfg(target_os = "solana")]
    {
       // Program heap base (`no_allocator!` / bump region). Safe: verify finishes before any CPI.
       const HEAP: usize = 0x300000000;
-      unsafe { core::slice::from_raw_parts_mut(HEAP as *mut u8, LEN) }
+      unsafe { core::slice::from_raw_parts_mut(HEAP as *mut u8, RFQ_CASHOUT_PARLAY_LEGS_BUF_LEN) }
    }
    #[cfg(not(target_os = "solana"))]
    {
-      static mut SCRATCH: [u8; LEN] = [0u8; LEN];
-      unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) }
+      host_buf
    }
 }
 
@@ -448,11 +460,16 @@ fn verify_rfq_parlay_cashout_sig(
       orig_payout: ticket.orig_payout,
       orig_timestamp: ticket.orig_timestamp,
       mm_program_id: *mm_program,
+      is_negated: ticket.is_negated,
       num_legs: parsed.num_legs,
    }
    .write_header(&mut header)?;
 
-   let legs_out = rfq_cashout_parlay_legs_scratch();
+   #[cfg(target_os = "solana")]
+   let mut host_buf = [];
+   #[cfg(not(target_os = "solana"))]
+   let mut host_buf = [0u8; RFQ_CASHOUT_PARLAY_LEGS_BUF_LEN];
+   let legs_out = rfq_cashout_parlay_legs_scratch(&mut host_buf);
    {
       let raw = bet_pda.try_borrow()?;
       for i in 0..n {

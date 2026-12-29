@@ -36,6 +36,17 @@ fn deregister_metas(
 
 fn close_default_mint_vault(env: &mut Env) {
    let sys = mollusk_svm::program::keyed_account_for_system_program().0;
+   let mm = crate::common::MmKeys::default_mm();
+   for pda in [
+      mm.active_book_rows(),
+      mm.active_book_legs(),
+      mm.proof_session(),
+      mm.delta_stage(),
+   ] {
+      if env.get_account(&pda).is_none() {
+         env.upsert(pda, crate::common::system_owned_empty());
+      }
+   }
    let ix = env.agg_ix(
       5,
       vec![],
@@ -53,6 +64,10 @@ fn close_default_mint_vault(env: &mut Env) {
          AccountMeta::new_readonly(associated_token::ID, false),
          AccountMeta::new_readonly(sys, false),
          AccountMeta::new(mm_info_pda(), false),
+         AccountMeta::new(mm.active_book_rows(), false),
+         AccountMeta::new(mm.active_book_legs(), false),
+         AccountMeta::new(mm.proof_session(), false),
+         AccountMeta::new(mm.delta_stage(), false),
       ],
    );
    let r = env.run_ix(ix);
@@ -165,4 +180,219 @@ fn deregister_mm_nonempty_ix_data() {
    let dereg = env.agg_ix(3, vec![1], deregister_metas(admin(), mm_admin(), true, false));
    let r = env.run_ix(dereg);
    assert_program_err(&r, solana_program_error::ProgramError::InvalidInstructionData);
+}
+
+fn close_mm_mint_vault_ix(env: &Env, mm: &crate::common::MmKeys) -> solana_instruction::Instruction {
+   let sys = mollusk_svm::program::keyed_account_for_system_program().0;
+   env.agg_ix(
+      5,
+      vec![],
+      vec![
+         AccountMeta::new(mm_admin(), true),
+         AccountMeta::new(mm_admin(), false),
+         AccountMeta::new_readonly(mm_program_id(), false),
+         AccountMeta::new_readonly(mm_config_pda(), false),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new(encumbrance_pda(), false),
+         AccountMeta::new(liability_token_ata(), false),
+         AccountMeta::new(mm_collateral_ata(), false),
+         AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new_readonly(token::ID, false),
+         AccountMeta::new_readonly(associated_token::ID, false),
+         AccountMeta::new_readonly(sys, false),
+         AccountMeta::new(mm_info_pda(), false),
+         AccountMeta::new(mm.active_book_rows(), false),
+         AccountMeta::new(mm.active_book_legs(), false),
+         AccountMeta::new(mm.proof_session(), false),
+         AccountMeta::new(mm.delta_stage(), false),
+      ],
+   )
+}
+
+#[test]
+fn close_mm_mint_vault_closes_open_idle_proof_session_and_delta_stage() {
+   use spamm_aggregator::state::{
+      DELTA_STAGE_DISCRIMINATOR, DELTA_STAGE_HEADER_LEN, DeltaStageHeader,
+      PROOF_SESSION_DISCRIMINATOR, ProofSessionPdaData, proof_session_len_for_rows,
+   };
+
+   let mut env = Env::new();
+   env.bootstrap_mm_registered();
+   let mm = crate::common::MmKeys::default_mm();
+
+   let (_, ps_bump) = solana_pubkey::Pubkey::find_program_address(
+      &[b"proof_session", mm.program_id.as_ref(), mint_pubkey().as_ref()],
+      &crate::common::agg_program_id(),
+   );
+   let (_, ds_bump) = solana_pubkey::Pubkey::find_program_address(
+      &[b"delta_stage", mm.program_id.as_ref(), mint_pubkey().as_ref()],
+      &crate::common::agg_program_id(),
+   );
+
+   let mm_admin_addr = pinocchio::Address::new_from_array(mm_admin().to_bytes());
+   let mut ps_data = vec![0u8; proof_session_len_for_rows(0)];
+   {
+      let v = ProofSessionPdaData::view_checked_mut(&mut ps_data).unwrap();
+      v.set_discriminator(PROOF_SESSION_DISCRIMINATOR).unwrap();
+      v.set_bump(ps_bump).unwrap();
+      v.set_session_active(0).unwrap();
+      v.set_payer(mm_admin_addr).unwrap();
+   }
+   let mut ds_data = vec![0u8; DELTA_STAGE_HEADER_LEN];
+   {
+      let v = DeltaStageHeader::view_checked_mut(&mut ds_data).unwrap();
+      v.set_discriminator(DELTA_STAGE_DISCRIMINATOR).unwrap();
+      v.set_bump(ds_bump).unwrap();
+      v.set_payer(mm_admin_addr).unwrap();
+   }
+
+   let ps_rent = 5_000_000u64;
+   let ds_rent = 3_000_000u64;
+   env.upsert(mm.active_book_rows(), crate::common::system_owned_empty());
+   env.upsert(mm.active_book_legs(), crate::common::system_owned_empty());
+   env.upsert(
+      mm.proof_session(),
+      solana_account::Account {
+         lamports: ps_rent,
+         data: ps_data,
+         owner: crate::common::agg_program_id(),
+         executable: false,
+         rent_epoch: 0,
+      },
+   );
+   env.upsert(
+      mm.delta_stage(),
+      solana_account::Account {
+         lamports: ds_rent,
+         data: ds_data,
+         owner: crate::common::agg_program_id(),
+         executable: false,
+         rent_epoch: 0,
+      },
+   );
+
+   let admin_before = env.get_account(&mm_admin()).unwrap().lamports;
+   let r = env.run_ix(close_mm_mint_vault_ix(&env, &mm));
+   assert!(r.program_result.is_ok(), "close_mm_mint_vault failed: {:?}", r);
+
+   crate::common::assert_account_closed_or_system_empty(&env, &mm.proof_session());
+   crate::common::assert_account_closed_or_system_empty(&env, &mm.delta_stage());
+   let admin_after = env.get_account(&mm_admin()).unwrap().lamports;
+   assert!(
+      admin_after >= admin_before + ps_rent + ds_rent,
+      "mm_admin should receive proof_session and delta_stage rent (before={admin_before}, after={admin_after})"
+   );
+}
+
+#[test]
+fn close_mm_mint_vault_rejects_active_proof_session() {
+   use spamm_aggregator::errors::SpammError;
+   use spamm_aggregator::state::{
+      PROOF_SESSION_DISCRIMINATOR, ProofSessionPdaData, proof_session_len_for_rows,
+   };
+
+   let mut env = Env::new();
+   env.bootstrap_mm_registered();
+   let mm = crate::common::MmKeys::default_mm();
+
+   let (_, ps_bump) = solana_pubkey::Pubkey::find_program_address(
+      &[b"proof_session", mm.program_id.as_ref(), mint_pubkey().as_ref()],
+      &crate::common::agg_program_id(),
+   );
+   let mut ps_data = vec![0u8; proof_session_len_for_rows(0)];
+   {
+      let v = ProofSessionPdaData::view_checked_mut(&mut ps_data).unwrap();
+      v.set_discriminator(PROOF_SESSION_DISCRIMINATOR).unwrap();
+      v.set_bump(ps_bump).unwrap();
+      v.set_session_active(1).unwrap();
+   }
+
+   env.upsert(mm.active_book_rows(), crate::common::system_owned_empty());
+   env.upsert(mm.active_book_legs(), crate::common::system_owned_empty());
+   env.upsert(
+      mm.proof_session(),
+      solana_account::Account {
+         lamports: 5_000_000,
+         data: ps_data,
+         owner: crate::common::agg_program_id(),
+         executable: false,
+         rent_epoch: 0,
+      },
+   );
+   env.upsert(mm.delta_stage(), crate::common::system_owned_empty());
+
+   let r = env.run_ix(close_mm_mint_vault_ix(&env, &mm));
+   crate::common::assert_spamm_err(&r, SpammError::ProofSessionActive);
+}
+
+/// Regression [H-02]: `close_mm_mint_vault` must not let `mm_admin` sweep rent from a
+/// `ProofSessionPda` or `DeltaStagePda` funded by a different `payer` (e.g. aggregator `admin`).
+#[test]
+fn close_mm_mint_vault_rejects_foreign_payer_proof_session_and_delta_stage() {
+   use solana_program_error::ProgramError;
+   use spamm_aggregator::state::{
+      DELTA_STAGE_DISCRIMINATOR, DELTA_STAGE_HEADER_LEN, DeltaStageHeader,
+      PROOF_SESSION_DISCRIMINATOR, ProofSessionPdaData, proof_session_len_for_rows,
+   };
+
+   let mut env = Env::new();
+   env.bootstrap_mm_registered();
+   let mm = crate::common::MmKeys::default_mm();
+   let foreign_payer = pinocchio::Address::new_from_array(crate::common::admin().to_bytes());
+
+   let (_, ps_bump) = solana_pubkey::Pubkey::find_program_address(
+      &[b"proof_session", mm.program_id.as_ref(), mint_pubkey().as_ref()],
+      &crate::common::agg_program_id(),
+   );
+   let (_, ds_bump) = solana_pubkey::Pubkey::find_program_address(
+      &[b"delta_stage", mm.program_id.as_ref(), mint_pubkey().as_ref()],
+      &crate::common::agg_program_id(),
+   );
+
+   // Foreign payer on ProofSessionPda -> rejected.
+   let mut ps_data = vec![0u8; proof_session_len_for_rows(0)];
+   {
+      let v = ProofSessionPdaData::view_checked_mut(&mut ps_data).unwrap();
+      v.set_discriminator(PROOF_SESSION_DISCRIMINATOR).unwrap();
+      v.set_bump(ps_bump).unwrap();
+      v.set_session_active(0).unwrap();
+      v.set_payer(foreign_payer).unwrap();
+   }
+   env.upsert(mm.active_book_rows(), crate::common::system_owned_empty());
+   env.upsert(mm.active_book_legs(), crate::common::system_owned_empty());
+   env.upsert(
+      mm.proof_session(),
+      solana_account::Account {
+         lamports: 5_000_000,
+         data: ps_data,
+         owner: crate::common::agg_program_id(),
+         executable: false,
+         rent_epoch: 0,
+      },
+   );
+   env.upsert(mm.delta_stage(), crate::common::system_owned_empty());
+   let r_ps = env.run_ix(close_mm_mint_vault_ix(&env, &mm));
+   crate::common::assert_program_err(&r_ps, ProgramError::IncorrectAuthority);
+
+   // Foreign payer on DeltaStagePda -> rejected.
+   let mut ds_data = vec![0u8; DELTA_STAGE_HEADER_LEN];
+   {
+      let v = DeltaStageHeader::view_checked_mut(&mut ds_data).unwrap();
+      v.set_discriminator(DELTA_STAGE_DISCRIMINATOR).unwrap();
+      v.set_bump(ds_bump).unwrap();
+      v.set_payer(foreign_payer).unwrap();
+   }
+   env.upsert(mm.proof_session(), crate::common::system_owned_empty());
+   env.upsert(
+      mm.delta_stage(),
+      solana_account::Account {
+         lamports: 3_000_000,
+         data: ds_data,
+         owner: crate::common::agg_program_id(),
+         executable: false,
+         rent_epoch: 0,
+      },
+   );
+   let r_ds = env.run_ix(close_mm_mint_vault_ix(&env, &mm));
+   crate::common::assert_program_err(&r_ds, ProgramError::IncorrectAuthority);
 }

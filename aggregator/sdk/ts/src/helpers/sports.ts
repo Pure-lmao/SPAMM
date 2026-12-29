@@ -7,14 +7,14 @@ import {
    MMA_FIGHT_GRID_CELLS,
    TENNIS_GAMES_PERIOD_MAX,
    TENNIS_GAMES_PERIOD_MIN,
-} from '../constants.js';
+} from '../constants';
 import {
    NettingKind,
    Sport,
    SportFamily,
    type FightOutcome,
    type MarketId,
-} from '../types.js';
+} from '../types';
 
 export function sportFamily(sport: Sport, period: number): SportFamily {
    switch (sport) {

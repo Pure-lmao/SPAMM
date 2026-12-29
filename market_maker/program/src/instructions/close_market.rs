@@ -8,12 +8,9 @@
 //!
 //! Instruction `data`: `market_id` wire (`MarketId::WIRE_SIZE` bytes).
 
-use pinocchio::{
-   AccountView, Address, ProgramResult, address::address_eq,
-   error::ProgramError, hint::unlikely,
-};
+use pinocchio::{AccountView, Address, ProgramResult, error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
-use crate::mm_helpers::{find_market_data_pda_from_wire, verify_mm_config_auth};
+use crate::mm_helpers::{mm_market_data_wire_ok, verify_mm_config_auth};
 use crate::state::decode_close_market_wire;
 use spamm_aggregator::helpers::close_pda_return_rent;
 use spamm_aggregator::helpers::{verify_signer, verify_system_program};
@@ -37,19 +34,8 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    verify_system_program(system_program)?;
    verify_mm_config_auth(auth, config_pda, program_id)?;
 
-   if unlikely(!mm_market_data_pda.owned_by(program_id)) {
-      log!("close_market: market data must be owned by this program");
-      return Err(ProgramError::InvalidAccountData);
-   }
-
-   let (pda, _bump) = find_market_data_pda_from_wire(program_id, market_wire);
-   if unlikely(!address_eq(mm_market_data_pda.address(), &pda)) {
+   if unlikely(!mm_market_data_wire_ok(mm_market_data_pda, program_id, market_wire)) {
       log!("close_market: market data pda invalid");
-      return Err(ProgramError::InvalidSeeds);
-   }
-
-   if unlikely(mm_market_data_pda.data_len() < 8) {
-      log!("close_market: market data account too small");
       return Err(ProgramError::InvalidAccountData);
    }
 

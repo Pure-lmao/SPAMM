@@ -3,7 +3,7 @@
 //! Accounts: **3**
 //! 0. `auth` (signer)
 //! 1. `config_pda` (writable)
-//! 2. `system_program` (readonly) — placeholder (avoid 2-account doppler hot path)
+//! 2. `system_program` (readonly)
 //! 
 //! Data:
 //! 0. `status` (u8) - 0 for paused, 1 for unpaused

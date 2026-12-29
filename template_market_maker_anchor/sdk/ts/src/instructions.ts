@@ -31,7 +31,6 @@ import {
    SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    SPL_TOKEN_PROGRAM_ID,
    SYSTEM_PROGRAM_ID,
-   SYSVAR_RENT_ID,
 } from 'spamm-aggregator-sdk';
 
 import {
@@ -41,15 +40,17 @@ import {
    encodeInitEventIxData,
    encodeInitMarketIxData,
    encodeInitProgramIxData,
+   encodePullLiabilityShortfallIxData,
+   encodeSetAllowRfqWithoutPdasIxData,
    encodeSetRfqSignerIxData,
    encodeUpdateEventStateIxData,
    encodeUpdateMarketIxData,
    encodeWithdrawIxData,
-} from './codex.js';
+} from './codex';
 import {
    ANCHOR_TEMPLATE_MM_CONFIG_PDA,
    ANCHOR_TEMPLATE_MM_PROGRAM_ID,
-} from './constants.js';
+} from './constants';
 import type {
    EventGameState,
    EventId,
@@ -62,8 +63,8 @@ import type {
    GetQuoteIxData,
    GetQuoteParlayIxData,
    MarketId,
-} from './types.js';
-import { assertEventId, assertMarketId, assertSequence, assertU64 } from './validate.js';
+} from './types';
+import { assertEventId, assertMarketId, assertSequence, assertU64 } from './validate';
 
 const PROGRAM = ANCHOR_TEMPLATE_MM_PROGRAM_ID;
 const CONFIG = ANCHOR_TEMPLATE_MM_CONFIG_PDA;
@@ -94,7 +95,6 @@ export async function getInitProgramIx(admin: Address, rfqSigner: Address = admi
       [
          ws(admin),
          rw(CONFIG),
-         ro(SYSVAR_RENT_ID),
          ro(SYSTEM_PROGRAM_ID),
       ],
       encodeInitProgramIxData(admin, rfqSigner),
@@ -121,22 +121,29 @@ export function getSetRfqSignerIx(admin: Address, rfqSigner: Address): Instructi
    return ix([ws(admin), rw(CONFIG), ro(rfqSigner)], encodeSetRfqSignerIxData());
 }
 
+export function getSetAllowRfqWithoutPdasIx(
+   admin: Address,
+   allowRfqWithoutPdas: boolean,
+): Instruction {
+   return ix([ws(admin), rw(CONFIG)], encodeSetAllowRfqWithoutPdasIxData(allowRfqWithoutPdas));
+}
+
 /** Event PDA is the framework header only, sequence 0. */
 export async function getInitEventIx(admin: Address, eventId: EventId): Promise<Instruction> {
    assertEventId(eventId);
    const [eventState] = await getEventStatePda(PROGRAM, eventId);
    return ix(
-      [ws(admin), ro(CONFIG), rw(eventState), ro(SYSVAR_RENT_ID), ro(SYSTEM_PROGRAM_ID)],
+      [ws(admin), ro(CONFIG), rw(eventState), ro(SYSTEM_PROGRAM_ID)],
       encodeInitEventIxData(eventId),
    );
 }
 
-/** Market PDA is discriminator + bump only. */
+/** Market PDA stores `[disc, bump, market_id]` (88 bytes). */
 export async function getInitMarketIx(admin: Address, marketId: MarketId): Promise<Instruction> {
    assertMarketId(marketId);
    const [market] = await getMmMarketDataPda(PROGRAM, marketId);
    return ix(
-      [ws(admin), ro(CONFIG), rw(market), ro(SYSVAR_RENT_ID), ro(SYSTEM_PROGRAM_ID)],
+      [ws(admin), ro(CONFIG), rw(market), ro(SYSTEM_PROGRAM_ID)],
       encodeInitMarketIxData(marketId),
    );
 }
@@ -155,7 +162,7 @@ export async function getCloseEventIx(admin: Address, eventId: EventId): Promise
    assertEventId(eventId);
    const [eventState] = await getEventStatePda(PROGRAM, eventId);
    return ix(
-      [ws(admin), ro(CONFIG), rw(eventState), ro(SYSTEM_PROGRAM_ID)],
+      [ws(admin), ro(CONFIG), rw(eventState)],
       encodeCloseEventIxData(eventId),
    );
 }
@@ -164,7 +171,7 @@ export async function getCloseMarketIx(admin: Address, marketId: MarketId): Prom
    assertMarketId(marketId);
    const [market] = await getMmMarketDataPda(PROGRAM, marketId);
    return ix(
-      [ws(admin), ro(CONFIG), rw(market), ro(SYSTEM_PROGRAM_ID)],
+      [ws(admin), ro(CONFIG), rw(market)],
       encodeCloseMarketIxData(marketId),
    );
 }
@@ -355,7 +362,7 @@ export async function getFillCashoutParlayQuoteIx(
 async function rfqSingleAccounts(marketId: MarketId) {
    const [market] = await getMmMarketDataPda(PROGRAM, marketId);
    const [eventState] = await getEventStatePda(PROGRAM, marketId.eventId);
-   return [rw(market), rw(eventState)] as const;
+   return [ro(market), ro(eventState)] as const;
 }
 
 export async function getFillBetRfqIx(user: Address, marketId: MarketId, amountToSend: bigint,
@@ -439,5 +446,24 @@ export async function getFillCashoutParlayRfqIx(
          ro(SPL_TOKEN_PROGRAM_ID),
       ],
       encodeFillRfqIxData(MM_FILL_CASHOUT_PARLAY_RFQ_IX_DISCRIMINATOR, amountToSend),
+   );
+}
+
+export async function getPullLiabilityShortfallIx(
+   mint: Address,
+   amount: bigint,
+): Promise<Instruction> {
+   assertU64(amount, 'amount');
+   const [mmInfo] = await getMmInfoPda(PROGRAM);
+   return ix(
+      [
+         rs(mmInfo),
+         rw(CONFIG),
+         rw(await collateralAta(mint)),
+         rw(await liabilityAta(mint)),
+         ro(mint),
+         ro(SPL_TOKEN_PROGRAM_ID),
+      ],
+      encodePullLiabilityShortfallIxData(amount),
    );
 }

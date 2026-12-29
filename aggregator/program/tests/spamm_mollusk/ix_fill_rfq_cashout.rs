@@ -330,3 +330,66 @@ fn fill_rfq_cashout_bad_signature() {
    ));
    assert_spamm_err(&r, SpammError::InvalidRfqSignature);
 }
+
+#[test]
+fn fill_rfq_cashout_allow_without_pdas_missing_and_placeholder() {
+   use solana_instruction::AccountMeta;
+
+   let sys_pk = solana_sdk_ids::system_program::ID;
+   let mut env = Env::new();
+   env.bootstrap_default_mm_spread();
+   let bet_id = 1690u64;
+   let stake = 10_000_000u64;
+   fill_open_bet(&mut env, bet_id, stake);
+
+   let r_flag = env.set_allow_rfq_without_pdas_execute(true);
+   assert!(r_flag.program_result.is_ok(), "set_allow_rfq_without_pdas failed: {:?}", r_flag);
+
+   let mid = market_spread_pregame(event_id_soccer());
+   let bet = bet_pda_for(&user(), bet_id);
+   let bd = decode_bet(&env, &bet);
+   let cashout_id = 9290u64;
+   let max_payment = expected_cashout_payment(stake, bd.payout, 20_000);
+   let gs = EventGameState::zeroed();
+   let sig = sign_rfq_cashout_quote(
+      &user(),
+      bet_id,
+      cashout_id,
+      stake,
+      max_payment,
+      RFQ_OFFER_EXPIRY,
+      1,
+      &gs,
+      &bd.market_id,
+      bd.side,
+      bd.amount,
+      bd.payout,
+      bd.timestamp,
+   );
+   let co = cashout_pda_for(&mm_program_id(), cashout_id);
+   upsert_cashout_accounts(&mut env, co, cashout_escrow_placeholder());
+   let data = FillRfqCashoutIxData {
+      orig_bet_id: bet_id,
+      cashout_id,
+      amount: stake,
+      min_payout: 1,
+      max_payment,
+      offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
+      event_state_sequence: 1,
+      event_game_state: gs,
+   };
+   let mut ix = fill_rfq_cashout_instruction(
+      &data,
+      &sig,
+      bet,
+      co,
+      cashout_escrow_placeholder(),
+      cashout_escrow_placeholder(),
+      &mid,
+   );
+   ix.accounts[19] = AccountMeta::new_readonly(sys_pk, false);
+   ix.accounts[20] = AccountMeta::new_readonly(sys_pk, false);
+   let r = env.run_ix(ix);
+   assert!(r.program_result.is_ok(), "cashout system placeholders {:?}", r);
+}

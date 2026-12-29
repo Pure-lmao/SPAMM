@@ -3,11 +3,11 @@
 //! The issuer ATA then pays `actual_profit * boost_bps / 10000`.
 //! `actual_profit` is what the market-maker liability ATAs paid on this settle.
 //!
-//! Accounts: **14** then **5 × N** (`N` = `num_fillers` on the bet).
+//! Accounts: **16** then **5 × N** (`N` = `num_fillers` on the bet).
 //! Same shape as `settle_freebet`, with `boost_pda` in the freebet slot.
 //! The user ATA is both the stake destination and the profit destination.
 //!
-//! **Fixed (14)**
+//! **Fixed (16)**
 //! 0. `signer` (signer)
 //! 1. `bet_account` (writable)
 //! 2. `bet_feepayer` (writable)
@@ -18,10 +18,12 @@
 //! 7. `issuer_ata` (writable) — boost profit source
 //! 8. `boost_pda` (writable)
 //! 9. `config_pda` (readonly)
-//! 10. `mint` (readonly)
-//! 11. `token_program` (readonly)
-//! 12. `clock_sysvar` (readonly)
-//! 13. `result_pda` (readonly) — `EventResultPda` / `MarketResultPda`, or system program if `RolledBack`
+//! 10. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 11. `mint` (readonly)
+//! 12. `token_program` (readonly)
+//! 13. `clock_sysvar` (readonly)
+//! 14. `result_pda` (readonly) — `EventResultPda` / `MarketResultPda`, or system program if `RolledBack`
+//! 15. `event_seq_pda` (readonly) — `EventSeqPDA` for live non-`RolledBack` bets, or system program for pregame / `RolledBack`
 //!
 //! **Per filler (5 each)**
 //! 0. `mm_address` (readonly)
@@ -34,24 +36,22 @@
 
 use core::mem::MaybeUninit;
 
-use pinocchio::{AccountView, ProgramResult, cpi::Signer, error::ProgramError};
+use pinocchio::{AccountView, ProgramResult, error::ProgramError};
 use pinocchio_log::log;
-use pinocchio_token::instructions::Transfer;
 
 use crate::{
    constants::MAX_NUMBER_OF_MMS,
    errors::SpammError,
    helpers::{
-      apply_boost_settle_state, clock_unix_timestamp_u64, close_pda_return_rent,
-      get_token_account_balance, issuer_signer_seeds, require_is_boost, verify_authority,
+      close_pda_return_rent, finalize_boost_settle, min_amount_for_decimals, require_is_boost,
       verify_boost_settle_accounts, verify_clock_sysvar, verify_config_pda, verify_mint,
-      verify_signer, verify_token_account, verify_token_program,
+      verify_self_program, verify_signer, verify_token_account, verify_token_program,
    },
    instructions::settle::settle_bet::{
       decode_settle_bet_ticket, resolve_single_settle_result, settle_fillers,
       unwind_fillers_encumbrance_after_settle, validate_settle_bet_ticket,
    },
-   state::BetFiller,
+   state::{BetFiller, account_bet::BetResult},
 };
 
 pub const SETTLE_BOOSTED_BET_IX_DISCRIMINATOR: u8 = 114;
@@ -68,6 +68,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       issuer_ata,
       boost_pda,
       our_config_pda,
+      aggregator_program,
       mint,
       token_program,
       clock_sysvar,
@@ -80,6 +81,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    };
 
    verify_signer(signer)?;
+   verify_self_program(aggregator_program)?;
    verify_config_pda(our_config_pda, true)?;
    verify_token_program(token_program)?;
    verify_clock_sysvar(clock_sysvar)?;
@@ -91,7 +93,8 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       Some(SpammError::InvalidBoost),
    )?;
    let mut header = ticket.header;
-   verify_mint(mint, &header.market_id.mint)?;
+   let decimals = verify_mint(mint, &header.market_id.mint)?;
+   let min_stake = min_amount_for_decimals(decimals);
    header.result = resolve_single_settle_result(
       header.result,
       result_pda,
@@ -117,7 +120,9 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       &header.promo_account,
    )?;
    validate_settle_bet_ticket(&header, bet_feepayer, user, filler_accounts)?;
-   verify_token_account(true, user_ata, user, mint, token_program, false)?;
+   if header.result != BetResult::Lost {
+      verify_token_account(true, user_ata, user, mint, token_program, false)?;
+   }
 
    let (actual_profit, per_filler_paid) = settle_fillers(
       &header,
@@ -128,34 +133,29 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       token_program,
       filler_accounts,
    )?;
-   unwind_fillers_encumbrance_after_settle(&header, fillers, &per_filler_paid, filler_accounts)?;
+   unwind_fillers_encumbrance_after_settle(
+      our_config_pda,
+      &header,
+      fillers,
+      &per_filler_paid,
+      filler_accounts,
+   )?;
    close_pda_return_rent(bet_account, bet_feepayer)?;
 
-   let is_config_authority = verify_authority(signer, our_config_pda).is_ok();
-   let now = clock_unix_timestamp_u64(clock_sysvar)?;
-   let mut pay = apply_boost_settle_state(
+   finalize_boost_settle(
+      signer,
+      our_config_pda,
+      clock_sysvar,
       header.result,
+      header.amount,
+      min_stake,
       actual_profit,
-      boost.boost_bps,
-      now,
-      is_config_authority,
+      &boost,
+      issuer_bump,
       boost_pda,
       issuer_pda,
       issuer_auth,
-   )?;
-   if pay > 0 && is_config_authority && get_token_account_balance(issuer_ata)? < pay {
-      pay = 0;
-   }
-   if pay > 0 {
-      let bump_bytes = [issuer_bump];
-      let seeds = issuer_signer_seeds(&boost.issuer_auth, &bump_bytes);
-      Transfer::new(
-         issuer_ata,
-         user_ata,
-         issuer_pda,
-         pay,
-      )
-      .invoke_signed(&[Signer::from(&seeds)])?;
-   }
-   Ok(())
+      issuer_ata,
+      user_ata,
+   )
 }

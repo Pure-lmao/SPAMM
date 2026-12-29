@@ -129,7 +129,6 @@ fn fill_cashout_pregame_partial_remaining_pending() {
 fn fill_cashout_live_full_escrow_cashed_out() {
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    env.patch_event_state_sequence(&event_id_soccer(), 2);
@@ -189,7 +188,6 @@ fn fill_cashout_live_prefunded_escrow_dust_ok() {
    // `ensure_pda_unused` allows non-zero lamports on empty system-owned PDAs; create tops up rent.
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    env.patch_event_state_sequence(&event_id_soccer(), 2);
@@ -254,7 +252,6 @@ fn fill_cashout_live_prefunded_escrow_dust_ok() {
 fn fill_cashout_quoted_sequence_below_ticket_rejected() {
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    env.patch_event_state_sequence(&event_id_soccer(), 2);
@@ -423,7 +420,6 @@ fn fill_cashout_skips_unregistered_mm() {
 fn fill_cashout_unpaid_when_mm_ata_empty() {
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    env.patch_event_state_sequence(&event_id_soccer(), 2);
@@ -477,7 +473,7 @@ fn fill_cashout_unpaid_when_mm_ata_empty() {
       bet_token_ata(&escrow),
       &mid,
    ));
-   assert_program_err(&r, ProgramError::Custom(1));
+   assert_spamm_err(&r, SpammError::InsufficientMmLiquidity);
    env.assert_accounts_unchanged(&snap);
 }
 
@@ -577,7 +573,6 @@ fn fill_cashout_partial_free_liability() {
 fn fill_cashout_live_partial_free_escrow_dest() {
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    env.patch_event_state_sequence(&event_id_soccer(), 2);

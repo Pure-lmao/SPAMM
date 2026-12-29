@@ -1,9 +1,9 @@
 //! Settle a graded freebet single ticket.
 //! Stake → issuer ATA; profit → user ATA (both from each filler's liability ATA).
 //!
-//! Accounts: **14** then **5 × N** (`N` = `num_fillers` on the bet).
+//! Accounts: **16** then **5 × N** (`N` = `num_fillers` on the bet).
 //!
-//! **Fixed (14)**
+//! **Fixed (16)**
 //! 0. `signer` (signer)
 //! 1. `bet_account` (writable)
 //! 2. `bet_feepayer` (writable)
@@ -14,10 +14,12 @@
 //! 7. `issuer_ata` (writable)
 //! 8. `freebet_pda` (writable)
 //! 9. `config_pda` (readonly)
-//! 10. `mint` (readonly)
-//! 11. `token_program` (readonly)
-//! 12. `clock_sysvar` (readonly)
-//! 13. `result_pda` (readonly) — `EventResultPda` / `MarketResultPda`, or system program if `RolledBack`
+//! 10. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 11. `mint` (readonly)
+//! 12. `token_program` (readonly)
+//! 13. `clock_sysvar` (readonly)
+//! 14. `result_pda` (readonly) — `EventResultPda` / `MarketResultPda`, or system program if `RolledBack`
+//! 15. `event_seq_pda` (readonly) — `EventSeqPDA` for live non-`RolledBack` bets, or system program for pregame / `RolledBack`
 //!
 //! **Per filler (5 each)**
 //! 0. `mm_address` (readonly)
@@ -38,8 +40,8 @@ use crate::{
    errors::SpammError,
    helpers::{
       clock_unix_timestamp_u64, close_pda_return_rent, min_amount_for_decimals,
-      verify_clock_sysvar, verify_config_pda, verify_mint, verify_signer, verify_token_account,
-      verify_token_program,
+      verify_clock_sysvar, verify_config_pda, verify_mint, verify_self_program, verify_signer,
+      verify_token_account, verify_token_program,
       freebet_helpers::{
          apply_freebet_settle_state, require_is_freebet, verify_freebet_settle_preamble,
       },
@@ -48,7 +50,7 @@ use crate::{
       decode_settle_bet_ticket, resolve_single_settle_result, settle_fillers,
       unwind_fillers_encumbrance_after_settle, validate_settle_bet_ticket,
    },
-   state::BetFiller,
+   state::{BetFiller, account_bet::BetResult},
 };
 
 pub const SETTLE_FREEBET_IX_DISCRIMINATOR: u8 = 112;
@@ -65,6 +67,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       issuer_ata,
       freebet_pda,
       our_config_pda,
+      aggregator_program,
       mint,
       token_program,
       clock_sysvar,
@@ -77,6 +80,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    };
 
    verify_signer(signer)?;
+   verify_self_program(aggregator_program)?;
    verify_config_pda(our_config_pda, true)?;
    verify_token_program(token_program)?;
    verify_clock_sysvar(clock_sysvar)?;
@@ -116,7 +120,9 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
    )?;
    validate_settle_bet_ticket(&header, bet_feepayer, user, filler_accounts)?;
 
-   verify_token_account(true, user_ata, user, mint, token_program, false)?;
+   if header.result == BetResult::Won || header.result == BetResult::HalfWon {
+      verify_token_account(true, user_ata, user, mint, token_program, false)?;
+   }
 
    let (_, per_filler_paid) = settle_fillers(
       &header,
@@ -128,7 +134,13 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       filler_accounts,
    )?;
 
-   unwind_fillers_encumbrance_after_settle(&header, fillers, &per_filler_paid, filler_accounts)?;
+   unwind_fillers_encumbrance_after_settle(
+      our_config_pda,
+      &header,
+      fillers,
+      &per_filler_paid,
+      filler_accounts,
+   )?;
 
    close_pda_return_rent(bet_account, bet_feepayer)?;
 

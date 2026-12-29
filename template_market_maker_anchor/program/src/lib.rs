@@ -35,6 +35,14 @@ pub mod spamm_template_market_maker_anchor {
       instructions::set_rfq_signer::handler(ctx)
    }
 
+   #[instruction(discriminator = 103)]
+   pub fn set_allow_rfq_without_pdas(
+      ctx: Context<SetAllowRfqWithoutPdas>,
+      allow_rfq_without_pdas: bool,
+   ) -> Result<()> {
+      instructions::set_allow_rfq_without_pdas::handler(ctx, allow_rfq_without_pdas)
+   }
+
    #[instruction(discriminator = 110)]
    pub fn init_event(ctx: Context<InitEvent>, event_id: EventIdArg) -> Result<()> {
       instructions::init_event::handler(ctx, event_id)
@@ -98,6 +106,14 @@ pub mod spamm_template_market_maker_anchor {
    #[instruction(discriminator = 131)]
    pub fn fill_parlay_rfq(ctx: Context<FillParlayRfq>, rest: WireRest) -> Result<()> {
       instructions::fill_parlay_rfq::handler(ctx, rest)
+   }
+
+   #[instruction(discriminator = 132)]
+   pub fn pull_liability_shortfall(
+      ctx: Context<PullLiabilityShortfall>,
+      rest: WireRest,
+   ) -> Result<()> {
+      instructions::pull_liability_shortfall::handler(ctx, rest)
    }
 
    #[instruction(discriminator = 140)]

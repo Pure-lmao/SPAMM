@@ -4,6 +4,7 @@
     "market_maker/program/Cargo.toml",
     "template_market_maker_pinocchio/program/Cargo.toml",
     "template_market_maker_anchor/program/Cargo.toml",
+    "template_market_maker_rfq/program/Cargo.toml",
     "aggregator/program/tests/adversarial_mm/Cargo.toml",
     "portfolio_prover/Cargo.toml"
   ],
@@ -17,6 +18,5 @@
     "pregame",
     "SPAMM",
     "sysvar"
-  ],
-  "antigravity.enableInlineDiff": false
+  ]
 }

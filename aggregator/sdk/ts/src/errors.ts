@@ -42,7 +42,7 @@ export enum SpammErrorCode {
    ParlayOddsMismatch = 12,
    /** Every event group in a parlay needs at least one positive-odds leg. */
    ParlayEventRuleViolation = 13,
-   /** Live cashout escrow claim before `LIVE_CASHOUT_DELAY` has elapsed. */
+   /** Live cashout escrow claim before `config.liveCashoutDelay` has elapsed. */
    CashoutDelayNotElapsed = 14,
    /** Cashout amount, payout floor, ticket state, or escrow is invalid. */
    InvalidCashout = 15,

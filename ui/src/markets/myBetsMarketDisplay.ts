@@ -106,7 +106,7 @@ export function betMarketDisplayLines(
 ): BetMarketDisplayLines {
    const eventTitle = ev != null ? displayEventTitle(ev) : copy.event(chain.eventId.event.toString());
    const scoreLabel = ev != null ? eventScoreLabel(ev, chain.period) : null;
-   const liveSuffix = !chain.isPregame ? copy.live : "";
+   const liveSuffix = "";
 
    if (promo != null) {
       const pick = promoPickLabel(side, promo, copy.no);

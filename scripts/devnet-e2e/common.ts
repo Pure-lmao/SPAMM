@@ -47,12 +47,11 @@ export const TEST_EVENT_2: EventId = { sport: TEST_SPORT, league: TEST_LEAGUE, e
 export const PREGAME_STATE = getEventGameState('PG', 0, 0, 0, 0);
 export const LIVE_STATE = getEventGameState('1H', 1, 0, 0, 0);
 
-export function makeTestMarketId(eventId: EventId, operator: Address, isPregame = true): MarketId {
+export function makeTestMarketId(eventId: EventId, operator: Address): MarketId {
    return {
       eventId,
       mkt: 1,
       period: 1,
-      isPregame,
       player: 0n,
       operator,
       mint: DEVNET_USDC_MINT,

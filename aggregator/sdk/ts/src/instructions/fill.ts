@@ -10,8 +10,8 @@ import {
    SYSVAR_RENT_ID,
    SYSTEM_PROGRAM_ID,
    CLOCK_ID,
-} from '../constants.js';
-import { getAggregatorProgramId } from '../network.js';
+} from '../constants';
+import { resolveAggregatorProgramId, type NetworkOrProgramId } from '../network';
 import {
    getAta,
    getBetPda,
@@ -26,20 +26,20 @@ import {
    getNettingPda,
    getMmInfoPda,
    getParlayBetPda,
-} from '../helpers/index.js';
+} from '../helpers/index';
 import {
    type BetAccountData,
    type FillBetIxData,
    type FillRfqBetIxData,
    type FillRfqParlayIxData,
    type FillParlayIxData,
-} from '../types.js';
+} from '../types';
 import {
    validateFillBetIxData,
    validateFillRfqBetIxData,
    validateFillRfqParlayIxData,
    validateFillParlayIxData,
-} from '../validate.js';
+} from '../validate';
 
 import {
    encodeAggregatorInstructionData,
@@ -50,7 +50,7 @@ import {
    rw,
    ws,
    type FrontendAccount,
-} from './shared.js';
+} from './shared';
 
 
 /**
@@ -72,15 +72,17 @@ export async function getFillBetIx(
    mmPrograms: readonly Address[],
    hasActiveNetting: boolean,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateFillBetIxData(fill, 'fill');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS) {
       throw new RangeError(`mmPrograms.length must be in [1, ${MAX_NUMBER_OF_MMS}]`);
    }
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const mint = fill.marketId.mint;
    const userAta = await getAta(user, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [betPda] = await getBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [betPda] = await getBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const accounts: { address: Address; role: AccountRole }[] = [];
    const baseAccounts = [
       ws(feepayer),
@@ -89,6 +91,7 @@ export async function getFillBetIx(
       rw(userAta),
       rw(betPda),
       ro(configPda),
+      ro(programAddress),
       ro(mint),
       ro(SPL_TOKEN_PROGRAM_ID),
       ro(SYSVAR_RENT_ID),
@@ -100,7 +103,7 @@ export async function getFillBetIx(
       const [mmConfigPda] = await getMmConfigPda(mmProgram);
       const [eventStatePda] = await getEventStatePda(mmProgram, fill.marketId.eventId);
       const [marketDataPda] = await getMmMarketDataPda(mmProgram, fill.marketId);
-      const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+      const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
       const liabilityAta = await getAta(
          mmEncumbrancePda,
          mint,
@@ -108,7 +111,7 @@ export async function getFillBetIx(
          SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
       );
       const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-      const [mmInfoPda] = await getMmInfoPda(mmProgram);
+      const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
       const nettingPdaMeta = hasActiveNetting
          ? rw((
             await getNettingPda(
@@ -117,6 +120,7 @@ export async function getFillBetIx(
                fill.marketId.period,
                fill.marketId.operator,
                mint,
+               programAddress,
             ))[0],
          )
          : ro(SYSTEM_PROGRAM_ID);
@@ -133,7 +137,7 @@ export async function getFillBetIx(
       );
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts,
       data: encodeAggregatorInstructionData({
          kind: 'fillBet',
@@ -154,16 +158,23 @@ export async function getFillRfqBetIx(
    mmProgram: Address,
    hasActiveNetting: boolean,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   allowRfqWithoutPdas = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateFillRfqBetIxData(fill, 'fill');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const mint = fill.marketId.mint;
    const userAta = await getAta(user, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [betPda] = await getBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [betPda] = await getBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [eventStatePda] = await getEventStatePda(mmProgram, fill.marketId.eventId);
-   const [marketDataPda] = await getMmMarketDataPda(mmProgram, fill.marketId);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const eventStatePdaMeta = allowRfqWithoutPdas
+      ? ro(SYSTEM_PROGRAM_ID)
+      : rw((await getEventStatePda(mmProgram, fill.marketId.eventId))[0]);
+   const marketDataPdaMeta = allowRfqWithoutPdas
+      ? ro(SYSTEM_PROGRAM_ID)
+      : rw((await getMmMarketDataPda(mmProgram, fill.marketId))[0]);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const liabilityAta = await getAta(
       mmEncumbrancePda,
       mint,
@@ -179,12 +190,13 @@ export async function getFillRfqBetIx(
             fill.marketId.period,
             fill.marketId.operator,
             mint,
+            programAddress,
          ))[0],
       )
       : ro(SYSTEM_PROGRAM_ID);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(feepayer),
          frontendMeta(frontend),
@@ -192,6 +204,7 @@ export async function getFillRfqBetIx(
          rw(userAta),
          rw(betPda),
          ro(configPda),
+         ro(programAddress),
          ro(mint),
          ro(SPL_TOKEN_PROGRAM_ID),
          ro(SYSVAR_RENT_ID),
@@ -199,8 +212,8 @@ export async function getFillRfqBetIx(
          ro(CLOCK_ID),
          ro(mmProgram),
          rw(mmConfigPda),
-         rw(eventStatePda),
-         rw(marketDataPda),
+         eventStatePdaMeta,
+         marketDataPdaMeta,
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
@@ -225,15 +238,17 @@ export async function getFillRfqParlayIx(
    mmProgram: Address,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
    hasActiveNetting: boolean = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateFillRfqParlayIxData(fill, 'fill');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const firstLeg = fill.legs[0]!.marketId;
    const mint = firstLeg.mint;
    const userAta = await getAta(user, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [betPda] = await getParlayBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [betPda] = await getParlayBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const liabilityAta = await getAta(
       mmEncumbrancePda,
       mint,
@@ -241,7 +256,7 @@ export async function getFillRfqParlayIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    const nettingPdaMeta = hasActiveNetting
       ? rw((
          await getNettingPda(
@@ -250,11 +265,12 @@ export async function getFillRfqParlayIx(
             firstLeg.period,
             firstLeg.operator,
             mint,
+            programAddress,
          ))[0],
       )
       : ro(SYSTEM_PROGRAM_ID);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(feepayer),
          frontendMeta(frontend),
@@ -262,6 +278,7 @@ export async function getFillRfqParlayIx(
          rw(userAta),
          rw(betPda),
          ro(configPda),
+         ro(programAddress),
          ro(mint),
          ro(SPL_TOKEN_PROGRAM_ID),
          ro(SYSVAR_RENT_ID),
@@ -292,18 +309,20 @@ export async function getFreebetFillBetIx(
    mmPrograms: readonly Address[],
    hasActiveNetting: boolean,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillBetIxData(fill, 'fill');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS) {
       throw new RangeError(`mmPrograms.length must be in [1, ${MAX_NUMBER_OF_MMS}]`);
    }
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const mint = fill.marketId.mint;
-   const [issuerPda] = await getFreebetIssuerPda(issuerAuth);
+   const [issuerPda] = await getFreebetIssuerPda(issuerAuth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [freebetPda] = await getFreebetPda(issuerAuth, mint, freebetId);
-   const [betPda] = await getBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [freebetPda] = await getFreebetPda(issuerAuth, mint, freebetId, programAddress);
+   const [betPda] = await getBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const accounts: { address: Address; role: AccountRole }[] = [
       ws(feepayer),
       frontendMeta(frontend),
@@ -313,6 +332,7 @@ export async function getFreebetFillBetIx(
       rw(freebetPda),
       rw(betPda),
       ro(configPda),
+      ro(programAddress),
       ro(mint),
       ro(SPL_TOKEN_PROGRAM_ID),
       ro(SYSVAR_RENT_ID),
@@ -323,7 +343,7 @@ export async function getFreebetFillBetIx(
       const [mmConfigPda] = await getMmConfigPda(mmProgram);
       const [eventStatePda] = await getEventStatePda(mmProgram, fill.marketId.eventId);
       const [marketDataPda] = await getMmMarketDataPda(mmProgram, fill.marketId);
-      const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+      const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
       const liabilityAta = await getAta(
          mmEncumbrancePda,
          mint,
@@ -331,7 +351,7 @@ export async function getFreebetFillBetIx(
          SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
       );
       const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-      const [mmInfoPda] = await getMmInfoPda(mmProgram);
+      const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
       const nettingPdaMeta = hasActiveNetting
          ? rw((
             await getNettingPda(
@@ -340,6 +360,7 @@ export async function getFreebetFillBetIx(
                fill.marketId.period,
                fill.marketId.operator,
                mint,
+               programAddress,
             ))[0],
          )
          : ro(SYSTEM_PROGRAM_ID);
@@ -356,7 +377,7 @@ export async function getFreebetFillBetIx(
       );
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts,
       data: encodeAggregatorInstructionData({ kind: 'freebetFillBet', freebetId, data: fill }),
    };
@@ -366,8 +387,8 @@ export async function getFreebetFillBetIx(
  * **`freebet_fill_parlay`** — parlay auction fill funded from the issuer ATA.
  *
  * **Rust:** `aggregator::instructions::freebet_fill_parlay::process` (`FREEBET_FILL_PARLAY_IX_DISCRIMINATOR` = 21).
- * Accounts: 15 fixed + 6 + 2 × L MM accounts. Same as {@link getFillParlayIx} except `user_ata` is replaced
- * by `issuer_pda` (readonly), `issuer_ata` (writable) and `freebet_pda` (writable) at indices 2–4.
+ * Accounts: 14 fixed + 6 + 2 × L MM accounts. Same as {@link getFillParlayIx} except `user_ata` is replaced
+ * by `issuer_pda` (readonly), `issuer_ata` (writable) and `freebet_pda` (writable) at indices 3–5.
  */
 export async function getFreebetFillParlayIx(
    fill: FillParlayIxData,
@@ -378,18 +399,20 @@ export async function getFreebetFillParlayIx(
    mmProgram: Address,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
    hasActiveNetting: boolean = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillParlayIxData(fill, 'fill');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const firstLeg = fill.legs[0]!.marketId;
    const mint = firstLeg.mint;
-   const [issuerPda] = await getFreebetIssuerPda(issuerAuth);
+   const [issuerPda] = await getFreebetIssuerPda(issuerAuth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [freebetPda] = await getFreebetPda(issuerAuth, mint, freebetId);
-   const [betPda] = await getParlayBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [freebetPda] = await getFreebetPda(issuerAuth, mint, freebetId, programAddress);
+   const [betPda] = await getParlayBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const liabilityAta = await getAta(
       mmEncumbrancePda,
       mint,
@@ -397,7 +420,7 @@ export async function getFreebetFillParlayIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    const nettingPdaMeta = hasActiveNetting
       ? rw((
          await getNettingPda(
@@ -406,6 +429,7 @@ export async function getFreebetFillParlayIx(
             firstLeg.period,
             firstLeg.operator,
             mint,
+            programAddress,
          ))[0],
       )
       : ro(SYSTEM_PROGRAM_ID);
@@ -418,6 +442,7 @@ export async function getFreebetFillParlayIx(
       rw(freebetPda),
       rw(betPda),
       ro(configPda),
+      ro(programAddress),
       ro(mint),
       ro(SPL_TOKEN_PROGRAM_ID),
       ro(SYSVAR_RENT_ID),
@@ -438,7 +463,7 @@ export async function getFreebetFillParlayIx(
       accounts.push(ro(marketDataPda), ro(eventStatePda));
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts,
       data: encodeAggregatorInstructionData({ kind: 'freebetFillParlay', freebetId, data: fill }),
    };
@@ -448,7 +473,7 @@ export async function getFreebetFillParlayIx(
  * **`freebet_fill_rfq_bet`** — RFQ single fill funded from the issuer ATA. Signed RFQ payload is unprefixed.
  *
  * **Rust:** `aggregator::instructions::freebet_fill_rfq_bet::process` (`FREEBET_FILL_RFQ_BET_IX_DISCRIMINATOR` = 22).
- * Accounts: 15 fixed + 9 MM accounts. Same as {@link getFillRfqBetIx} except `user_ata` is replaced
+ * Accounts: 14 fixed + 9 MM accounts. Same as {@link getFillRfqBetIx} except `user_ata` is replaced
  * by `issuer_pda` (readonly), `issuer_ata` (writable) and `freebet_pda` (writable) at indices 3–5.
  */
 export async function getFreebetFillRfqBetIx(
@@ -460,19 +485,26 @@ export async function getFreebetFillRfqBetIx(
    mmProgram: Address,
    hasActiveNetting: boolean,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   allowRfqWithoutPdas = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillRfqBetIxData(fill, 'fill');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const mint = fill.marketId.mint;
-   const [issuerPda] = await getFreebetIssuerPda(issuerAuth);
+   const [issuerPda] = await getFreebetIssuerPda(issuerAuth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [freebetPda] = await getFreebetPda(issuerAuth, mint, freebetId);
-   const [betPda] = await getBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [freebetPda] = await getFreebetPda(issuerAuth, mint, freebetId, programAddress);
+   const [betPda] = await getBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [eventStatePda] = await getEventStatePda(mmProgram, fill.marketId.eventId);
-   const [marketDataPda] = await getMmMarketDataPda(mmProgram, fill.marketId);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const eventStatePdaMeta = allowRfqWithoutPdas
+      ? ro(SYSTEM_PROGRAM_ID)
+      : rw((await getEventStatePda(mmProgram, fill.marketId.eventId))[0]);
+   const marketDataPdaMeta = allowRfqWithoutPdas
+      ? ro(SYSTEM_PROGRAM_ID)
+      : rw((await getMmMarketDataPda(mmProgram, fill.marketId))[0]);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const liabilityAta = await getAta(
       mmEncumbrancePda,
       mint,
@@ -488,12 +520,13 @@ export async function getFreebetFillRfqBetIx(
             fill.marketId.period,
             fill.marketId.operator,
             mint,
+            programAddress,
          ))[0],
       )
       : ro(SYSTEM_PROGRAM_ID);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(feepayer),
          frontendMeta(frontend),
@@ -503,6 +536,7 @@ export async function getFreebetFillRfqBetIx(
          rw(freebetPda),
          rw(betPda),
          ro(configPda),
+         ro(programAddress),
          ro(mint),
          ro(SPL_TOKEN_PROGRAM_ID),
          ro(SYSVAR_RENT_ID),
@@ -510,8 +544,8 @@ export async function getFreebetFillRfqBetIx(
          ro(CLOCK_ID),
          ro(mmProgram),
          rw(mmConfigPda),
-         rw(eventStatePda),
-         rw(marketDataPda),
+         eventStatePdaMeta,
+         marketDataPdaMeta,
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
@@ -526,8 +560,8 @@ export async function getFreebetFillRfqBetIx(
  * **`freebet_fill_rfq_parlay`** — RFQ parlay fill funded from the issuer ATA. Signed RFQ payload is unprefixed.
  *
  * **Rust:** `aggregator::instructions::freebet_fill_rfq_parlay::process` (`FREEBET_FILL_RFQ_PARLAY_IX_DISCRIMINATOR` = 23).
- * Accounts: 15 fixed + 6 MM accounts. Same as {@link getFillRfqParlayIx} except `user_ata` is replaced
- * by `issuer_pda` (readonly), `issuer_ata` (writable) and `freebet_pda` (writable) at indices 2–4.
+ * Accounts: 14 fixed + 6 MM accounts. Same as {@link getFillRfqParlayIx} except `user_ata` is replaced
+ * by `issuer_pda` (readonly), `issuer_ata` (writable) and `freebet_pda` (writable) at indices 3–5.
  */
 export async function getFreebetFillRfqParlayIx(
    fill: FillRfqParlayIxData,
@@ -538,18 +572,20 @@ export async function getFreebetFillRfqParlayIx(
    mmProgram: Address,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
    hasActiveNetting: boolean = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillRfqParlayIxData(fill, 'fill');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const firstLeg = fill.legs[0]!.marketId;
    const mint = firstLeg.mint;
-   const [issuerPda] = await getFreebetIssuerPda(issuerAuth);
+   const [issuerPda] = await getFreebetIssuerPda(issuerAuth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [freebetPda] = await getFreebetPda(issuerAuth, mint, freebetId);
-   const [betPda] = await getParlayBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [freebetPda] = await getFreebetPda(issuerAuth, mint, freebetId, programAddress);
+   const [betPda] = await getParlayBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const liabilityAta = await getAta(
       mmEncumbrancePda,
       mint,
@@ -557,7 +593,7 @@ export async function getFreebetFillRfqParlayIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    const nettingPdaMeta = hasActiveNetting
       ? rw((
          await getNettingPda(
@@ -566,11 +602,12 @@ export async function getFreebetFillRfqParlayIx(
             firstLeg.period,
             firstLeg.operator,
             mint,
+            programAddress,
          ))[0],
       )
       : ro(SYSTEM_PROGRAM_ID);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(feepayer),
          frontendMeta(frontend),
@@ -580,6 +617,7 @@ export async function getFreebetFillRfqParlayIx(
          rw(freebetPda),
          rw(betPda),
          ro(configPda),
+         ro(programAddress),
          ro(mint),
          ro(SPL_TOKEN_PROGRAM_ID),
          ro(SYSVAR_RENT_ID),
@@ -610,19 +648,21 @@ export async function getBoostedFillBetIx(
    mmPrograms: readonly Address[],
    hasActiveNetting: boolean,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillBetIxData(fill, 'fill');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS) {
       throw new RangeError(`mmPrograms.length must be in [1, ${MAX_NUMBER_OF_MMS}]`);
    }
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const mint = fill.marketId.mint;
    const userAta = await getAta(user, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [issuerPda] = await getFreebetIssuerPda(issuerAuth);
+   const [issuerPda] = await getFreebetIssuerPda(issuerAuth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [boostPda] = await getBoostPda(issuerAuth, mint, boostId);
-   const [betPda] = await getBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [boostPda] = await getBoostPda(issuerAuth, mint, boostId, programAddress);
+   const [betPda] = await getBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const accounts: { address: Address; role: AccountRole }[] = [
       ws(feepayer),
       frontendMeta(frontend),
@@ -633,6 +673,7 @@ export async function getBoostedFillBetIx(
       rw(boostPda),
       rw(betPda),
       ro(configPda),
+      ro(programAddress),
       ro(mint),
       ro(SPL_TOKEN_PROGRAM_ID),
       ro(SYSVAR_RENT_ID),
@@ -643,10 +684,10 @@ export async function getBoostedFillBetIx(
       const [mmConfigPda] = await getMmConfigPda(mmProgram);
       const [eventStatePda] = await getEventStatePda(mmProgram, fill.marketId.eventId);
       const [marketDataPda] = await getMmMarketDataPda(mmProgram, fill.marketId);
-      const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+      const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
       const liabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
       const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-      const [mmInfoPda] = await getMmInfoPda(mmProgram);
+      const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
       const nettingPdaMeta = hasActiveNetting
          ? rw((
             await getNettingPda(
@@ -655,6 +696,7 @@ export async function getBoostedFillBetIx(
                fill.marketId.period,
                fill.marketId.operator,
                mint,
+               programAddress,
             ))[0],
          )
          : ro(SYSTEM_PROGRAM_ID);
@@ -671,7 +713,7 @@ export async function getBoostedFillBetIx(
       );
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts,
       data: encodeAggregatorInstructionData({ kind: 'boostedFillBet', boostId, data: fill }),
    };
@@ -689,22 +731,24 @@ export async function getBoostedFillParlayIx(
    mmProgram: Address,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
    hasActiveNetting: boolean = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillParlayIxData(fill, 'fill');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const firstLeg = fill.legs[0]!.marketId;
    const mint = firstLeg.mint;
    const userAta = await getAta(user, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [issuerPda] = await getFreebetIssuerPda(issuerAuth);
+   const [issuerPda] = await getFreebetIssuerPda(issuerAuth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [boostPda] = await getBoostPda(issuerAuth, mint, boostId);
-   const [betPda] = await getParlayBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [boostPda] = await getBoostPda(issuerAuth, mint, boostId, programAddress);
+   const [betPda] = await getParlayBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const liabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    const nettingPdaMeta = hasActiveNetting
       ? rw((
          await getNettingPda(
@@ -713,6 +757,7 @@ export async function getBoostedFillParlayIx(
             firstLeg.period,
             firstLeg.operator,
             mint,
+            programAddress,
          ))[0],
       )
       : ro(SYSTEM_PROGRAM_ID);
@@ -726,6 +771,7 @@ export async function getBoostedFillParlayIx(
       rw(boostPda),
       rw(betPda),
       ro(configPda),
+      ro(programAddress),
       ro(mint),
       ro(SPL_TOKEN_PROGRAM_ID),
       ro(SYSVAR_RENT_ID),
@@ -746,7 +792,7 @@ export async function getBoostedFillParlayIx(
       accounts.push(ro(marketDataPda), ro(eventStatePda));
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts,
       data: encodeAggregatorInstructionData({ kind: 'boostedFillParlay', boostId, data: fill }),
    };
@@ -764,20 +810,27 @@ export async function getBoostedFillRfqBetIx(
    mmProgram: Address,
    hasActiveNetting: boolean,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   allowRfqWithoutPdas = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillRfqBetIxData(fill, 'fill');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const mint = fill.marketId.mint;
    const userAta = await getAta(user, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [issuerPda] = await getFreebetIssuerPda(issuerAuth);
+   const [issuerPda] = await getFreebetIssuerPda(issuerAuth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [boostPda] = await getBoostPda(issuerAuth, mint, boostId);
-   const [betPda] = await getBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [boostPda] = await getBoostPda(issuerAuth, mint, boostId, programAddress);
+   const [betPda] = await getBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [eventStatePda] = await getEventStatePda(mmProgram, fill.marketId.eventId);
-   const [marketDataPda] = await getMmMarketDataPda(mmProgram, fill.marketId);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const eventStatePdaMeta = allowRfqWithoutPdas
+      ? ro(SYSTEM_PROGRAM_ID)
+      : rw((await getEventStatePda(mmProgram, fill.marketId.eventId))[0]);
+   const marketDataPdaMeta = allowRfqWithoutPdas
+      ? ro(SYSTEM_PROGRAM_ID)
+      : rw((await getMmMarketDataPda(mmProgram, fill.marketId))[0]);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const liabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const nettingPdaMeta = hasActiveNetting
@@ -788,12 +841,13 @@ export async function getBoostedFillRfqBetIx(
             fill.marketId.period,
             fill.marketId.operator,
             mint,
+            programAddress,
          ))[0],
       )
       : ro(SYSTEM_PROGRAM_ID);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(feepayer),
          frontendMeta(frontend),
@@ -804,6 +858,7 @@ export async function getBoostedFillRfqBetIx(
          rw(boostPda),
          rw(betPda),
          ro(configPda),
+         ro(programAddress),
          ro(mint),
          ro(SPL_TOKEN_PROGRAM_ID),
          ro(SYSVAR_RENT_ID),
@@ -811,8 +866,8 @@ export async function getBoostedFillRfqBetIx(
          ro(CLOCK_ID),
          ro(mmProgram),
          rw(mmConfigPda),
-         rw(eventStatePda),
-         rw(marketDataPda),
+         eventStatePdaMeta,
+         marketDataPdaMeta,
          rw(mmEncumbrancePda),
          rw(liabilityAta),
          rw(mmTokenAta),
@@ -835,22 +890,24 @@ export async function getBoostedFillRfqParlayIx(
    mmProgram: Address,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
    hasActiveNetting: boolean = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillRfqParlayIxData(fill, 'fill');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const firstLeg = fill.legs[0]!.marketId;
    const mint = firstLeg.mint;
    const userAta = await getAta(user, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [issuerPda] = await getFreebetIssuerPda(issuerAuth);
+   const [issuerPda] = await getFreebetIssuerPda(issuerAuth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [boostPda] = await getBoostPda(issuerAuth, mint, boostId);
-   const [betPda] = await getParlayBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [boostPda] = await getBoostPda(issuerAuth, mint, boostId, programAddress);
+   const [betPda] = await getParlayBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const liabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    const nettingPdaMeta = hasActiveNetting
       ? rw((
          await getNettingPda(
@@ -859,11 +916,12 @@ export async function getBoostedFillRfqParlayIx(
             firstLeg.period,
             firstLeg.operator,
             mint,
+            programAddress,
          ))[0],
       )
       : ro(SYSTEM_PROGRAM_ID);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(feepayer),
          frontendMeta(frontend),
@@ -874,6 +932,7 @@ export async function getBoostedFillRfqParlayIx(
          rw(boostPda),
          rw(betPda),
          ro(configPda),
+         ro(programAddress),
          ro(mint),
          ro(SPL_TOKEN_PROGRAM_ID),
          ro(SYSVAR_RENT_ID),
@@ -909,15 +968,17 @@ export async function getFillParlayIx(
    mmProgram: Address,
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
    hasActiveNetting: boolean = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateFillParlayIxData(fill, 'fill');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const firstLeg = fill.legs[0]!.marketId;
    const mint = firstLeg.mint;
    const userAta = await getAta(user, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [betPda] = await getParlayBetPda(user, fill.betId);
-   const [configPda] = await getConfigPda();
+   const [betPda] = await getParlayBetPda(user, fill.betId, programAddress);
+   const [configPda] = await getConfigPda(programAddress);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const liabilityAta = await getAta(
       mmEncumbrancePda,
       mint,
@@ -925,7 +986,7 @@ export async function getFillParlayIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    const nettingPdaMeta = hasActiveNetting
       ? rw((
          await getNettingPda(
@@ -934,6 +995,7 @@ export async function getFillParlayIx(
             firstLeg.period,
             firstLeg.operator,
             mint,
+            programAddress,
          ))[0],
       )
       : ro(SYSTEM_PROGRAM_ID);
@@ -944,6 +1006,7 @@ export async function getFillParlayIx(
       rw(userAta),
       rw(betPda),
       ro(configPda),
+      ro(programAddress),
       ro(mint),
       ro(SPL_TOKEN_PROGRAM_ID),
       ro(SYSVAR_RENT_ID),
@@ -965,7 +1028,7 @@ export async function getFillParlayIx(
       accounts.push(ro(marketDataPda), ro(eventStatePda));
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts,
       data: encodeAggregatorInstructionData({
          kind: 'fillParlay',

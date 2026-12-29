@@ -1,10 +1,10 @@
 //! Mode 0 per-MM per-(event, period, operator, mint) instant netting PDA.
 //!
 //! Seeds: `["netting", mm_program, event_id_wire, &[period], operator, mint]`.
-//! Common 23-byte prefix shared by all 4 `NettingKind` variants (`1` FixedScorelineGrid,
+//! Common 24-byte prefix shared by all 4 `NettingKind` variants (`1` FixedScorelineGrid,
 //! `2` Dynamic2DStaircase, `3` Separate1DStaircases, `4` FightGrid):
 //! `[0] discriminator (6), [1] bump, [2] netting_kind (1..=4), [3] period, [4..15] event_id,
-//! [15..23] event_cancelled_payout`.
+//! [15] route_new_to_mode1, [16..24] event_cancelled_payout`.
 //!
 //! Cells store **half-atoms** (`2x` token units) so quarter-ball `HalfWon` (`2*stake + profit`)
 //! and `HalfLost` (`stake`) contributions are strictly linear across arbitrary odd partial cashouts.
@@ -15,6 +15,7 @@ use zeropod::ZeroPod;
 
 use crate::{
    assert_wire_fields,
+   constants::MAX_RFQ_PARLAY_LEGS,
    helpers::top_up_and_resize_pda,
    readers::{read_i16_le_unchecked, read_u64_le_unchecked},
    state::{
@@ -43,6 +44,8 @@ pub struct NettingCommonHeader {
    pub netting_kind: u8,
    pub period: u8,
    pub event_id: EventId,
+   /// `0` = normal (accept new Mode 0 fills), `1` = frozen (new fills route to Mode 1 in Mode 2).
+   pub route_new_to_mode1: u8,
    /// Total payout owed if this event is `Cancelled` (sum of netted stakes).
    pub event_cancelled_payout: u64,
 }
@@ -53,6 +56,7 @@ assert_wire_fields!(NettingCommonHeader;
    netting_kind: 1,
    period: 1,
    event_id: EventId::WIRE_SIZE,
+   route_new_to_mode1: 1,
    event_cancelled_payout: 8,
 );
 
@@ -61,6 +65,7 @@ pub const NETTING_COMMON_HEADER_LEN: usize = match NettingCommonHeader::SIZE {
    None => panic!("NettingCommonHeader must be fixed-size"),
 };
 pub const NETTING_PDA_MIN_LEN: usize = NETTING_COMMON_HEADER_LEN;
+pub const NETTING_FREEZE_OFFSET: usize = 15;
 pub const NETTING_CANCEL_PAYOUT_OFFSET: usize = NETTING_COMMON_HEADER_LEN - 8;
 pub const NETTING_SPORT_OFFSET: usize = 4 + 8 + 2;
 
@@ -196,6 +201,7 @@ pub fn init_netting_account_bytes(
       netting_kind: kind as u8,
       period,
       event_id,
+      route_new_to_mode1: 0,
       event_cancelled_payout: 0,
    };
    zeropod::write(&hdr, &mut data[..NETTING_COMMON_HEADER_LEN])?;
@@ -515,7 +521,8 @@ pub fn netting_has_open_profit(data: &[u8]) -> Result<bool, ProgramError> {
 }
 
 /// Preview the encumbrance delta (`new_peak - old_peak`) for adding a single bet to a Mode 0
-/// `NettingPda` without mutating or resizing the account. Returns `None` if ineligible or at cut cap.
+/// `NettingPda` without mutating or resizing the account. Returns `None` if ineligible, frozen,
+/// or at cut cap.
 pub fn preview_single_netting(
    netting_pda: &AccountView,
    market_id: &MarketId,
@@ -524,9 +531,52 @@ pub fn preview_single_netting(
    profit_on_win: u64,
    is_live_rollbackable: bool,
 ) -> Option<u64> {
+   preview_single_netting_inner(
+      netting_pda,
+      market_id,
+      side,
+      stake,
+      profit_on_win,
+      is_live_rollbackable,
+      false,
+   )
+}
+
+/// Same as [`preview_single_netting`] but bypasses `route_new_to_mode1` (used by `migrate_*_mode1_to_mode0`).
+pub fn preview_single_netting_ignore_freeze(
+   netting_pda: &AccountView,
+   market_id: &MarketId,
+   side: u8,
+   stake: u64,
+   profit_on_win: u64,
+   is_live_rollbackable: bool,
+) -> Option<u64> {
+   preview_single_netting_inner(
+      netting_pda,
+      market_id,
+      side,
+      stake,
+      profit_on_win,
+      is_live_rollbackable,
+      true,
+   )
+}
+
+fn preview_single_netting_inner(
+   netting_pda: &AccountView,
+   market_id: &MarketId,
+   side: u8,
+   stake: u64,
+   profit_on_win: u64,
+   is_live_rollbackable: bool,
+   ignore_freeze: bool,
+) -> Option<u64> {
    let data =
       unsafe { core::slice::from_raw_parts(netting_pda.data_ptr(), netting_pda.data_len()) };
    if unlikely(data.len() < NETTING_COMMON_HEADER_LEN || data[0] != NETTING_PDA_DISCRIMINATOR) {
+      return None;
+   }
+   if !ignore_freeze && data[NETTING_FREEZE_OFFSET] != 0 {
       return None;
    }
    if unlikely(data[3] != market_id.period) {
@@ -1075,6 +1125,146 @@ pub fn apply_settle_single_netting(
    old_peak.checked_sub(new_peak).ok_or(ProgramError::ArithmeticOverflow)
 }
 
+/// Apply a Mode 0 single-bet fill in one pass if eligible, unfrozen, and within cut caps.
+/// Returns `Ok(Some(delta))` when netted, `Ok(None)` without mutating when ineligible/frozen/capped.
+pub fn try_apply_fill_single_netting(
+   netting_pda: &mut AccountView,
+   market_id: &MarketId,
+   side: u8,
+   stake: u64,
+   profit_on_win: u64,
+   is_live_rollbackable: bool,
+   payer: &AccountView,
+   rent_sysvar: &AccountView,
+) -> Result<Option<u64>, ProgramError> {
+   let eligible = {
+      let data =
+         unsafe { core::slice::from_raw_parts(netting_pda.data_ptr(), netting_pda.data_len()) };
+      if unlikely(
+         data.len() < NETTING_COMMON_HEADER_LEN
+            || data[0] != NETTING_PDA_DISCRIMINATOR
+            || data[NETTING_FREEZE_OFFSET] != 0
+            || data[3] != market_id.period,
+      ) {
+         false
+      } else if let Ok(kind) = NettingKind::from_u8(data[2]) {
+         let sport = market_id.event_id.sport;
+         let period = market_id.period;
+         let player = market_id.player;
+         let mkt = market_id.mkt;
+         match kind {
+            NettingKind::FixedScorelineGrid => {
+               fixed_grid_market_eligible(sport, period, player, mkt)
+                  && data.len() >= FIXED_GRID_ACCOUNT_LEN
+            }
+            NettingKind::Dynamic2DStaircase => {
+               if let Some(cuts) = staircase_cuts_for_market(sport, period, player, mkt) {
+                  if data.len() < DYN2D_CELLS_OFFSET + 8 {
+                     false
+                  } else {
+                     let old_num_m = data[DYN2D_NUM_M_OFFSET] as usize;
+                     let old_num_t = data[DYN2D_NUM_T_OFFSET] as usize;
+                     if old_num_m > MAX_2D_MARGIN_CUTS || old_num_t > MAX_2D_TOTAL_CUTS {
+                        false
+                     } else {
+                        let mut sim_m =
+                           read_cuts_arr::<MAX_2D_MARGIN_CUTS>(data, DYN2D_M_CUTS_OFFSET, old_num_m);
+                        let mut sim_m_len = old_num_m;
+                        let mut sim_t =
+                           read_cuts_arr::<MAX_2D_TOTAL_CUTS>(data, DYN2D_T_CUTS_OFFSET, old_num_t);
+                        let mut sim_t_len = old_num_t;
+                        let mut ok = true;
+                        for i in 0..cuts.margin_len {
+                           if insert_cut_sorted(&mut sim_m, &mut sim_m_len, cuts.margin[i]).is_err()
+                           {
+                              ok = false;
+                              break;
+                           }
+                        }
+                        if ok {
+                           for i in 0..cuts.total_len {
+                              if insert_cut_sorted(&mut sim_t, &mut sim_t_len, cuts.total[i])
+                                 .is_err()
+                              {
+                                 ok = false;
+                                 break;
+                              }
+                           }
+                        }
+                        ok
+                     }
+                  }
+               } else {
+                  false
+               }
+            }
+            NettingKind::Separate1DStaircases => {
+               if let Some(cuts) = staircase_cuts_for_market(sport, period, player, mkt) {
+                  if data.len() < SEP1D_ACCOUNT_LEN
+                     || (cuts.margin_len > 0 && cuts.total_len > 0)
+                     || (cuts.margin_len == 0 && cuts.total_len == 0)
+                  {
+                     false
+                  } else {
+                     let is_total = cuts.total_len > 0;
+                     let (num_off, cuts_off, req, req_len) = if is_total {
+                        (SEP1D_NUM_T_OFFSET, SEP1D_T_CUTS_OFFSET, &cuts.total[..], cuts.total_len)
+                     } else {
+                        (
+                           SEP1D_NUM_M_OFFSET,
+                           SEP1D_M_CUTS_OFFSET,
+                           &cuts.margin[..],
+                           cuts.margin_len,
+                        )
+                     };
+                     let old_num = data[num_off] as usize;
+                     if old_num > MAX_1D_CUTS {
+                        false
+                     } else {
+                        let mut sim = read_cuts_arr::<MAX_1D_CUTS>(data, cuts_off, old_num);
+                        let mut sim_len = old_num;
+                        let mut ok = true;
+                        for i in 0..req_len {
+                           if insert_cut_sorted(&mut sim, &mut sim_len, req[i]).is_err() {
+                              ok = false;
+                              break;
+                           }
+                        }
+                        ok
+                     }
+                  }
+               } else {
+                  false
+               }
+            }
+            NettingKind::FightGrid => {
+               let n_cells = fight_grid_cell_count(sport);
+               fight_grid_market_eligible(sport, period, player, mkt, side)
+                  && n_cells > 0
+                  && data[NETTING_SPORT_OFFSET] == sport
+                  && data.len() >= FIGHT_GRID_CELLS_OFFSET + n_cells * 8
+            }
+         }
+      } else {
+         false
+      }
+   };
+   if !eligible {
+      return Ok(None);
+   }
+   let delta = apply_fill_single_netting(
+      netting_pda,
+      market_id,
+      side,
+      stake,
+      profit_on_win,
+      is_live_rollbackable,
+      payer,
+      rent_sysvar,
+   )?;
+   Ok(Some(delta))
+}
+
 /// Preview the peak drop (`old_peak - new_peak`) for unwinding a single bet from a Mode 0
 /// `NettingPda` without mutating or resizing the account.
 pub fn preview_settle_single_netting(
@@ -1408,7 +1598,7 @@ fn sgp_sep1d_axis(legs: &[GridLegSpec]) -> Option<bool> {
 }
 
 /// Preview peak increase (`new_effective_peak - old_effective_peak`) for adding a Mode 0 SGP's
-/// `(grid_payout, cancel_payout)`. Returns `None` if no leg maps onto this `NettingPda` or at cut cap.
+/// `(grid_payout, cancel_payout)`. Returns `None` if ineligible, frozen, or at cut cap.
 pub fn preview_sgp_netting(
    netting_pda: &AccountView,
    period: u8,
@@ -1416,12 +1606,51 @@ pub fn preview_sgp_netting(
    grid_payout: u64,
    cancel_payout: u64,
 ) -> Option<u64> {
+   preview_sgp_netting_inner(
+      netting_pda,
+      period,
+      legs,
+      grid_payout,
+      cancel_payout,
+      false,
+   )
+}
+
+/// Same as [`preview_sgp_netting`] but bypasses `route_new_to_mode1` (used by `migrate_*_mode1_to_mode0`).
+pub fn preview_sgp_netting_ignore_freeze(
+   netting_pda: &AccountView,
+   period: u8,
+   legs: &[GridLegSpec],
+   grid_payout: u64,
+   cancel_payout: u64,
+) -> Option<u64> {
+   preview_sgp_netting_inner(
+      netting_pda,
+      period,
+      legs,
+      grid_payout,
+      cancel_payout,
+      true,
+   )
+}
+
+fn preview_sgp_netting_inner(
+   netting_pda: &AccountView,
+   period: u8,
+   legs: &[GridLegSpec],
+   grid_payout: u64,
+   cancel_payout: u64,
+   ignore_freeze: bool,
+) -> Option<u64> {
    if grid_payout == 0 && cancel_payout == 0 {
       return None;
    }
    let data =
       unsafe { core::slice::from_raw_parts(netting_pda.data_ptr(), netting_pda.data_len()) };
    if unlikely(data.len() < NETTING_COMMON_HEADER_LEN || data[0] != NETTING_PDA_DISCRIMINATOR) {
+      return None;
+   }
+   if !ignore_freeze && data[NETTING_FREEZE_OFFSET] != 0 {
       return None;
    }
    if unlikely(data[3] != period) {
@@ -1678,6 +1907,14 @@ pub fn mutate_sgp_netting(
          if unlikely(data.len() < FIXED_GRID_ACCOUNT_LEN) {
             return Err(ProgramError::InvalidAccountData);
          }
+         let mut elig = [(0u16, 0u8); MAX_RFQ_PARLAY_LEGS];
+         let mut n_elig = 0usize;
+         for leg in legs {
+            if fixed_grid_market_eligible(leg.sport, leg.period, leg.player, leg.mkt) {
+               elig[n_elig] = (leg.mkt, leg.side);
+               n_elig += 1;
+            }
+         }
          let old_cancel = read_u64(data, NETTING_CANCEL_PAYOUT_OFFSET);
          let new_cancel = if is_add {
             old_cancel.checked_add(cancel_payout)
@@ -1692,11 +1929,8 @@ pub fn mutate_sgp_netting(
             let cur = read_u64(data, off);
             let (h, a) = fixed_grid_rep_score(idx);
             let mut alive = true;
-            for leg in legs {
-               if !fixed_grid_market_eligible(leg.sport, leg.period, leg.player, leg.mkt) {
-                  continue;
-               }
-               if evaluate_score_market(leg.mkt, leg.side, h, a)? == BetResult::Lost {
+            for &(mkt, side) in &elig[..n_elig] {
+               if evaluate_score_market(mkt, side, h, a)? == BetResult::Lost {
                   alive = false;
                   break;
                }
@@ -1769,23 +2003,33 @@ pub fn mutate_sgp_netting(
          let m_cuts = read_cuts_arr::<MAX_2D_MARGIN_CUTS>(data, DYN2D_M_CUTS_OFFSET, num_m);
          let t_cuts = read_cuts_arr::<MAX_2D_TOTAL_CUTS>(data, DYN2D_T_CUTS_OFFSET, num_t);
          let cols = num_m + 1;
+         let mut elig = [(0u16, 0u8); MAX_RFQ_PARLAY_LEGS];
+         let mut n_elig = 0usize;
+         for leg in legs {
+            if staircase_cuts_for_market(leg.sport, leg.period, leg.player, leg.mkt).is_some() {
+               elig[n_elig] = (leg.mkt, leg.side);
+               n_elig += 1;
+            }
+         }
+         let mut m_lo_arr = [None; MAX_2D_MARGIN_CUTS + 1];
+         let mut m_hi_arr = [None; MAX_2D_MARGIN_CUTS + 1];
+         let mut m_rep_arr = [0i32; MAX_2D_MARGIN_CUTS + 1];
+         for c in 0..cols {
+            let (m_lo, m_hi) = band_bounds(&m_cuts, num_m, c, false);
+            m_lo_arr[c] = m_lo;
+            m_hi_arr[c] = m_hi;
+            m_rep_arr[c] = band_rep(m_lo, m_hi);
+         }
          let old_peak = read_u64(data, DYN2D_PEAK_OFFSET);
          let mut new_grid_peak = 0u64;
          for r in 0..=num_t {
             let (t_lo, t_hi) = band_bounds(&t_cuts, num_t, r, true);
             let t_rep = band_rep(t_lo, t_hi);
-            for c in 0..=num_m {
-               let (m_lo, m_hi) = band_bounds(&m_cuts, num_m, c, false);
-               let m_rep = band_rep(m_lo, m_hi);
+            for c in 0..cols {
+               let m_rep = m_rep_arr[c];
                let mut alive = true;
-               for leg in legs {
-                  if staircase_cuts_for_market(leg.sport, leg.period, leg.player, leg.mkt).is_none()
-                  {
-                     continue;
-                  }
-                  if evaluate_margin_total_market(leg.mkt, leg.side, m_rep, t_rep)?
-                     == BetResult::Lost
-                  {
+               for &(mkt, side) in &elig[..n_elig] {
+                  if evaluate_margin_total_market(mkt, side, m_rep, t_rep)? == BetResult::Lost {
                      alive = false;
                      break;
                   }
@@ -1802,7 +2046,9 @@ pub fn mutate_sgp_netting(
                   cur
                };
                write_u64(data, off, next);
-               if !is_impossible_2d_box(m_lo, m_hi, t_lo, t_hi) && next > new_grid_peak {
+               if !is_impossible_2d_box(m_lo_arr[c], m_hi_arr[c], t_lo, t_hi)
+                  && next > new_grid_peak
+               {
                   new_grid_peak = next;
                }
             }
@@ -1866,19 +2112,22 @@ pub fn mutate_sgp_netting(
          );
          let num = data[num_off] as usize;
          let axis_cuts = read_cuts_arr::<MAX_1D_CUTS>(data, cuts_off, num);
+         let mut elig = [(0u16, 0u8); MAX_RFQ_PARLAY_LEGS];
+         let mut n_elig = 0usize;
+         for leg in legs {
+            if staircase_cuts_for_market(leg.sport, leg.period, leg.player, leg.mkt).is_some() {
+               elig[n_elig] = (leg.mkt, leg.side);
+               n_elig += 1;
+            }
+         }
          let mut new_axis_peak = 0u64;
          for idx in 0..=num {
             let (lo, hi) = band_bounds(&axis_cuts, num, idx, is_total);
             let rep = band_rep(lo, hi);
             let (m_rep, t_rep) = if is_total { (0, rep) } else { (rep, 0) };
             let mut alive = true;
-            for leg in legs {
-               if staircase_cuts_for_market(leg.sport, leg.period, leg.player, leg.mkt).is_none() {
-                  continue;
-               }
-               if evaluate_margin_total_market(leg.mkt, leg.side, m_rep, t_rep)?
-                  == BetResult::Lost
-               {
+            for &(mkt, side) in &elig[..n_elig] {
+               if evaluate_margin_total_market(mkt, side, m_rep, t_rep)? == BetResult::Lost {
                   alive = false;
                   break;
                }
@@ -1926,18 +2175,22 @@ pub fn mutate_sgp_netting(
          }
          .ok_or(ProgramError::ArithmeticOverflow)?;
          let old_peak = read_u64(data, FIGHT_GRID_PEAK_OFFSET);
+         let mut elig = [(0u16, 0u8); MAX_RFQ_PARLAY_LEGS];
+         let mut n_elig = 0usize;
+         for leg in legs {
+            if fight_grid_market_eligible(leg.sport, leg.period, leg.player, leg.mkt, leg.side) {
+               elig[n_elig] = (leg.mkt, leg.side);
+               n_elig += 1;
+            }
+         }
          let mut new_grid_peak = 0u64;
          for idx in 0..n_cells {
             let off = FIGHT_GRID_CELLS_OFFSET + idx * 8;
             let cur = read_u64(data, off);
             let outcome = fight_grid_rep_outcome(sport, idx);
             let mut alive = true;
-            for leg in legs {
-               if !fight_grid_market_eligible(leg.sport, leg.period, leg.player, leg.mkt, leg.side)
-               {
-                  continue;
-               }
-               if evaluate_fight_market(leg.mkt, leg.side, outcome)? == BetResult::Lost {
+            for &(mkt, side) in &elig[..n_elig] {
+               if evaluate_fight_market(mkt, side, outcome)? == BetResult::Lost {
                   alive = false;
                   break;
                }
@@ -1962,6 +2215,125 @@ pub fn mutate_sgp_netting(
          Ok((old_peak, new_peak))
       }
    }
+}
+
+/// Apply a Mode 0 SGP fill in one pass if eligible, unfrozen, and within cut caps.
+/// Returns `Ok(Some(delta))` when netted, `Ok(None)` without mutating when ineligible/frozen/capped.
+pub fn try_apply_fill_sgp_netting(
+   netting_pda: &mut AccountView,
+   period: u8,
+   legs: &[GridLegSpec],
+   grid_payout: u64,
+   cancel_payout: u64,
+   payer: &AccountView,
+   rent_sysvar: &AccountView,
+) -> Result<Option<u64>, ProgramError> {
+   let eligible = {
+      let data =
+         unsafe { core::slice::from_raw_parts(netting_pda.data_ptr(), netting_pda.data_len()) };
+      if unlikely(
+         data.len() < NETTING_COMMON_HEADER_LEN
+            || data[0] != NETTING_PDA_DISCRIMINATOR
+            || data[NETTING_FREEZE_OFFSET] != 0
+            || data[3] != period,
+      ) {
+         false
+      } else if let Ok(kind) = NettingKind::from_u8(data[2]) {
+         match kind {
+            NettingKind::FixedScorelineGrid => {
+               data.len() >= FIXED_GRID_ACCOUNT_LEN
+                  && legs
+                     .iter()
+                     .any(|l| fixed_grid_market_eligible(l.sport, l.period, l.player, l.mkt))
+            }
+            NettingKind::Dynamic2DStaircase => {
+               if data.len() < DYN2D_CELLS_OFFSET + 8 {
+                  false
+               } else {
+                  let old_num_m = data[DYN2D_NUM_M_OFFSET] as usize;
+                  let old_num_t = data[DYN2D_NUM_T_OFFSET] as usize;
+                  if old_num_m > MAX_2D_MARGIN_CUTS || old_num_t > MAX_2D_TOTAL_CUTS {
+                     false
+                  } else {
+                     let old_m =
+                        read_cuts_arr::<MAX_2D_MARGIN_CUTS>(data, DYN2D_M_CUTS_OFFSET, old_num_m);
+                     let old_t =
+                        read_cuts_arr::<MAX_2D_TOTAL_CUTS>(data, DYN2D_T_CUTS_OFFSET, old_num_t);
+                     collect_sgp_2d_cuts(legs, &old_m, old_num_m, &old_t, old_num_t)
+                        .map(|(_, _, _, _, any_elig)| any_elig)
+                        .unwrap_or(false)
+                  }
+               }
+            }
+            NettingKind::Separate1DStaircases => {
+               if data.len() < SEP1D_ACCOUNT_LEN {
+                  false
+               } else if let Some(is_total) = sgp_sep1d_axis(legs) {
+                  let (num_off, cuts_off) = if is_total {
+                     (SEP1D_NUM_T_OFFSET, SEP1D_T_CUTS_OFFSET)
+                  } else {
+                     (SEP1D_NUM_M_OFFSET, SEP1D_M_CUTS_OFFSET)
+                  };
+                  let old_num = data[num_off] as usize;
+                  if old_num > MAX_1D_CUTS {
+                     false
+                  } else {
+                     let mut sim = read_cuts_arr::<MAX_1D_CUTS>(data, cuts_off, old_num);
+                     let mut sim_len = old_num;
+                     let mut ok = true;
+                     for leg in legs {
+                        if let Some(cuts) =
+                           staircase_cuts_for_market(leg.sport, leg.period, leg.player, leg.mkt)
+                        {
+                           let (req, req_len) = if is_total {
+                              (&cuts.total[..], cuts.total_len)
+                           } else {
+                              (&cuts.margin[..], cuts.margin_len)
+                           };
+                           for i in 0..req_len {
+                              if insert_cut_sorted(&mut sim, &mut sim_len, req[i]).is_err() {
+                                 ok = false;
+                                 break;
+                              }
+                           }
+                        }
+                        if !ok {
+                           break;
+                        }
+                     }
+                     ok
+                  }
+               } else {
+                  false
+               }
+            }
+            NettingKind::FightGrid => {
+               let sport = data[NETTING_SPORT_OFFSET];
+               let n_cells = fight_grid_cell_count(sport);
+               n_cells > 0
+                  && data.len() >= FIGHT_GRID_CELLS_OFFSET + n_cells * 8
+                  && legs
+                     .iter()
+                     .any(|l| fight_grid_market_eligible(l.sport, l.period, l.player, l.mkt, l.side))
+            }
+         }
+      } else {
+         false
+      }
+   };
+   if !eligible {
+      return Ok(None);
+   }
+   let delta = apply_fill_sgp_netting(
+      netting_pda,
+      period,
+      legs,
+      grid_payout,
+      cancel_payout,
+      payer,
+      rent_sysvar,
+   )?;
+   Ok(Some(delta))
 }
 
 /// Apply a Mode 0 SGP fill onto `netting_pda`, returning `new_eff_peak - old_eff_peak`.

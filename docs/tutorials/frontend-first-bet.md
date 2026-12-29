@@ -128,7 +128,6 @@ const marketId: MarketId = {
    player: 0n,
    mkt: 1,
    period: 1,
-   isPregame: true,
    operator: OPERATOR,
    mint: MINT,
 };
@@ -137,7 +136,7 @@ const PREGAME_STATE = getEventGameState('PG', 0, 0, 0, 0);
 ```
 
 In production, discover markets from your catalog (`GET /api/events`) and build the
-same `MarketId` from the returned event/league/sport/operator/mint fields. The 87-byte
+same `MarketId` from the returned event/league/sport/operator/mint fields. The 86-byte
 wire form and PDA seeds are documented in the [ID system reference](../reference/id-system.md).
 
 ## 5. Preview the quote
@@ -158,7 +157,7 @@ const fill = {
    eventGameState: PREGAME_STATE,
 };
 
-const quoteIx = await getGetQuoteProxyIx(user.address, [MM_PROGRAM], fill);
+const quoteIx = await getGetQuoteProxyIx(fill, user.address, [MM_PROGRAM]);
 const quoteTx = pipe(
    createTransactionMessage({ version: 0 }),
    (m) => setTransactionMessageFeePayerSigner(user, m),
@@ -202,7 +201,7 @@ const sig = await send([fillIx], user);
 console.log('fill tx:', sig);
 
 const [betPda] = await getBetPda(user.address, fill.betId);
-const bet = await getBetData(rpc, betPda);
+const bet = await getBetData(rpc, betPda); // also accepts { user: user.address, betId: fill.betId }
 console.log('ticket:', {
    pda: betPda,
    amount: bet.amount,
@@ -258,7 +257,7 @@ The operator runs:
 ```ts
 import { getPostEventResultIx, getResultPdaForMarket } from 'spamm-aggregator-sdk';
 
-const resultPda = await getResultPdaForMarket(marketId);
+const [resultPda] = await getResultPdaForMarket(marketId);
 const postIx = await getPostEventResultIx(operatorSigner.address, {
    eventId: marketId.eventId,
    operator: marketId.operator,
@@ -275,8 +274,15 @@ poll the result PDA:
 
 ```ts
 import { getEventResultData } from 'spamm-aggregator-sdk';
-const result = await getEventResultData(rpc, resultPda);
-console.log('final:', result.status, result.homeScore, result.awayScore);
+const result = await getEventResultData(
+   rpc,
+   marketId.operator,
+   marketId.eventId,
+   marketId.period,
+);
+if (result) {
+   console.log('final:', result.status, result.homeScore, result.awayScore);
+}
 ```
 
 ## 8. Settle the winning ticket
@@ -298,8 +304,8 @@ console.log('payout received:', after - before);
 ```
 
 The ticket PDA is closed and its rent returns to the original feepayer. The user
-receives `bet.payout`; the MM's encumbrance is released by
-`payout - amount` (the reserved profit).
+receives `bet.payout`; the MM's encumbrance is released by `bet.payout`
+(total payout = `stake + reserved_profit`).
 
 ## 9. Verify
 

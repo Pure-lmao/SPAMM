@@ -14,7 +14,9 @@ use pinocchio::{AccountView, Address, hint::unlikely};
 
 use crate::{
    instructions::quote_helpers::{odds_from_market_data_body, set_cashout_return, validate_quote_leg_context},
-   mm_helpers::{mm_config_address_ok, mm_market_data_pda_ok, verify_event_state},
+   mm_helpers::{
+      MM_MARKET_DATA_BODY_OFFSET, mm_config_address_ok, mm_market_data_pda_ok, verify_event_state,
+   },
    state::GetCashoutQuoteIxPayload,
 };
 use spamm_aggregator::{QuoteResult, constants::ODDS_SCALE};
@@ -68,13 +70,13 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    let market_data = match mm_market_data_pda.try_borrow() {
-      Ok(d) if d.len() >= 6 => d,
+      Ok(d) if d.len() >= MM_MARKET_DATA_BODY_OFFSET => d,
       _ => {
          set_cashout_return(0)?;
          return Ok(());
       }
    };
-   let body = &market_data[6..];
+   let body = &market_data[MM_MARKET_DATA_BODY_OFFSET..];
    let current_odds = match odds_from_market_data_body(&parsed.market_id, body, parsed.side) {
       Ok(o) if o > ODDS_SCALE as u32 => o,
       _ => {

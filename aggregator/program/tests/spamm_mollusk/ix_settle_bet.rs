@@ -68,7 +68,6 @@ fn fill_netting_bet_and_post_result(
       player: 0,
       mkt,
       period: 1,
-      is_pregame: true,
       operator: crate::common::fixtures::market_operator(),
       mint: crate::common::fixtures::mint_pubkey(),
    };
@@ -248,7 +247,6 @@ fn settle_bet_rolled_back_success() {
    let mut env = Env::new();
    let eid = event_id_soccer();
    let mut mid = market_spread_pregame(eid);
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    env.patch_event_state_sequence(&eid, 2);
@@ -294,7 +292,6 @@ fn settle_bet_live_rolled_back_unwinds_netting() {
    let mut env = Env::new();
    let eid = event_id_soccer();
    let mut mid_live = market_spread_pregame(eid);
-   mid_live.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid_live, body.as_slice())]);
    env.create_netting_for_soccer_event();
@@ -324,7 +321,7 @@ fn settle_bet_live_rolled_back_unwinds_netting() {
    let pre_u = read_token_balance(&env, &user_collateral_ata());
    let pre_e = read_encumbrance(&env, &encumbrance_pda());
    let bd = decode_bet(&env, &bet);
-   assert!(bd.fillers[0].is_potentially_netted);
+   assert_eq!(bd.fillers[0].netting_route, 1);
    let r = env.run_ix(settle_bet_instruction_with_result_and_netting(
       bet,
       bet_id,
@@ -477,7 +474,7 @@ fn settle_bet_filler_mm_address_mismatch_fails() {
       rpda,
       solana_sdk_ids::system_program::ID,
    );
-   metas[12] = AccountMeta::new_readonly(wrong_signer(), false);
+   metas[13] = AccountMeta::new_readonly(wrong_signer(), false);
    let ix = Instruction::new_with_bytes(agg_program_id(), &[SETTLE_BET_IX_DISCRIMINATOR], metas);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidAccountData);
@@ -499,8 +496,8 @@ fn settle_bet_dummy_mm_config_fails() {
       rpda,
       solana_sdk_ids::system_program::ID,
    );
-   metas[13] = AccountMeta::new_readonly(dummy_config, false);
-   metas[15] = AccountMeta::new(attacker_ata, false);
+   metas[14] = AccountMeta::new_readonly(dummy_config, false);
+   metas[16] = AccountMeta::new(attacker_ata, false);
    let ix = Instruction::new_with_bytes(agg_program_id(), &[SETTLE_BET_IX_DISCRIMINATOR], metas);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidAccountData);
@@ -520,6 +517,7 @@ fn settle_bet_parlay_account_rejected() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 3_000_000,
       min_odds_scaled: 15_000,
@@ -554,7 +552,20 @@ fn settle_bet_netted_rejects_system_placeholder() {
    let rpda = fill_netting_bet_and_post_result(&mut env, 891, 4, BetResult::Lost);
    let bet_id = 891u64;
    let bet = bet_pda_for(&user(), bet_id);
-   assert!(decode_bet(&env, &bet).fillers[0].is_potentially_netted);
+   assert_eq!(decode_bet(&env, &bet).fillers[0].netting_route, 1);
    let r = env.run_ix(settle_bet_instruction_with_result(bet, bet_id, rpda));
    assert_program_err(&r, ProgramError::InvalidAccountData);
+}
+
+/// Regression [C-07]: losing settle_bet must succeed even when user_ata is closed (system-owned empty).
+#[test]
+fn settle_bet_lost_with_closed_user_ata_succeeds() {
+   let mut env = Env::new();
+   let bet_id = 892u64;
+   let rpda = fill_and_post_result(&mut env, bet_id, 4, BetResult::Lost);
+   let bet = bet_pda_for(&user(), bet_id);
+   env.upsert(user_collateral_ata(), system_owned_empty());
+   let r = env.run_ix(settle_bet_instruction_with_result(bet, bet_id, rpda));
+   assert!(r.program_result.is_ok(), "losing settle with closed user_ata failed: {:?}", r);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }

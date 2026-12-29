@@ -178,8 +178,10 @@ async function simulateInstructionReturnData(
       })
       .send();
 
+   console.log(simulation)
    if (simulation.value.err != null) {
-      throw new Error(`ASM quote simulation failed: ${JSON.stringify(simulation.value.err)}`);
+      console.log(simulation.value.err)
+      throw new Error(`ASM quote simulation failed: ${simulation.value.err}`);
    }
    const returnData = simulation.value.returnData?.data;
    if (!returnData) {
@@ -207,6 +209,7 @@ async function fetchAsmQuote(ctx: VenueFetchContext): Promise<VenueQuoteResult> 
    if (mmPrograms.length === 0) {
       throw new Error(`No market makers registered on-chain (${ctx.network})`);
    }
+   console.log(mmPrograms)
 
    const marketId: MarketId = {
       eventId: {
@@ -216,7 +219,6 @@ async function fetchAsmQuote(ctx: VenueFetchContext): Promise<VenueQuoteResult> 
       },
       mkt,
       period,
-      isPregame: true,
       player: 0n,
       operator: DEFAULT_MARKET_OPERATOR,
       mint: MINT_BY_NETWORK[ctx.network],

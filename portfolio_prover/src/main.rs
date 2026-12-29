@@ -48,15 +48,15 @@ fn print_usage() {
   spamm-prover run --once --mm <MM_PROGRAM> --mint <MINT> --keypair <PATH> --rpc <URL>
       [--program-id <ID>] [--min-savings <U64>] [--tolerance-bps <U16>]
       [--priority-fee <MICRO_LAMPORTS>] [--max-delta-bytes <USIZE>]
-      [--max-tx-bytes <USIZE>] [--legacy]
+      [--max-tx-bytes <USIZE>]
 
   spamm-prover daemon --config <VAULTS_JSON> [--interval <SECS|30s>] [--min-savings <U64>]
       [--rpc <URL>] [--keypair <PATH>] [--program-id <ID>] [--tolerance-bps <U16>]
-      [--priority-fee <MICRO_LAMPORTS>] [--legacy]
+      [--priority-fee <MICRO_LAMPORTS>]
 
   spamm-prover plan --mm <MM_PROGRAM> --mint <MINT> --rpc <URL> [--json]
       [--authority <PUBKEY>] [--program-id <ID>] [--tolerance-bps <U16>]
-      [--max-delta-bytes <USIZE>] [--max-tx-bytes <USIZE>] [--legacy]"
+      [--max-delta-bytes <USIZE>] [--max-tx-bytes <USIZE>]"
    );
 }
 
@@ -120,7 +120,6 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                .parse()
                .map_err(|e| format!("invalid --priority-fee: {e}"))?;
          }
-         "--legacy" => cfg = RunCycleConfig::legacy(),
          "--max-tx-bytes" => {
             cfg.max_tx_bytes = take_opt(args, &mut i, "--max-tx-bytes")?
                .parse()
@@ -177,7 +176,6 @@ fn cmd_plan(args: &[String]) -> Result<(), String> {
                ..cfg.finder
             };
          }
-         "--legacy" => cfg = RunCycleConfig::legacy(),
          "--max-tx-bytes" => {
             cfg.max_tx_bytes = take_opt(args, &mut i, "--max-tx-bytes")?
                .parse()
@@ -229,12 +227,10 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
    let mut cli_program_id = None;
    let mut cli_tolerance_bps = None;
    let mut cli_priority_fee = None;
-   let mut use_legacy = false;
 
    let mut i = 0;
    while i < args.len() {
       match args[i].as_str() {
-         "--legacy" => use_legacy = true,
          "--config" => config_path = Some(PathBuf::from(take_opt(args, &mut i, "--config")?)),
          "--interval" => {
             interval_secs = parse_duration_secs(&take_opt(args, &mut i, "--interval")?)?;
@@ -292,11 +288,7 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
       .map_err(|e| format!("failed to read keypair: {e}"))?;
    let rpc = SolanaRpcClient::new(rpc_url);
 
-   let mut base_cfg = if use_legacy {
-      RunCycleConfig::legacy()
-   } else {
-      RunCycleConfig::v1()
-   };
+   let mut base_cfg = RunCycleConfig::v1();
    if let Some(ms) = cli_min_savings.or(file_cfg.min_savings) {
       base_cfg.min_savings = ms;
    }

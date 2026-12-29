@@ -68,7 +68,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       set_cashout_return(0)?;
       return Ok(());
    }
-   if unlikely(data.len() < GET_CASHOUT_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN + n * PARLAY_LEG_SEL_LEN) {
+   if unlikely(data.len() != GET_CASHOUT_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN + n * PARLAY_LEG_SEL_LEN) {
       set_cashout_return(0)?;
       return Ok(());
    }
@@ -107,12 +107,28 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       set_cashout_return(0)?;
       return Ok(());
    }
-   let combined = match product_parlay_odds(n, &quoted[..n]) {
+   let yes_combined = match product_parlay_odds(n, &quoted[..n]) {
       Ok(o) if o > ODDS_SCALE as u32 => o,
       _ => {
          set_cashout_return(0)?;
          return Ok(());
       }
+   };
+   let combined = if header.is_negated {
+      let denom = (yes_combined as u128) - ODDS_SCALE;
+      match (yes_combined as u128)
+         .checked_mul(ODDS_SCALE)
+         .and_then(|num| num.checked_div(denom))
+         .and_then(|v| u32::try_from(v).ok())
+      {
+         Some(o) if o > ODDS_SCALE as u32 => o,
+         _ => {
+            set_cashout_return(0)?;
+            return Ok(());
+         }
+      }
+   } else {
+      yes_combined
    };
    // Fair value of the cashed slice: its face payout at the fill odds (`payout` =
    // proportional payout removed from the ticket) re-priced at the live combined odds.

@@ -1,20 +1,21 @@
 //! Loop over the MMs and get their quotes for the bet then fill the bet from best to worst
 //! CPI into the fill_bet_quote function and update the outstanding liability amount for each MM and create the bet PDA
 //!
-//! Accounts: **11** then **9 × N** per MM (`N` = number of market makers).
+//! Accounts: **12** then **9 × N** per MM (`N` = number of market makers).
 //!
-//! **(11)**
+//! **(12)**
 //! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
 //! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable)
 //! 4. `bet_pda` (writable)
 //! 5. `config_pda` (readonly)
-//! 6. `mint` (readonly)
-//! 7. `token_program` (readonly)
-//! 8. `rent_sysvar` (readonly)
-//! 9. `system_program` (readonly)
-//! 10. `clock_sysvar` (readonly)
+//! 6. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 7. `mint` (readonly)
+//! 8. `token_program` (readonly)
+//! 9. `rent_sysvar` (readonly)
+//! 10. `system_program` (readonly)
+//! 11. `clock_sysvar` (readonly)
 //!
 //! **Per MM (9 each)**
 //! 0. `mm_program` (readonly)
@@ -42,31 +43,42 @@ use crate::{
    constants::MAX_NUMBER_OF_MMS,
    errors::SpammError,
    helpers::{
+      boost_helpers::odds_in_boost_range,
       calc_potential_payout, calc_potential_profit, clock_unix_timestamp_u64, ensure_pda_unused,
       fill_helpers::{
-         compute_liability_shortfall, create_single_bet_account, parse_quote_return_for_mm,
-         try_auction_liability_deposit, AuctionLiabilityRefund,
+         AuctionLiabilityRefund, compute_liability_shortfall, create_single_bet_account,
+         parse_quote_return_for_mm, try_auction_liability_deposit,
       },
       freebet_helpers::{
          odds_in_freebet_range, require_freebet_operator_allowed, transfer_stake,
          verify_freebet_for_fill,
       },
-      get_encumbrance, get_live_rollback_bucket_secs, get_portfolio_mode, get_token_account_balance,
-      min_amount_for_decimals, reject_duplicate_mm_programs, require_positive_reserved_profit,
+      get_encumbrance, get_encumbrance_mode0, get_encumbrance_mode1, get_live_rollback_bucket_secs,
+      get_portfolio_mode, get_token_account_balance,
+      min_amount_for_decimals, reject_duplicate_mm_programs,
+      require_positive_reserved_profit,
       verify_clock_sysvar, verify_config_pda, verify_event_state, verify_mint, verify_mm_config_pda,
       verify_mm_encumbrance_pda, verify_mm_info_pda, verify_mm_market_data_pda,
       verify_mm_program_executable, verify_netting_pda_or_placeholder,
-      verify_rent_sysvar, frontend_cpi_account, verify_signer, verify_system_program,
-      verify_token_account, verify_token_program,
+      verify_rent_sysvar, verify_self_program, frontend_cpi_account, verify_signer,
+      verify_system_program, verify_token_account, verify_token_program,
+      verify_vault_liability_ata, verify_vault_mm_token_account,
    },
    state::{
-      BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, BetFiller, ConfigPdaData,
+      BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, BetFiller, BoostAccountData, ConfigPdaData,
       FILL_BET_QUOTE_IX_DISCRIMINATOR, FillBetIxData, FillBetQuoteIxData, FreebetAccountData,
       GET_QUOTE_IX_DISCRIMINATOR, GetQuoteIxData, MM_INFO_SEED, MMQuote, MmEncumbrancePdaData,
-      PORTFOLIO_MODE_GRIDS, PORTFOLIO_MODE_STREAMING, PromoType, account_bet::BetResult,
-      account_netting::{apply_fill_single_netting, preview_single_netting},
+      PromoType,
+      account_bet::{
+         BetResult, NETTING_ROUTE_GROSS_ONLY, NETTING_ROUTE_MODE0_NETTED,
+         NETTING_ROUTE_MODE1_STREAMING,
+      },
+      account_netting::{
+         apply_fill_single_netting, preview_single_netting, try_apply_fill_single_netting,
+      },
       account_portfolio::record_mode1_fill_single,
-      event_id_wire_from_market_wire, validate_amount_over_min,
+      event_id_wire_from_market_wire, is_mode0_enabled, is_mode1_enabled,
+      validate_amount_over_min,
    },
 };
 use pinocchio::{
@@ -90,6 +102,7 @@ pub struct FillBetStake<'a> {
    pub promo_type: PromoType,
    pub promo_account: Address,
    pub freebet: Option<&'a FreebetAccountData>,
+   pub boost: Option<&'a BoostAccountData>,
 }
 
 #[inline(never)]
@@ -101,6 +114,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       user_ata,
       bet_pda,
       config_pda,
+      aggregator_program,
       mint,
       token_program,
       rent_sysvar,
@@ -111,6 +125,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       log!("fill_bet: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
+   verify_self_program(aggregator_program)?;
    let parsed = FillBetIxData::decode(data)?;
    run_fill_bet(
       feepayer,
@@ -132,6 +147,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          promo_type: PromoType::None,
          promo_account: Address::default(),
          freebet: None,
+         boost: None,
       },
    )
 }
@@ -190,7 +206,7 @@ pub(crate) fn run_fill_bet(
    let event_state_sequence = parsed_data.event_state_sequence;
 
    let now = clock_unix_timestamp_u64(clock_sysvar)?;
-   let rollback_deadline = if market_id.is_pregame {
+   let rollback_deadline = if event_state_sequence < 2 {
       0
    } else {
       let bucket_secs = get_live_rollback_bucket_secs(config_pda)?;
@@ -260,6 +276,13 @@ pub(crate) fn run_fill_bet(
             continue;
          }
       }
+      if let Some(b) = stake.boost {
+         if !b.mm_allowed(mm_program_account.address()) {
+            #[cfg(feature = "log")]
+            log!("fill_bet: mm not on boost allow list");
+            continue;
+         }
+      }
 
       let is_valid_mm_config_pda = verify_mm_config_pda(mm_config_pda, &mm_program_account);
       if !is_valid_mm_config_pda {
@@ -276,20 +299,6 @@ pub(crate) fn run_fill_bet(
          continue;
       }
 
-      let is_valid_mm_token_account = verify_token_account(
-         false,
-         &mm_token_account,
-         &mm_config_pda,
-         mint,
-         token_program,
-         true,
-      )?;
-      if !is_valid_mm_token_account {
-         #[cfg(feature = "log")]
-         log!("fill_bet: invalid mm token account");
-         continue;
-      }
-
       let Some(encumbrance_pda_bump) =
          verify_mm_encumbrance_pda(mm_encumbrance_pda, &mm_program_account, mint.address())
       else {
@@ -298,13 +307,26 @@ pub(crate) fn run_fill_bet(
          continue;
       };
 
-      let is_valid_mm_liability_token_account = verify_token_account(
+      let is_valid_mm_token_account = verify_vault_mm_token_account(
          false,
-         &mm_liability_token_account,
-         &mm_encumbrance_pda,
+         &mm_token_account,
+         &mm_config_pda,
+         mm_encumbrance_pda,
          mint,
          token_program,
-         true,
+      )?;
+      if !is_valid_mm_token_account {
+         #[cfg(feature = "log")]
+         log!("fill_bet: invalid mm token account");
+         continue;
+      }
+
+      let is_valid_mm_liability_token_account = verify_vault_liability_ata(
+         false,
+         &mm_liability_token_account,
+         mm_encumbrance_pda,
+         mint,
+         token_program,
       )?;
       if !is_valid_mm_liability_token_account {
          #[cfg(feature = "log")]
@@ -328,7 +350,7 @@ pub(crate) fn run_fill_bet(
       let Ok(portfolio_mode) = get_portfolio_mode(mm_encumbrance_pda) else {
          continue;
       };
-      if portfolio_mode != PORTFOLIO_MODE_GRIDS
+      if !is_mode0_enabled(portfolio_mode)
          && !address_eq(mm_netting_pda.address(), &SYSTEM_ID)
       {
          #[cfg(feature = "log")]
@@ -406,6 +428,13 @@ pub(crate) fn run_fill_bet(
             continue;
          }
       }
+      if let Some(b) = stake.boost {
+         if !odds_in_boost_range(odds_scaled, b) {
+            #[cfg(feature = "log")]
+            log!("fill_bet: boost odds out of range");
+            continue;
+         }
+      }
 
       mm_quotes[valid_quote_count].write(MMQuote {
          max_amount,
@@ -430,7 +459,7 @@ pub(crate) fn run_fill_bet(
       core::slice::from_raw_parts_mut(mm_quotes.as_mut_ptr().cast::<MMQuote>(), valid_quote_count)
    };
 
-   // TODO: add actual routing system
+   // Sort valid quotes best-odds first.
    for i in 1..valid_quotes.len() {
       let mut j = i;
       while j > 0 && valid_quotes[j].odds_scaled > valid_quotes[j - 1].odds_scaled {
@@ -490,50 +519,81 @@ pub(crate) fn run_fill_bet(
          }
       };
 
-      let Ok(gross_margin_u64) = calc_potential_profit(amount_to_fill, quote.odds_scaled) else {
+      let Ok(gross_margin) = calc_potential_profit(amount_to_fill, quote.odds_scaled) else {
          #[cfg(feature = "log")]
          log!("fill_bet: failed to calc potential profit");
          continue;
       };
-      if require_positive_reserved_profit(amount_to_fill, gross_margin_u64).is_err() {
+      if require_positive_reserved_profit(amount_to_fill, gross_margin).is_err() {
          #[cfg(feature = "log")]
          log!("fill_bet: zero reserved profit");
          continue;
       }
 
-      let Some(gross_payout_u64) = amount_to_fill.checked_add(gross_margin_u64) else {
+      let Some(gross_payout_u64) = amount_to_fill.checked_add(gross_margin) else {
          continue;
       };
 
-      // Preview Δpeak without writing or resizing; apply_fill_single_netting writes after deposit.
+      // Single-MM fills can mutate netting in one pass before CPI (atomic revert on failure);
+      // multi-MM fills preview first so a soft-skipped MM never leaves dirty netting state.
+      let single_pass_netting = valid_quote_count == 1;
       let netting_delta: Option<u64> = {
-         let mm_netting_pda = &mm_accounts[quote.netting_pda_index];
+         let mm_netting_pda = &mut mm_accounts[quote.netting_pda_index];
          if address_eq(mm_netting_pda.address(), &SYSTEM_ID) {
             None
+         } else if single_pass_netting {
+            try_apply_fill_single_netting(
+               mm_netting_pda,
+               &market_id,
+               side,
+               amount_to_fill,
+               gross_margin,
+               rollback_deadline != 0,
+               feepayer,
+               rent_sysvar,
+            )?
          } else {
             preview_single_netting(
                mm_netting_pda,
                &market_id,
                side,
                amount_to_fill,
-               gross_margin_u64,
+               gross_margin,
                rollback_deadline != 0,
             )
          }
       };
-      let is_potentially_netted = netting_delta.is_some();
+      let portfolio_mode = get_portfolio_mode(&mm_accounts[quote.encumbrance_pda_index])?;
+      let netting_route = if netting_delta.is_some() {
+         NETTING_ROUTE_MODE0_NETTED
+      } else if is_mode1_enabled(portfolio_mode) {
+         NETTING_ROUTE_MODE1_STREAMING
+      } else {
+         NETTING_ROUTE_GROSS_ONLY
+      };
       let delta = netting_delta.unwrap_or(gross_payout_u64);
 
       let Some(effective_liab_bal) = mm_liability_account_balance_before.checked_add(amount_to_fill) else {
          continue;
       };
-      let Ok((amount_to_send, new_outstanding_liability)) = compute_liability_shortfall(
+      let Ok((amount_to_send, _new_total_enc)) = compute_liability_shortfall(
          effective_liab_bal,
          outstanding_liability,
          delta,
       ) else {
          continue;
       };
+
+      if amount_to_send > 0 {
+         let Ok(mm_tok_bal) = get_token_account_balance(quote.mm_token_account) else {
+            continue;
+         };
+         if mm_tok_bal < amount_to_send {
+            #[cfg(feature = "log")]
+            log!("fill_bet: mm token balance below amount_to_send, skipping");
+            continue;
+         }
+      }
 
       let fill_bet_quote_ix_data = FillBetQuoteIxData {
          instruction_discriminator: FILL_BET_QUOTE_IX_DISCRIMINATOR,
@@ -586,13 +646,17 @@ pub(crate) fn run_fill_bet(
          Seed::from(quote.mm_address.as_ref()),
          Seed::from(&mm_info_bump_seed),
       ];
-      let Ok(()) = invoke_signed(
+      if invoke_signed(
          &fill_bet_quote_ix,
          &fill_bet_quote_invoke_accounts,
          &[Signer::from(&seeds)],
-      ) else {
+      )
+      .is_err()
+      {
+         #[cfg(feature = "log")]
+         log!("fill_bet: mm fill CPI failed, skipping");
          continue;
-      };
+      }
 
       if !try_auction_liability_deposit(
          quote.mm_liability_token_account,
@@ -607,6 +671,8 @@ pub(crate) fn run_fill_bet(
             mm_token: quote.mm_token_account,
          },
       ) {
+         #[cfg(feature = "log")]
+         log!("fill_bet: mm deposit mismatch, skipping");
          continue;
       }
 
@@ -639,7 +705,7 @@ pub(crate) fn run_fill_bet(
          }
       };
 
-      if is_potentially_netted {
+      if netting_route == NETTING_ROUTE_MODE0_NETTED && !single_pass_netting {
          // Deposit already confirmed. Resize (if inserting a new cut) and write netting;
          // fail the tx atomically rather than swallowing netting and freezing settle.
          apply_fill_single_netting(
@@ -647,7 +713,7 @@ pub(crate) fn run_fill_bet(
             &market_id,
             side,
             amount_to_fill,
-            gross_margin_u64,
+            gross_margin,
             rollback_deadline != 0,
             feepayer,
             rent_sysvar,
@@ -655,27 +721,36 @@ pub(crate) fn run_fill_bet(
       }
 
       let enc_pda = &mut mm_accounts[quote.encumbrance_pda_index];
-      if get_portfolio_mode(enc_pda)? == PORTFOLIO_MODE_STREAMING {
+      let mode1_fill_seq = if netting_route == NETTING_ROUTE_MODE1_STREAMING {
+         let next_enc_mode1 = get_encumbrance_mode1(enc_pda)?
+            .checked_add(delta)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
          record_mode1_fill_single(
+            config_pda,
             enc_pda,
-            new_outstanding_liability,
+            next_enc_mode1,
             &market_id,
             side,
             rollback_deadline,
             amount_to_fill,
-            gross_margin_u64,
-         )?;
+            gross_margin,
+         )?
       } else {
+         let next_enc_mode0 = get_encumbrance_mode0(enc_pda)?
+            .checked_add(delta)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
          let mut enc_data = enc_pda.try_borrow_mut()?;
-         MmEncumbrancePdaData::write_encumbrance(enc_data.as_mut(), new_outstanding_liability)?;
-      }
+         MmEncumbrancePdaData::write_encumbrance_mode0(enc_data.as_mut(), next_enc_mode0)?;
+         0
+      };
 
       bet_fillers[filler_count].write(BetFiller {
          mm_address: *quote.mm_address,
          amount: amount_to_fill,
-         reserved_profit: gross_margin_u64,
+         reserved_profit: gross_margin,
          odds_scaled: quote.odds_scaled,
-         is_potentially_netted,
+         netting_route,
+         mode1_fill_seq,
       });
       filler_count += 1;
    }
@@ -719,6 +794,7 @@ pub(crate) fn run_fill_bet(
       event_game_state,
       result: BetResult::Pending,
       num_fillers: filler_count as u8,
+      has_live_escrow: false,
    };
    create_single_bet_account(
       feepayer,

@@ -1,6 +1,8 @@
 //! Shared helpers for MM `get_quote` and `get_quote_parlay` (odds body layout, parlay math).
 
 use pinocchio::{account::AccountView, error::ProgramError, hint::unlikely, Address};
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+use pinocchio::syscalls::sol_set_return_data;
 use pinocchio_log::log;
 use spamm_aggregator::{
    QuoteResult,
@@ -11,7 +13,7 @@ use spamm_aggregator::{
    },
 };
 
-use crate::mm_helpers::{mm_market_data_pda_ok, verify_event_state};
+use crate::mm_helpers::{MM_MARKET_DATA_BODY_OFFSET, mm_market_data_pda_ok, verify_event_state};
 
 pub use spamm_aggregator::parlay_helpers::product_parlay_odds;
 
@@ -21,7 +23,7 @@ pub fn set_cashout_return(max_payment: u64) -> QuoteResult {
    out.copy_from_slice(&max_payment.to_le_bytes());
    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
    unsafe {
-      pinocchio::syscalls::sol_set_return_data(out.as_ptr(), out.len() as u64);
+      sol_set_return_data(out.as_ptr(), out.len() as u64);
    }
    #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
    {
@@ -39,11 +41,7 @@ pub fn validate_quote_leg_context(
    event_state_sequence: u16,
 ) -> Result<(), ProgramError> {
    validate_side_for_mkt(side, market_id.mkt, "get_quote")?;
-   validate_event_state_sequence(
-      event_state_sequence,
-      market_id.is_pregame(),
-      "get_quote",
-   )?;
+   validate_event_state_sequence(event_state_sequence, "get_quote")?;
    Ok(())
 }
 
@@ -60,10 +58,10 @@ pub fn u32_le_at(slice: &[u8], word_index: usize) -> Option<u32> {
    Some(u32::from_le_bytes(b))
 }
 
-/// Read scaled odds for `side` from market-data body (bytes after the 6-byte header in `init_market`).
+/// Read scaled odds for `side` from market-data body (bytes after the 92-byte header+seq in `init_market`).
 #[inline(always)]
 pub fn odds_from_market_data_body(m: &MarketId, body: &[u8], side: u8) -> Result<u32, ProgramError> {
-   if mkt_is_three_outcome(m) {
+   let odds = if mkt_is_three_outcome(m) {
       if unlikely(body.len() < 12) {
          log!(
             "quote_helpers: 3-outcome body too short len {} need 12",
@@ -71,7 +69,7 @@ pub fn odds_from_market_data_body(m: &MarketId, body: &[u8], side: u8) -> Result
          );
          return Err(ProgramError::InvalidAccountData);
       }
-      u32_le_at(body, side as usize).ok_or(ProgramError::InvalidAccountData)
+      u32_le_at(body, side as usize).ok_or(ProgramError::InvalidAccountData)?
    } else {
       if unlikely(body.len() < 8) {
          log!(
@@ -80,8 +78,16 @@ pub fn odds_from_market_data_body(m: &MarketId, body: &[u8], side: u8) -> Result
          );
          return Err(ProgramError::InvalidAccountData);
       }
-      u32_le_at(body, side as usize).ok_or(ProgramError::InvalidAccountData)
+      u32_le_at(body, side as usize).ok_or(ProgramError::InvalidAccountData)?
+   };
+   if unlikely(odds <= ODDS_SCALE as u32) {
+      log!(
+         "quote_helpers: unpriced or suspended odds {}",
+         odds
+      );
+      return Err(ProgramError::InvalidAccountData);
    }
+   Ok(odds)
 }
 
 /// Per-leg market-data PDA, event state, and scaled odds for parlay quote paths.
@@ -108,10 +114,10 @@ pub fn read_parlay_leg_market_odds(
    let market_data = mm_market_data_pda
       .try_borrow()
       .map_err(|_| ProgramError::InvalidAccountData)?;
-   if unlikely(market_data.len() < 6) {
+   if unlikely(market_data.len() < MM_MARKET_DATA_BODY_OFFSET) {
       return Err(ProgramError::InvalidAccountData);
    }
-   odds_from_market_data_body(market_id, &market_data[6..], leg.side)
+   odds_from_market_data_body(market_id, &market_data[MM_MARKET_DATA_BODY_OFFSET..], leg.side)
 }
 
 /// Fold same-event odds in place: each leg beyond the first of its `EventId` group has

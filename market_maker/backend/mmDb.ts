@@ -156,7 +156,6 @@ export function fetchStartedEvents(now: number): TrackedEvent[] {
          player: BigInt(m.player_id),
          mkt: m.mkt,
          period: m.period_id,
-         isPregame: true,
          operator: address(m.operator),
          mint: address(m.mint),
       }));

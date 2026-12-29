@@ -66,7 +66,8 @@ impl ParlayLegOddsView for ParlayLegWire {
    }
 }
 
-/// Read `(market_id, side, odds_scaled)` from leg `i` of a validated `Parlay` or `CashoutParlay`.
+/// Read `(market_id, side, odds_scaled, event_state_sequence)` from leg `i` of a validated
+/// `Parlay` or `CashoutParlay`.
 ///
 /// # Safety
 /// Caller must have validated `acc_data` layout and `i < num_legs`.
@@ -75,13 +76,23 @@ pub unsafe fn read_parlay_leg_tuple(
    acc_data: &[u8],
    is_cashout: bool,
    i: usize,
-) -> (MarketId, u8, u32) {
+) -> (MarketId, u8, u32, u16) {
    if is_cashout {
       let leg = unsafe { CashoutParlayAccountData::leg_view_unchecked(acc_data, i) };
-      (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
+      (
+         MarketId::own(leg.market_id()),
+         leg.side(),
+         leg.odds_scaled(),
+         leg.orig_event_state_sequence(),
+      )
    } else {
       let leg = unsafe { ParlayBetAccountData::leg_view_unchecked(acc_data, i) };
-      (MarketId::own(leg.market_id()), leg.side(), leg.odds_scaled())
+      (
+         MarketId::own(leg.market_id()),
+         leg.side(),
+         leg.odds_scaled(),
+         leg.event_state_sequence(),
+      )
    }
 }
 
@@ -101,7 +112,7 @@ pub unsafe fn read_parlay_leg_settle_meta(
       (
          MarketId::own(leg.market_id()),
          leg.side(),
-         leg.cashout_event_state_sequence(),
+         leg.orig_event_state_sequence(),
          BetResult::own(leg.result()),
       )
    } else {
@@ -124,13 +135,14 @@ pub unsafe fn compute_parlay_tth_from_account(
    acc_data: &[u8],
    is_cashout: bool,
    num_legs: usize,
+   is_negated: bool,
    rollback_deadline: u64,
    late_rolled_back_mask: u64,
 ) -> Result<[u8; 32], ProgramError> {
-   compute_parlay_ticket_type_hash_with(num_legs, |i| {
-      let (mid, side, odds) = unsafe { read_parlay_leg_tuple(acc_data, is_cashout, i) };
+   compute_parlay_ticket_type_hash_with(num_legs, is_negated, |i| {
+      let (mid, side, odds, seq) = unsafe { read_parlay_leg_tuple(acc_data, is_cashout, i) };
       let leg_deadline = parlay_leg_rollback_deadline(
-         mid.is_pregame,
+         seq,
          rollback_deadline,
          late_rolled_back_mask,
          i,
@@ -167,11 +179,12 @@ pub fn unwind_parlay_mode0_sgp(
       let mut first_mid = None;
       for i in 0..num_legs {
          // SAFETY: layout validated by caller.
-         let (mid, side, odds) = unsafe { read_parlay_leg_tuple(acc_data, is_cashout, i) };
+         let (mid, side, odds, seq) = unsafe { read_parlay_leg_tuple(acc_data, is_cashout, i) };
          if i == 0 {
             first_mid = Some(mid);
          }
-         if !mid.is_pregame {
+         let is_pregame = seq < 2;
+         if !is_pregame {
             all_pregame = false;
          }
          legs[i] = GridLegSpec {
@@ -180,7 +193,7 @@ pub fn unwind_parlay_mode0_sgp(
             player: mid.player,
             mkt: mid.mkt,
             side,
-            is_pregame: mid.is_pregame,
+            is_pregame,
             odds_scaled: odds,
          };
       }
@@ -224,12 +237,13 @@ pub fn unwind_parlay_mode0_sgp(
 pub fn fold_parlay_ticket_result_from_account(
    data: &[u8],
    num_legs: usize,
+   is_negated: bool,
 ) -> Result<BetResult, ProgramError> {
    let mut fold = ParlayFoldState::default();
    for i in 0..num_legs {
       fold.observe(ParlayBetAccountData::read_leg_result(data, i)?)?;
    }
-   Ok(fold.finish())
+   Ok(fold.finish(is_negated))
 }
 
 /// Fold ticket result from per-leg result bytes on a cashout-parlay account.
@@ -237,12 +251,13 @@ pub fn fold_parlay_ticket_result_from_account(
 pub fn fold_cashout_parlay_ticket_result_from_account(
    data: &[u8],
    num_legs: usize,
+   is_negated: bool,
 ) -> Result<BetResult, ProgramError> {
    let mut fold = ParlayFoldState::default();
    for i in 0..num_legs {
       fold.observe(CashoutParlayAccountData::read_leg_result(data, i)?)?;
    }
-   Ok(fold.finish())
+   Ok(fold.finish(is_negated))
 }
 
 /// True if any live parlay leg is `RolledBack` (ticket fold may still be `Pending`).
@@ -279,6 +294,7 @@ pub fn any_cashout_parlay_leg_rolled_back(
 struct ParlayFoldState {
    any_lost: bool,
    any_modified: bool,
+   any_rolled_back: bool,
    any_pending: bool,
    all_won: bool,
    all_void: bool,
@@ -290,6 +306,7 @@ impl Default for ParlayFoldState {
       Self {
          any_lost: false,
          any_modified: false,
+         any_rolled_back: false,
          any_pending: false,
          all_won: true,
          all_void: true,
@@ -330,6 +347,7 @@ impl ParlayFoldState {
          }
          BetResult::RolledBack => {
             self.any_modified = true;
+            self.any_rolled_back = true;
             self.all_won = false;
          }
          BetResult::ModifiedWin | BetResult::CashedOut => {
@@ -340,7 +358,26 @@ impl ParlayFoldState {
       Ok(())
    }
 
-   fn finish(self) -> BetResult {
+   fn finish(self, is_negated: bool) -> BetResult {
+      if is_negated {
+         // Precedence 2: any void/push/cancel/half/rollback voids the whole ticket to stake.
+         if self.any_modified {
+            if self.any_rolled_back {
+               return BetResult::RolledBack;
+            }
+            return BetResult::Cancelled;
+         }
+         if self.any_pending {
+            return BetResult::Pending;
+         }
+         if self.any_lost {
+            return BetResult::Won;
+         }
+         if self.all_won {
+            return BetResult::Lost;
+         }
+         return BetResult::Pending;
+      }
       if self.any_lost {
          return BetResult::Lost;
       }
@@ -369,10 +406,15 @@ pub fn product_parlay_odds<L: ParlayLegOddsView>(num_legs: usize, legs: &[L]) ->
    let mut prod = ODDS_SCALE;
    for i in 0..num_legs {
       let leg = legs.get(i).ok_or(ProgramError::InvalidInstructionData)?;
-      log!("product_parlay_odds: leg {} odds_scaled {}", i, leg.odds_scaled());
-      if leg.odds_scaled() > 0 {
+   #[cfg(feature = "log")]
+   log!("product_parlay_odds: leg {} odds_scaled {}", i, leg.odds_scaled());
+      let leg_odds = leg.odds_scaled();
+      if leg_odds > 0 {
+         if unlikely(leg_odds < ODDS_SCALE as u32) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
          prod = prod
-            .checked_mul(leg.odds_scaled() as u128).ok_or(ProgramError::ArithmeticOverflow)?
+            .checked_mul(leg_odds as u128).ok_or(ProgramError::ArithmeticOverflow)?
             .checked_div(ODDS_SCALE).ok_or(ProgramError::ArithmeticOverflow)?;
       }
    }
@@ -380,45 +422,13 @@ pub fn product_parlay_odds<L: ParlayLegOddsView>(num_legs: usize, legs: &[L]) ->
 }
 
 /// Same-event companion rules for active legs (`0..num_legs`) — O(n) group scan.
-pub fn validate_parlay_same_event_odds<L: ParlayLegOddsView>(
+pub fn validate_parlay_same_event_odds<L: ParlayLegOddsView + Copy>(
    num_legs: usize,
    legs: &[L],
 ) -> Result<(), ProgramError> {
-   let mut groups: [Option<(EventId, bool)>; MAX_RFQ_PARLAY_LEGS] = [None; MAX_RFQ_PARLAY_LEGS];
-   let mut group_count = 0usize;
-
-   for i in 0..num_legs {
-      let leg = legs.get(i).ok_or(ProgramError::InvalidInstructionData)?;
-      let eid = leg.market_id().event_id;
-      let positive = leg.odds_scaled() > 0;
-      let mut found = false;
-      for g in groups.iter_mut().take(group_count) {
-         if let Some((ref ge, ref mut has_pos)) = g {
-            if ge.eq(&eid) {
-               *has_pos |= positive;
-               found = true;
-               break;
-            }
-         }
-      }
-      if !found {
-         groups[group_count] = Some((eid, positive));
-         group_count += 1;
-      }
-   }
-
-   for g in groups.iter().take(group_count) {
-      let Some((_, has_positive)) = g else {
-         continue;
-      };
-      // Implies every zero-odds leg shares its event with a positive-odds companion.
-      if !*has_positive {
-         log!("validate_parlay_same_event_odds: each event group needs at least one positive-odds leg");
-         return Err(SpammError::ParlayEventRuleViolation.into());
-      }
-   }
-
-   Ok(())
+   validate_parlay_same_event_odds_at(num_legs, |i| {
+      legs.get(i).copied().ok_or(ProgramError::InvalidInstructionData)
+   })
 }
 
 /// Same rules as [`validate_parlay_same_event_odds`], reading one leg at a time.
@@ -470,9 +480,13 @@ where
 #[inline(always)]
 pub fn product_scaled_odds(odds: &[u32]) -> Result<u32, ProgramError> {
    let mut prod = ODDS_SCALE;
-   for (i, &leg_odds) in odds.iter().enumerate() {
-      log!("product_parlay_odds: leg {} odds_scaled {}", i, leg_odds);
+   for (_i, &leg_odds) in odds.iter().enumerate() {
+      #[cfg(feature = "log")]
+      log!("product_parlay_odds: leg {} odds_scaled {}", _i, leg_odds);
       if leg_odds > 0 {
+         if unlikely(leg_odds < ODDS_SCALE as u32) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
          prod = prod
             .checked_mul(leg_odds as u128).ok_or(ProgramError::ArithmeticOverflow)?
             .checked_div(ODDS_SCALE).ok_or(ProgramError::ArithmeticOverflow)?;
@@ -507,34 +521,25 @@ where
 
 /// Reject two live legs that share the same `MarketId` (including opposite sides).
 #[inline(always)]
-pub fn validate_unique_parlay_market_ids<L: HasParlayMarketId>(
+pub fn validate_unique_parlay_market_ids<L: HasParlayMarketId + Copy>(
    num_legs: usize,
    legs: &[L],
 ) -> Result<(), ProgramError> {
-   for i in 0..num_legs {
-      let a = legs.get(i).ok_or(ProgramError::InvalidInstructionData)?;
-      for j in (i + 1)..num_legs {
-         let b = legs.get(j).ok_or(ProgramError::InvalidInstructionData)?;
-         if a.market_id().eq(b.market_id()) {
-            log!("validate_unique_parlay_market_ids: duplicate market_id at legs {} and {}", i, j);
-            return Err(SpammError::ParlayEventRuleViolation.into());
-         }
-      }
-   }
-   Ok(())
+   validate_unique_parlay_market_ids_at(num_legs, |i| {
+      legs.get(i).copied().ok_or(ProgramError::InvalidInstructionData)
+   })
 }
 
-pub fn ensure_parlay_odds_product_matches<L: ParlayLegOddsView>(
+pub fn ensure_parlay_odds_product_matches<L: ParlayLegOddsView + Copy>(
    num_legs: usize,
    legs: &[L],
    expected_odds: u32,
 ) -> Result<(), ProgramError> {
-   let product = product_parlay_odds(num_legs, legs)?;
-   if unlikely(product != expected_odds) {
-      log!("parlay odds product mismatch");
-      return Err(SpammError::ParlayOddsMismatch.into());
-   }
-   Ok(())
+   ensure_parlay_odds_product_matches_at(
+      num_legs,
+      |i| legs.get(i).copied().ok_or(ProgramError::InvalidInstructionData),
+      expected_odds,
+   )
 }
 
 /// Same check as [`ensure_parlay_odds_product_matches`], decoding one leg per step.
@@ -551,10 +556,15 @@ where
    let mut prod = ODDS_SCALE;
    for i in 0..num_legs {
       let leg = leg_at(i)?;
-      log!("product_parlay_odds: leg {} odds_scaled {}", i, leg.odds_scaled());
-      if leg.odds_scaled() > 0 {
+   #[cfg(feature = "log")]
+   log!("product_parlay_odds: leg {} odds_scaled {}", i, leg.odds_scaled());
+      let leg_odds = leg.odds_scaled();
+      if leg_odds > 0 {
+         if unlikely(leg_odds < ODDS_SCALE as u32) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
          prod = prod
-            .checked_mul(leg.odds_scaled() as u128).ok_or(ProgramError::ArithmeticOverflow)?
+            .checked_mul(leg_odds as u128).ok_or(ProgramError::ArithmeticOverflow)?
             .checked_div(ODDS_SCALE).ok_or(ProgramError::ArithmeticOverflow)?;
       }
    }
@@ -564,26 +574,6 @@ where
       return Err(SpammError::ParlayOddsMismatch.into());
    }
    Ok(())
-}
-
-/// Apply per-leg odds from MM return wire onto fill/quote selections (Pending result).
-pub fn apply_leg_odds(
-   num_legs: usize,
-   sels: &[ParlayLegSel],
-   leg_odds: &[u32],
-   out: &mut [ParlayLegWire],
-) {
-   for i in 0..num_legs {
-      let Some(sel) = sels.get(i) else {
-         return;
-      };
-      let Some(&odds) = leg_odds.get(i) else {
-         return;
-      };
-      if let Some(dst) = out.get_mut(i) {
-         *dst = sel.with_odds_pending(odds);
-      }
-   }
 }
 
 /// Modified-win settlement from account bytes (reads only event_id / odds / result per leg).
@@ -667,6 +657,9 @@ pub fn compute_modified_parlay_settlement(
 
    for i in 0..num_legs {
       let leg = legs.get(i).ok_or(ProgramError::InvalidInstructionData)?;
+      if leg.result == BetResult::Lost {
+         return Ok((0, true));
+      }
       let eid = leg.event_id;
       let mut gidx = None;
       for g in 0..group_count {
@@ -832,7 +825,6 @@ mod tests {
             player: 0,
             mkt: 400,
             period: 1,
-            is_pregame: true,
             operator: Address::new_from_array([1u8; 32]),
             mint: Address::new_from_array([2u8; 32]),
          },
@@ -947,5 +939,76 @@ mod tests {
       let (ret, lost) = compute_modified_parlay_settlement(100_000_000, 2, &legs).unwrap();
       assert!(!lost);
       assert_eq!(ret, 400_000_000);
+   }
+
+   #[test]
+   fn sgp_lost_leg_with_cancelled_same_event_is_lost() {
+      let legs = [
+         settle_leg(1, 20_000, BetResult::Lost),
+         settle_leg(1, 0, BetResult::Cancelled),
+         settle_leg(2, 20_000, BetResult::Won),
+      ];
+      let (ret, lost) = compute_modified_parlay_settlement(100_000_000, 3, &legs).unwrap();
+      assert!(lost);
+      assert_eq!(ret, 0);
+   }
+
+   fn fold_negated(results: &[BetResult]) -> BetResult {
+      let mut fold = ParlayFoldState::default();
+      for &r in results {
+         fold.observe(r).unwrap();
+      }
+      fold.finish(true)
+   }
+
+   #[test]
+   fn negated_parlay_fold_precedence2_exhaustive() {
+      let all = [
+         BetResult::Won,
+         BetResult::Lost,
+         BetResult::Pending,
+         BetResult::Push,
+         BetResult::Cancelled,
+         BetResult::HalfWon,
+         BetResult::HalfLost,
+         BetResult::RolledBack,
+      ];
+      let is_void = |r: BetResult| {
+         matches!(
+            r,
+            BetResult::Push
+               | BetResult::Cancelled
+               | BetResult::HalfWon
+               | BetResult::HalfLost
+               | BetResult::RolledBack
+         )
+      };
+      let expected = |rs: &[BetResult]| -> BetResult {
+         if rs.contains(&BetResult::RolledBack) {
+            BetResult::RolledBack
+         } else if rs.iter().any(|&r| is_void(r)) {
+            BetResult::Cancelled
+         } else if rs.contains(&BetResult::Pending) {
+            BetResult::Pending
+         } else if rs.contains(&BetResult::Lost) {
+            BetResult::Won
+         } else {
+            BetResult::Lost
+         }
+      };
+
+      for &a in &all {
+         for &b in &all {
+            let ab = [a, b];
+            let ba = [b, a];
+            let exp = expected(&ab) as u8;
+            assert_eq!(fold_negated(&ab) as u8, exp);
+            assert_eq!(fold_negated(&ba) as u8, exp);
+            for &c in &all {
+               let abc = [a, b, c];
+               assert_eq!(fold_negated(&abc) as u8, expected(&abc) as u8);
+            }
+         }
+      }
    }
 }

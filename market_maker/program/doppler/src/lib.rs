@@ -15,20 +15,15 @@ pub unsafe fn read<T>(ptr: *const u8, offset: usize) -> T
 where
    T: core::marker::Copy,
 {
-   *ptr.add(offset).cast::<T>()
+   ptr.add(offset).cast::<T>().read_unaligned()
 }
 
-/// Helper to write a value at offset
-///
-/// # Safety
-/// - The caller must ensure that `ptr.add(offset)` is a valid pointer and properly aligned for type `T`.
-/// - The memory at the computed address must be valid for writes of type `T`.
 #[inline(always)]
 unsafe fn write<T>(ptr: *mut u8, offset: usize, value: T)
 where
    T: core::marker::Copy,
 {
-   *ptr.add(offset).cast::<T>() = value;
+   ptr.add(offset).cast::<T>().write_unaligned(value);
 }
 
 pub mod prelude {

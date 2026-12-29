@@ -33,7 +33,7 @@ import {
    getEventIdEncoder,
    getMarketIdDecoder,
    getMarketIdEncoder,
-} from './wire_codecs.js';
+} from './wire_codecs';
 
 import {
    EVENT_ID_WIRE_SIZE,
@@ -54,6 +54,7 @@ import {
    MM_ORACLE_ACCOUNT_LEN,
    PARLAY_LEG_SEL_LEN,
    FILL_RFQ_IX_WIRE_LEN,
+   PULL_LIABILITY_SHORTFALL_IX_WIRE_LEN,
    UPDATE_ORACLE_IX_PAYLOAD_LEN,
    UPDATE_EVENT_STATE_IX_PAYLOAD_LEN,
    type DecodedMarketMakerInstruction,
@@ -75,20 +76,23 @@ import {
    type ParlayLegQuoted,
    type ParlayLegSel,
    type ParlayLegWire,
+   type PullLiabilityShortfallIxData,
    type MmReturnData,
    type GetParlayQuoteReturnWire,
    PARLAY_QUOTE_RETURN_HEADER_LEN,
    parlayQuoteReturnWireLen,
-} from './types.js';
+} from './types';
 
-import { MAX_PARLAY_LEGS } from './constants.js';
+import { CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR, MAX_PARLAY_LEGS } from './constants';
+export { CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR };
 
-import { validateFillParlayQuoteIxData, validateGetQuoteParlayIxData } from './validate.js';
+import { validateFillParlayQuoteIxData, validateGetQuoteParlayIxData } from './validate';
 
 export const UPDATE_ORACLE_BODY_IX_DISCRIMINATOR = 0;
-// admin — 100–101
+// admin — 100–103
 export const INIT_PROGRAM_IX_DISCRIMINATOR = 100;
 export const SET_RFQ_SIGNER_IX_DISCRIMINATOR = 101;
+export const SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR = 103;
 // event / market — 110–114
 export const INIT_EVENT_IX_DISCRIMINATOR = 110;
 export const INIT_MARKET_IX_DISCRIMINATOR = 111;
@@ -101,9 +105,10 @@ export const GET_QUOTE_IX_DISCRIMINATOR = 120;
 export const FILL_BET_QUOTE_IX_DISCRIMINATOR = 121;
 export const GET_QUOTE_PARLAY_IX_DISCRIMINATOR = 122;
 export const FILL_QUOTE_PARLAY_IX_DISCRIMINATOR = 123;
-// RFQ CPI — 130–131
+// RFQ CPI — 130–132
 export const MM_FILL_BET_RFQ_IX_DISCRIMINATOR = 130;
 export const MM_FILL_PARLAY_RFQ_IX_DISCRIMINATOR = 131;
+export const PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR = 132;
 // cashout CPI — 140–145
 export const GET_CASHOUT_QUOTE_IX_DISCRIMINATOR = 140;
 export const FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR = 141;
@@ -190,13 +195,14 @@ const getU32BigintEncoder = (label: string): Encoder<bigint> =>
 const getU32BigintDecoder = (): Decoder<bigint> =>
    transformDecoder(getU32Decoder(), (n: number) => BigInt(n >>> 0));
 
-export { encodeEventIdWire, getEventIdDecoder, getEventIdEncoder, getMarketIdDecoder, getMarketIdEncoder } from './wire_codecs.js';
+export { encodeEventIdWire, getEventIdDecoder, getEventIdEncoder, getMarketIdDecoder, getMarketIdEncoder } from './wire_codecs';
 
 
 const getMmOracleStructEncoder = (): Encoder<MmOracleMarketData> =>
    getStructEncoder([
       ['discriminator', getU8Encoder()],
       ['bump', getU8Encoder()],
+      ['marketId', getMarketIdEncoder()],
       ['sequence', getU32BigintEncoder('sequence')],
       ['odds0', getU32BigintEncoder('odds0')],
       ['odds1', getU32BigintEncoder('odds1')],
@@ -207,6 +213,7 @@ const getMmOracleStructDecoder = (): Decoder<MmOracleMarketData> =>
    getStructDecoder([
       ['discriminator', getU8Decoder()],
       ['bump', getU8Decoder()],
+      ['marketId', getMarketIdDecoder()],
       ['sequence', getU32BigintDecoder()],
       ['odds0', getU32BigintDecoder()],
       ['odds1', getU32BigintDecoder()],
@@ -222,10 +229,10 @@ export function encodeMmOracleMarketData(data: MmOracleMarketData): Uint8Array {
 }
 
 export function decodeMmOracleMarketData(data: ReadonlyUint8Array): MmOracleMarketData {
-   if (data.length !== MM_ORACLE_ACCOUNT_LEN) {
-      throw new RangeError(`oracle account len ${data.length}; expected ${MM_ORACLE_ACCOUNT_LEN}`);
+   if (data.length < MM_ORACLE_ACCOUNT_LEN) {
+      throw new RangeError(`oracle account len ${data.length} < ${MM_ORACLE_ACCOUNT_LEN}`);
    }
-   return getMmOracleStructDecoder().decode(new Uint8Array(data));
+   return getMmOracleStructDecoder().decode(new Uint8Array(data.subarray(0, MM_ORACLE_ACCOUNT_LEN)));
 }
 
 export const getMmReturnDataDecoder = (): Decoder<MmReturnData> =>
@@ -285,12 +292,24 @@ export const getEventStateDataDecoder = (): Decoder<EventStateData> =>
       ['gameState', getEventGameStateDecoder()],
    ]);
 
+const getBoolU8Encoder = (): Encoder<boolean> =>
+   transformEncoder(getU8Encoder(), (v: boolean) => (v ? 1 : 0));
+
+const getBoolU8Decoder = (): Decoder<boolean> =>
+   transformDecoder(getU8Decoder(), (n: number) => {
+      if (n !== 0 && n !== 1) {
+         throw new RangeError(`boolean wire byte must be 0 or 1, got ${n}`);
+      }
+      return n !== 0;
+   });
+
 export const getMmAccountConfigEncoder = (): Encoder<MmAccountConfig> =>
    getStructEncoder([
       ['discriminator', getU8Encoder()],
       ['bump', getU8Encoder()],
       ['admin', getAddressEncoder()],
       ['rfqSigner', getAddressEncoder()],
+      ['allowRfqWithoutPdas', getBoolU8Encoder()],
    ]);
 
 export const getMmAccountConfigDecoder = (): Decoder<MmAccountConfig> =>
@@ -299,6 +318,7 @@ export const getMmAccountConfigDecoder = (): Decoder<MmAccountConfig> =>
       ['bump', getU8Decoder()],
       ['admin', getAddressDecoder()],
       ['rfqSigner', getAddressDecoder()],
+      ['allowRfqWithoutPdas', getBoolU8Decoder()],
    ]);
 
 export const getGetQuoteIxDataEncoder = (): Encoder<GetQuoteIxData> =>
@@ -500,8 +520,9 @@ export function encodeGetQuoteParlayIxData(ix: GetQuoteParlayIxData): Uint8Array
    const dv = new DataView(out.buffer);
    dv.setBigUint64(1, ix.amount, true);
    dv.setUint32(9, assertU32Bigint('oddsScaled', ix.oddsScaled), true);
-   out[13] = ix.numLegs & 0xff;
-   out.set(encodeLiveParlayLegsBytes(ix.legs, ix.numLegs), 14);
+   out[13] = ix.isNegated ? 1 : 0;
+   out[14] = ix.numLegs & 0xff;
+   out.set(encodeLiveParlayLegsBytes(ix.legs, ix.numLegs), 15);
    return out;
 }
 
@@ -514,7 +535,12 @@ export function decodeGetQuoteParlayIxData(data: ReadonlyUint8Array): GetQuotePa
    const instructionDiscriminator = u8[0]!;
    const amount = dv.getBigUint64(1, true);
    const oddsScaled = BigInt(dv.getUint32(9, true) >>> 0);
-   const numLegs = u8[13]!;
+   const isNegatedByte = u8[13]!;
+   if (isNegatedByte !== 0 && isNegatedByte !== 1) {
+      throw new RangeError(`get_quote_parlay isNegated invalid: ${isNegatedByte}`);
+   }
+   const isNegated = isNegatedByte === 1;
+   const numLegs = u8[14]!;
    const expected = getQuoteParlayIxWireLen(numLegs);
    if (data.length !== expected) {
       throw new RangeError(`get_quote_parlay wire len ${data.length}; expected ${expected} for ${numLegs} legs`);
@@ -522,11 +548,12 @@ export function decodeGetQuoteParlayIxData(data: ReadonlyUint8Array): GetQuotePa
    if (numLegs < 2 || numLegs > MAX_PARLAY_LEGS) {
       throw new RangeError(`get_quote_parlay numLegs invalid: ${numLegs}`);
    }
-   const legs = decodeLiveParlayLegsBytes(u8.subarray(14), numLegs);
+   const legs = decodeLiveParlayLegsBytes(u8.subarray(15), numLegs);
    return {
       instructionDiscriminator,
       amount,
       oddsScaled,
+      isNegated,
       numLegs,
       legs,
    };
@@ -630,8 +657,9 @@ export function encodeGetCashoutQuoteParlayIxData(ix: GetCashoutQuoteParlayIxDat
    dv.setBigUint64(1, ix.amount, true);
    dv.setBigUint64(9, ix.payout, true);
    dv.setBigUint64(17, ix.minPayout, true);
-   out[25] = ix.numLegs & 0xff;
-   out.set(encodeLiveParlayLegsBytes(ix.legs, ix.numLegs), 26);
+   out[25] = ix.isNegated ? 1 : 0;
+   out[26] = ix.numLegs & 0xff;
+   out.set(encodeLiveParlayLegsBytes(ix.legs, ix.numLegs), 27);
    return out;
 }
 
@@ -647,7 +675,12 @@ export function decodeGetCashoutQuoteParlayIxData(data: ReadonlyUint8Array): Get
    const amount = dv.getBigUint64(1, true);
    const payout = dv.getBigUint64(9, true);
    const minPayout = dv.getBigUint64(17, true);
-   const numLegs = u8[25]!;
+   const isNegatedByte = u8[25]!;
+   if (isNegatedByte !== 0 && isNegatedByte !== 1) {
+      throw new RangeError(`get_cashout_quote_parlay isNegated invalid: ${isNegatedByte}`);
+   }
+   const isNegated = isNegatedByte === 1;
+   const numLegs = u8[26]!;
    const expected = getCashoutQuoteParlayIxWireLen(numLegs);
    if (data.length !== expected) {
       throw new RangeError(`get_cashout_quote_parlay wire len ${data.length}; expected ${expected} for ${numLegs} legs`);
@@ -655,8 +688,8 @@ export function decodeGetCashoutQuoteParlayIxData(data: ReadonlyUint8Array): Get
    if (numLegs < 2 || numLegs > MAX_PARLAY_LEGS) {
       throw new RangeError(`get_cashout_quote_parlay numLegs invalid: ${numLegs}`);
    }
-   const legs = [...decodeLiveParlayLegsBytes(u8.subarray(26), numLegs)];
-   return { instructionDiscriminator, amount, payout, minPayout, numLegs, legs };
+   const legs = [...decodeLiveParlayLegsBytes(u8.subarray(27), numLegs)];
+   return { instructionDiscriminator, amount, payout, minPayout, isNegated, numLegs, legs };
 }
 
 export function encodeFillCashoutParlayQuoteIxData(ix: FillCashoutParlayQuoteIxData): Uint8Array {
@@ -690,6 +723,23 @@ const getInitProgramIxDataDecoder = (): Decoder<InitProgramIxData> =>
       ['admin', getAddressDecoder()],
       ['rfqSigner', getAddressDecoder()],
    ]);
+
+export function encodePullLiabilityShortfallIxData(ix: PullLiabilityShortfallIxData): Uint8Array {
+   const out = new Uint8Array(PULL_LIABILITY_SHORTFALL_IX_WIRE_LEN);
+   out[0] = ix.instructionDiscriminator & 0xff;
+   out.set(getU64Encoder().encode(ix.amount), 1);
+   return out;
+}
+
+export function decodePullLiabilityShortfallIxData(data: ReadonlyUint8Array): PullLiabilityShortfallIxData {
+   if (data.length !== PULL_LIABILITY_SHORTFALL_IX_WIRE_LEN) {
+      throw new RangeError(`pullLiabilityShortfall wire len ${data.length}`);
+   }
+   return {
+      instructionDiscriminator: data[0]!,
+      amount: getU64Decoder().decode(data.subarray(1)),
+   };
+}
 
 export function encodeFillRfqIxData(ix: FillRfqIxData): Uint8Array {
    const out = new Uint8Array(FILL_RFQ_IX_WIRE_LEN);
@@ -863,6 +913,27 @@ export function encodeMarketMakerInstructionData(ix: DecodedMarketMakerInstructi
       case 'setRfqSigner': {
          return concatDiscriminator(SET_RFQ_SIGNER_IX_DISCRIMINATOR, new Uint8Array());
       }
+      case 'createTokenAccount': {
+         return concatDiscriminator(CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR, new Uint8Array());
+      }
+      case 'setAllowRfqWithoutPdas': {
+         return concatDiscriminator(
+            SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR,
+            new Uint8Array([ix.allowRfqWithoutPdas ? 1 : 0]),
+         );
+      }
+      case 'pullLiabilityShortfall': {
+         const out = encodePullLiabilityShortfallIxData(ix.data);
+         if (out[0] !== PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR) {
+            throw new RangeError(
+               `pullLiabilityShortfall disc ${out[0]}; expected ${PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR}`,
+            );
+         }
+         return out;
+      }
+      case 'withdrawFromTokenAccount': {
+         return concatDiscriminator(WITHDRAW_FROM_TOKEN_ACCOUNT_IX_DISCRIMINATOR, new Uint8Array());
+      }
       case 'initEvent': {
          const p = getEventIdEncoder().encode(ix.eventId);
          if (p.length !== EVENT_ID_WIRE_SIZE) {
@@ -966,7 +1037,7 @@ export function decodeMarketMakerInstructionData(data: ReadonlyUint8Array): Deco
          if (data.length < GET_QUOTE_PARLAY_IX_HEADER_LEN) {
             throw new RangeError(`getQuoteParlay: wire len ${data.length} < header ${GET_QUOTE_PARLAY_IX_HEADER_LEN}`);
          }
-         const numLegs = data[13]!;
+         const numLegs = data[14]!;
          const expected = getQuoteParlayIxWireLen(numLegs);
          if (data.length !== expected) {
             throw new RangeError(`getQuoteParlay: expected ${expected} bytes for ${numLegs} legs, got ${data.length}`);
@@ -994,7 +1065,7 @@ export function decodeMarketMakerInstructionData(data: ReadonlyUint8Array): Deco
                `getCashoutQuoteParlay: wire len ${data.length} < header ${GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN}`,
             );
          }
-         const numLegs = data[25]!;
+         const numLegs = data[26]!;
          const expected = getCashoutQuoteParlayIxWireLen(numLegs);
          if (data.length !== expected) {
             throw new RangeError(
@@ -1033,6 +1104,26 @@ export function decodeMarketMakerInstructionData(data: ReadonlyUint8Array): Deco
             throw new RangeError(`setRfqSigner: expected 0 payload bytes`);
          }
          return { kind: 'setRfqSigner' };
+      case CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR:
+         if (rest.length !== 0) {
+            throw new RangeError('createTokenAccount: expected 0 payload bytes');
+         }
+         return { kind: 'createTokenAccount' };
+      case SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR:
+         if (rest.length !== 1 || (rest[0] !== 0 && rest[0] !== 1)) {
+            throw new RangeError('setAllowRfqWithoutPdas: expected 1 byte (0 or 1)');
+         }
+         return { kind: 'setAllowRfqWithoutPdas', allowRfqWithoutPdas: rest[0] === 1 };
+      case PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR:
+         if (data.length !== PULL_LIABILITY_SHORTFALL_IX_WIRE_LEN) {
+            throw new RangeError(`pullLiabilityShortfall: expected ${PULL_LIABILITY_SHORTFALL_IX_WIRE_LEN} bytes`);
+         }
+         return { kind: 'pullLiabilityShortfall', data: decodePullLiabilityShortfallIxData(new Uint8Array(data)) };
+      case WITHDRAW_FROM_TOKEN_ACCOUNT_IX_DISCRIMINATOR:
+         if (rest.length !== 0) {
+            throw new RangeError('withdrawFromTokenAccount: expected 0 payload bytes');
+         }
+         return { kind: 'withdrawFromTokenAccount' };
       case INIT_EVENT_IX_DISCRIMINATOR:
          if (rest.length < EVENT_ID_WIRE_SIZE) {
             throw new RangeError(`initEvent: expected at least ${EVENT_ID_WIRE_SIZE} bytes`);

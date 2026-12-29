@@ -9,8 +9,8 @@ use solana_sdk_ids::system_program;
 use zeropod::ZeroPod;
 
 use portfolio_prover::{
-   FinderConfig, find_portfolio_proof_with_config, order_and_verify_log_gap,
-   parse_NV1L_from_log_messages,
+   FinderConfig, InnerInstructionEvent, find_portfolio_proof_with_config, order_and_verify_log_gap,
+   parse_NV1L_from_inner_instructions,
 };
 use spamm_aggregator::constants::{
    DEFAULT_LIVE_ROLLBACK_BUCKET_SECS, RESULT_PDA_HOLD_OPEN_SECS,
@@ -25,9 +25,9 @@ use spamm_aggregator::state::{
 
 use crate::common::portfolio_finder::{BookMirror, DeltaEvent, FinderTreeOp, PortfolioProofPlan};
 use crate::common::{
-   Env, MmKeys, RFQ_OFFER_EXPIRY, admin, apply_results_to_parlay_instruction,
+   Env, MmKeys, RFQ_OFFER_EXPIRY, admin, agg_program_id, apply_results_to_parlay_instruction,
    approved_operators_set, assert_ok_record_cu, assert_program_err, assert_spamm_err, bet_pda_for,
-   close_old_result_instruction, commit_staged_deltas_instruction, config_pda, delta_add_parlay,
+   close_old_event_seq_instruction, commit_staged_deltas_instruction, config_pda, delta_add_parlay,
    delta_add_single_at, encumbrance_pda, ensure_book_grown_for_events, event_result_pda,
    event_seq_pda, fill_bet_netting_placeholder, fill_rfq_bet_instruction,
    fill_rfq_parlay_instruction, finalize_proof_session_instruction, leg_input_from_market_at,
@@ -57,15 +57,16 @@ fn enable_mode1(env: &mut Env, mm: &MmKeys) {
 }
 
 fn mkt(eid: EventId, mkt: u16, is_pregame: bool) -> MarketId {
-   MarketId {
+   let m = MarketId {
       event_id: eid,
       player: 0,
       mkt,
       period: 0,
-      is_pregame,
       operator: market_operator(),
       mint: mint_pubkey(),
-   }
+   };
+   crate::common::set_test_market_pregame(&m, is_pregame);
+   m
 }
 
 fn soccer_live_event() -> EventId {
@@ -84,7 +85,7 @@ fn fill_single(
    stake: u64,
    odds: u32,
 ) -> (Pubkey, u64) {
-   let seq = if mid.is_pregame { 1 } else { 2 };
+   let seq = if crate::common::test_market_is_pregame(&mid) { 1 } else { 2 };
    fill_single_at_seq(env, bet_id, mid, side, stake, odds, seq)
 }
 
@@ -146,7 +147,7 @@ fn fill_parlay(
    let gs = EventGameState::zeroed();
    let quoted: Vec<_> = legs_in
       .iter()
-      .map(|(m, s, o)| parlay_leg(*m, *s, if m.is_pregame { 1 } else { 2 }, gs).with_odds(*o))
+      .map(|(m, s, o)| parlay_leg(*m, *s, if crate::common::test_market_is_pregame(m) { 1 } else { 2 }, gs).with_odds(*o))
       .collect();
    let table = parlay_legs_rfq(&quoted);
    let n = legs_in.len() as u8;
@@ -164,6 +165,7 @@ fn fill_parlay(
    let bet = parlay_bet_pda_for(&user(), bet_id);
    env.upsert(bet, system_owned_empty());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: stake,
       max_stake: stake * 2,
@@ -251,9 +253,14 @@ fn prove_at(
    (plan, max_cu)
 }
 
-fn parse_single_rollback_delta(env: &Env, logs: &[String], mirror: &BookMirror) -> DeltaEvent {
+fn parse_single_rollback_delta(
+   env: &Env,
+   inner_ixs: &[InnerInstructionEvent],
+   mirror: &BookMirror,
+) -> DeltaEvent {
+   let agg_target = pinocchio::Address::new_from_array(agg_program_id().to_bytes());
    let enc_target = pinocchio::Address::new_from_array(encumbrance_pda().to_bytes());
-   let parsed = parse_NV1L_from_log_messages(logs, Some(&enc_target));
+   let parsed = parse_NV1L_from_inner_instructions(inner_ixs, &agg_target, Some(&enc_target));
    assert_eq!(parsed.len(), 1, "expected exactly 1 NV1L LOG_OP_ROLLBACK record");
    assert_eq!(parsed[0].op, LOG_OP_ROLLBACK);
    let (onchain_seq, onchain_hash): (u64, [u8; 32]) = {
@@ -340,7 +347,7 @@ fn late_rollback_with_buffer_rekeys_and_next_proof_stays_solvent() {
    assert!(liab0 >= 300_000_000, "liability {liab0} must hold the late-rollback buffer");
 
    // Late rollback of the away single: encumbrance bumps by its 100M stake and emits LOG_OP_ROLLBACK.
-   let (r, rb_logs) = p.env.run_ix_with_logs(rollback_bet_instruction(admin(), p.away, &[]));
+   let (r, rb_logs) = p.env.run_ix_with_inner_instructions(rollback_bet_instruction(admin(), p.away, &[]));
    assert!(r.program_result.is_ok(), "late rollback {:?}", r);
    assert_eq!(read_encumbrance(&p.env, &encumbrance_pda()), 300_000_000);
 
@@ -351,10 +358,21 @@ fn late_rollback_with_buffer_rekeys_and_next_proof_stays_solvent() {
    assert_eq!(plan.total_c, 300_000_000);
    assert_eq!(read_encumbrance(&p.env, &encumbrance_pda()), 300_000_000);
 
-   // Home wins 2-0: home is paid 200M (uninitialized EventSeqPDA = no cutoffs), away refunded 100M.
+   // Home wins 2-0: home is paid 200M (open-ended EventSeqPDA), away refunded 100M.
    let er = post_final(&mut p.env, soccer_live_event(), 2, 0);
    let eseq = event_seq_pda(&soccer_live_event(), &market_operator());
    p.env.upsert(eseq, system_owned_empty());
+   assert!(
+      p.env
+         .run_ix(post_event_seq_instruction(
+            admin(),
+            &soccer_live_event(),
+            market_operator(),
+            &[(2, u64::MAX)],
+         ))
+         .program_result
+         .is_ok()
+   );
    let pre_u = read_token_balance(&p.env, &user_collateral_ata());
    assert!(
       p.env
@@ -385,7 +403,7 @@ fn late_rollback_when_mm_withdrew_to_line_pulls_shortfall_on_finalize() {
 
    // Post-deadline rollback now SUCCEEDS even when the MM withdrew to the line:
    // encumbrance jumps to 300M (100M above liability ATA), blocking withdrawals immediately.
-   let (r, rb_logs) = p.env.run_ix_with_logs(rollback_bet_instruction(admin(), p.away, &[]));
+   let (r, rb_logs) = p.env.run_ix_with_inner_instructions(rollback_bet_instruction(admin(), p.away, &[]));
    assert!(r.program_result.is_ok(), "post-deadline rollback {:?}", r);
    assert_eq!(read_encumbrance(&p.env, &encumbrance_pda()), 300_000_000);
    assert_eq!(read_token_balance(&p.env, &liability_token_ata()), 200_000_000);
@@ -408,6 +426,17 @@ fn late_rollback_when_mm_withdrew_to_line_pulls_shortfall_on_finalize() {
    let er = post_final(&mut p.env, soccer_live_event(), 2, 0);
    let eseq = event_seq_pda(&soccer_live_event(), &market_operator());
    p.env.upsert(eseq, system_owned_empty());
+   assert!(
+      p.env
+         .run_ix(post_event_seq_instruction(
+            admin(),
+            &soccer_live_event(),
+            market_operator(),
+            &[(2, u64::MAX)],
+         ))
+         .program_result
+         .is_ok()
+   );
    let pre_u = read_token_balance(&p.env, &user_collateral_ata());
    assert!(
       p.env
@@ -679,6 +708,14 @@ fn event_seq_pda_blocks_out_of_range_single_and_parlay_settle_until_rolled_back(
    env.upsert(eseq1, system_owned_empty());
    env.upsert(eseq2, system_owned_empty());
 
+   let er1 = post_final(&mut env, g1, 2, 0);
+   let er2 = post_final(&mut env, g2, 1, 0);
+
+   // Uninitialized EventSeqPDA MUST fail with ResultNotPosted.
+   let r_uninit_seq =
+      env.run_ix(settle_bet_instruction_with_result_and_seq(bet_valid, 7_301, er1, eseq1));
+   assert_spamm_err(&r_uninit_seq, SpammError::ResultNotPosted);
+
    env.set_clock_unix_timestamp(1_100);
    assert!(
       env.run_ix(post_event_seq_instruction(admin(), &g1, market_operator(), &[(1, 500)]))
@@ -699,10 +736,6 @@ fn event_seq_pda_blocks_out_of_range_single_and_parlay_settle_until_rolled_back(
       &env.run_ix(post_event_seq_instruction(admin(), &g1, market_operator(), &[(4, 1_600)])),
       ProgramError::InvalidInstructionData,
    );
-
-   // Post final results: g1 Home wins 2-0, g2 Home wins 1-0.
-   let er1 = post_final(&mut env, g1, 2, 0);
-   let er2 = post_final(&mut env, g2, 1, 0);
 
    // 3. Unbypassable check: passing system_program::ID or a wrong empty PDA MUST fail!
    let r_bypass_sys = env.run_ix(settle_bet_instruction_with_result(bet_valid, 7_301, er1));
@@ -775,6 +808,11 @@ fn event_seq_pda_blocks_out_of_range_single_and_parlay_settle_until_rolled_back(
    // Roll back leg 0 on both parlays -> parlay_win becomes ModifiedWin (leg 1 @ 2.0 -> 100M payout),
    // parlay_early_loss also becomes ModifiedWin (leg 1 @ 2.0 -> 100M payout) once leg 1 is stamped!
    assert!(env.run_ix(rollback_bet_instruction(admin(), parlay_win, &[0])).program_result.is_ok());
+   assert!(
+      env.run_ix(post_event_seq_instruction(admin(), &g2, market_operator(), &[(2, 2_000)]))
+         .program_result
+         .is_ok()
+   );
    let pre_u = read_token_balance(&env, &user_collateral_ata());
    // Now only leg 1 (g2) is live non-RolledBack, so settle takes [eseq2]!
    assert!(
@@ -820,11 +858,11 @@ fn event_seq_pda_blocks_out_of_range_single_and_parlay_settle_until_rolled_back(
 
    // 5. EventSeqPDA cleanup via close_old_result: rejected before hold-open cooldown, allowed after!
    env.set_clock_unix_timestamp(1_100 + RESULT_PDA_HOLD_OPEN_SECS as i64 - 1);
-   let r_early_close = env.run_ix(close_old_result_instruction(admin(), eseq1));
+   let r_early_close = env.run_ix(close_old_event_seq_instruction(admin(), eseq1, &g1));
    assert_program_err(&r_early_close, ProgramError::InvalidInstructionData);
 
    env.set_clock_unix_timestamp(1_100 + RESULT_PDA_HOLD_OPEN_SECS as i64);
-   assert!(env.run_ix(close_old_result_instruction(admin(), eseq1)).program_result.is_ok());
+   assert!(env.run_ix(close_old_event_seq_instruction(admin(), eseq1, &g1)).program_result.is_ok());
 }
 
 #[test]
@@ -868,15 +906,16 @@ fn time_batching_preserved_with_partial_rollback_and_staged_rollback_existing() 
    // - 1st becomes DELTA_OP_ROLLBACK_NEW (row 0 -> new row 2)
    // - 2nd becomes DELTA_OP_ROLLBACK_EXISTING (row 0 -> existing row 2)
    // while b1 stays time-batched in row 0!
-   let (r1, l1) = env.run_ix_with_logs(rollback_bet_instruction(admin(), b2_bet, &[]));
+   let (r1, l1) = env.run_ix_with_inner_instructions(rollback_bet_instruction(admin(), b2_bet, &[]));
    assert!(r1.program_result.is_ok(), "rb b2 {:?}", r1);
-   let (r2, l2) = env.run_ix_with_logs(rollback_bet_instruction(admin(), b3_bet, &[]));
+   let (r2, l2) = env.run_ix_with_inner_instructions(rollback_bet_instruction(admin(), b3_bet, &[]));
    assert!(r2.program_result.is_ok(), "rb b3 {:?}", r2);
    all_logs.extend(l1);
    all_logs.extend(l2);
 
+   let agg_target = pinocchio::Address::new_from_array(agg_program_id().to_bytes());
    let enc_target = pinocchio::Address::new_from_array(encumbrance_pda().to_bytes());
-   let parsed = parse_NV1L_from_log_messages(&all_logs, Some(&enc_target));
+   let parsed = parse_NV1L_from_inner_instructions(&all_logs, &agg_target, Some(&enc_target));
    assert_eq!(parsed.len(), 2);
    assert!(parsed.iter().all(|e| e.op == LOG_OP_ROLLBACK));
    let (onchain_seq, onchain_hash): (u64, [u8; 32]) = {
@@ -960,4 +999,84 @@ fn time_batching_preserved_with_partial_rollback_and_staged_rollback_existing() 
    );
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
    assert_eq!(read_open_total_payout(&env, &encumbrance_pda()), 0);
+}
+
+#[test]
+fn negated_parlay_live_rollback_emits_log_op_rollback() {
+   let mut env = Env::new();
+   let mm = MmKeys::default_mm();
+   let g = soccer_live_event();
+   let g2 = nfl_event();
+   let m1 = mkt(g, 1, false);
+   let m2 = mkt(g2, 1, true);
+   let b = oracle_body_two_outcome(20_000, 20_000);
+   env.bootstrap_mm_with_markets(&[(m1, b.as_slice()), (m2, b.as_slice())]);
+   env.set_clock_unix_timestamp(FILL_TS as i64);
+   enable_mode1(&mut env, &mm);
+
+   let bet_id = 7_901u64;
+   let stake = 5_000_000u64;
+   let odds = 13_333u32;
+   let gs = EventGameState::zeroed();
+   let quoted = [
+      parlay_leg(m1, 0, 2, gs).with_odds(0),
+      parlay_leg(m2, 0, 1, gs).with_odds(0),
+   ];
+   let table = parlay_legs_rfq(&quoted);
+   let mut msg = vec![0u8; spamm_aggregator::state::rfq_parlay_message_len(2)];
+   let user_addr = pinocchio::Address::new_from_array(user().to_bytes());
+   let mm_addr = pinocchio::Address::new_from_array(mm.program_id.to_bytes());
+   spamm_aggregator::state::build_rfq_parlay_message(
+      &mut msg,
+      &user_addr,
+      bet_id,
+      true,
+      2,
+      &table[..2],
+      stake * 2,
+      odds,
+      RFQ_OFFER_EXPIRY,
+      bet_id,
+      &mm_addr,
+   )
+   .unwrap();
+   let sig = crate::common::rfq::sign_rfq_message(&msg);
+   let bet = parlay_bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let data = FillRfqParlayIxData {
+      is_negated: true,
+      bet_id,
+      amount: stake,
+      max_stake: stake * 2,
+      odds_scaled: odds,
+      offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: bet_id,
+      num_legs: 2,
+      legs: Box::new(table),
+   };
+   let r_fill = env.run_ix(fill_rfq_parlay_instruction(&data, &sig, bet));
+   assert!(r_fill.program_result.is_ok(), "negated live fill failed: {:?}", r_fill);
+   let seq_after_fill = {
+      let raw = &env.get_account(&mm.encumbrance()).unwrap().data;
+      MmEncumbrancePdaData::view_checked(raw).unwrap().seq()
+   };
+   assert_eq!(seq_after_fill, 1);
+
+   let (r_rb, inner) = env.run_ix_with_inner_instructions(rollback_bet_instruction(admin(), bet, &[0]));
+   assert!(r_rb.program_result.is_ok(), "negated live rollback failed: {:?}", r_rb);
+   let seq_after_rb = {
+      let raw = &env.get_account(&mm.encumbrance()).unwrap().data;
+      MmEncumbrancePdaData::view_checked(raw).unwrap().seq()
+   };
+   assert_eq!(seq_after_rb, 2);
+
+   let agg_target = pinocchio::Address::new_from_array(agg_program_id().to_bytes());
+   let enc_target = pinocchio::Address::new_from_array(encumbrance_pda().to_bytes());
+   let evs = parse_NV1L_from_inner_instructions(&inner, &agg_target, Some(&enc_target));
+   assert!(!evs.is_empty(), "expected NV1L event for LOG_OP_ROLLBACK");
+   assert!(
+      evs.iter().any(|e| e.op == LOG_OP_ROLLBACK),
+      "expected LOG_OP_ROLLBACK event, got: {:?}",
+      evs.iter().map(|e| e.op).collect::<Vec<_>>()
+   );
 }

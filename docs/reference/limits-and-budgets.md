@@ -8,8 +8,7 @@ transaction packing. The CU figures come from
 cargo test -p spamm_aggregator --features test-sbf --test spamm_mollusk -- --test-threads=1
 ```
 
-The last full run passed **327 tests with 0 failures** (1 ignored) and populated 72
-instruction sections plus 145 CU rows. The ledger's `min` column is the value a
+The last full run passed **390+ tests with 0 failures** (see `SYSTEM_OVERVIEW.md`). The ledger's `min` column is the value a
 regression guard compares against.
 
 ## Program-wide limits
@@ -25,11 +24,12 @@ regression guard compares against.
 | `MAX_STACK_DEPTH` | 48 | Mode 1 DFS stack frames |
 | `MAX_CLIQUE_GROUPS` | 16 | groups in `LeafCliques` |
 | `FRAC_WEIGHT_DENOM` | 10,000 | fractional row-splitting denominator (bps) |
-| `MAX_BOOK_OPERATORS` | 8 | operator slots in the active book |
+| `MAX_BOOK_OPERATORS` | 32 | operator slots in the active book |
 | `MAX_SINGLE_REALLOC_BYTES` | 10,240 | one `grow_active_book` growth |
 | `MAX_APPROVED_NETTING_OPERATORS` | 32 | config-approved operators |
 | `MAX_PROMO_ALLOWED_MMS` | 10 | freebet/boost MM allow-list |
 | `MAX_PROMO_ALLOWED_OPERATORS` | 5 | freebet/boost operator allow-list |
+| `MAX_BOOST_BPS` | 30,000 | maximum boost percentage in bps (300%) |
 | `MAX_LIVE_CASHOUT_DELAY` | 3,600 s | config cashout delay bound |
 | `DEFAULT_LIVE_ROLLBACK_BUCKET_SECS` | 300 s | rollback bucket default |
 | `MAX_LIVE_ROLLBACK_BUCKET_SECS` | 3,600 s | rollback bucket bound |
@@ -62,19 +62,22 @@ regression guard compares against.
 | Account | Bytes |
 | --- | ---: |
 | `ConfigPda` | 1,067 |
-| `MmEncumbrancePda` | 183 |
-| `MmInfo` | 244 |
-| `Bet` (max, 5 fillers) | 528 |
-| `ParlayBet` (max, 40 legs) | 4,334 |
-| `Cashout` (max) | 513 |
-| `CashoutParlay` (max, 40 legs) | 4,709 |
-| `CashoutEscrow` | 175 |
-| `ProofSessionPda` | 8,015 + 2 × rows |
-| `DeltaStagePda` | 127 + `ops_len` |
-| `ActiveBookRowsPda` | 308 + 64 × rows |
-| `ActiveBookLegsPda` | 2 + 32 × legs |
-| `Freebet` (max) | 606 |
-| `Boost` (max) | 610 |
+| `MmEncumbrancePda` | 271 (+ optional trailing `NRB1` ring buffer) |
+| `MmInfo` | 356 |
+| `Bet` (max, 5 fillers) | 577 |
+| `ParlayBet` (max, 40 legs) | 4,312 |
+| `Cashout` (max, 5 fillers) | 570 |
+| `CashoutParlay` (max, 40 legs) | 4,695 |
+| `CashoutEscrow` | 211 |
+| `EventResultPda` | 15 |
+| `MarketResultPda` | 12 |
+| `EventSeqPda` (max, 512 entries) | 5,132 |
+| `ProofSessionPda` | 9,960 + 2 × rows |
+| `DeltaStagePda` | 1,152 + `ops_len` |
+| `ActiveBookRowsPda` | 7,261 + 64 × rows |
+| `ActiveBookLegsPda` | 2 + 36 × legs |
+| `Freebet` (max) | 610 |
+| `Boost` (max) | 614 |
 
 ## CU ledger by instruction
 
@@ -84,95 +87,93 @@ regression guard compares against.
 | --- | ---: | ---: | ---: |
 | `init_program` | 1 | 2,802 | 2,802 |
 | `change_config_status` | 2 | 165 | 165 |
-| `register_mm` | 1 | 29,664 | 29,664 |
-| `deregister_mm` | 3 | 866 | 1,062 |
-| `init_mm_mint_vault` | 1 | 29,664 | 29,664 |
-| `close_mm_mint_vault` | 1 | 13,336 | 13,336 |
-| `set_mm_blacklist` | 2 | 390 | 390 |
-| `set_live_cashout_delay` | 1 | 165 | 165 |
-| `set_live_rollback_bucket_secs` | 1 | 166 | 166 |
-| `fill_bet` | 15 | 35,067 | 52,837 |
-| `fill_parlay` | 3 | 44,008 | 111,792 |
-| `fill_rfq_bet` | 1 | 26,888 | 26,888 |
-| `fill_rfq_parlay` | 5 | 28,560 | 131,281 |
-| `freebet_fill_bet` | 2 | 39,248 | 40,724 |
-| `freebet_fill_parlay` | 1 | 45,177 | 45,177 |
-| `freebet_fill_rfq_bet` | 1 | 35,518 | 35,518 |
-| `freebet_fill_rfq_parlay` | 1 | 34,231 | 34,231 |
-| `boosted_fill_bet` | 1 | 43,918 | 43,918 |
-| `boosted_fill_parlay` | 1 | 45,872 | 45,872 |
-| `boosted_fill_rfq_bet` | 1 | 31,219 | 31,219 |
-| `boosted_fill_rfq_parlay` | 1 | 31,917 | 31,917 |
-| `fill_cashout` | 7 | 36,985 | 56,232 |
-| `fill_parlay_cashout` | 5 | 40,361 | 58,727 |
-| `fill_rfq_cashout` | 3 | 26,284 | 30,604 |
-| `fill_rfq_parlay_cashout` | 3 | 27,965 | 29,285 |
-| `claim_cashout_escrow` | 1 | 5,112 | 5,112 |
-| `revert_cashout` | 2 | 13,314 | 19,314 |
-| `post_event_result` | 1 | 9,132 | 9,132 |
-| `post_market_result` | 1 | 6,192 | 6,192 |
-| `rollback_bet` | 1 | 8,403 | 8,403 |
-| `apply_results_to_parlay` | 1 | 959 | 959 |
-| `close_old_result` | 1 | 330 | 330 |
-| `settle_bet` | 12 | 10,069 | 25,320 |
-| `settle_parlay` | 16 | 9,839 | 29,150 |
-| `settle_freebet` | 4 | 12,366 | 14,305 |
-| `settle_freebet_parlay` | 3 | 11,722 | 14,009 |
-| `settle_boosted_bet` | 1 | 15,607 | 15,607 |
-| `settle_boosted_parlay` | 1 | 14,514 | 14,514 |
-| `create_netting_account` | 1 | 3,753 | 3,753 |
-| `close_netting_account` | 1 | 1,393 | 1,393 |
-| `set_netting_operator_approved` | 1 | 188 | 188 |
-| `set_vault_portfolio_mode` | 1 | 2,249 | 2,249 |
-| `grow_active_book` | 1 | 10,374 | 10,374 |
-| `compact_active_book` | 1 | 2,364 | 2,364 |
-| `close_active_book` | 1 | 1,463 | 1,463 |
-| `snapshot_portfolio` | 1 | 1,872 | 1,872 |
-| `apply_log_delta` | 1 | 3,768 | 3,768 |
-| `start_proof_session` | 1 | 6,984 | 6,984 |
-| `start_island` | 1 | 1,702 | 1,702 |
-| `step_verify_tree` | 1 | 5,205 | 5,205 |
-| `finalize_proof_session` | 1 | 3,095 | 3,095 |
-| `abort_proof_session` | 1 | 1,503 | 1,503 |
-| `withdraw_from_liability_account` | 1 | 12,617 | 12,617 |
-| `init_promo_issuer` | 1 | 3,003 | 3,003 |
-| `remove_promo_issuer` | 1 | 382 | 382 |
-| `withdraw_freebet_funds` | 1 | 4,760 | 4,760 |
+| `register_mm` | 1 | 29,706 | 29,706 |
+| `deregister_mm` | 3 | 1,051 | 1,077 |
+| `init_mm_mint_vault` | 1 | 29,706 | 29,706 |
+| `close_mm_mint_vault` | 1 | 25,643 | 25,643 |
+| `set_mm_blacklist` | 2 | 391 | 391 |
+| `set_live_cashout_delay` | 1 | 164 | 164 |
+| `set_live_rollback_bucket_secs` | 1 | 165 | 165 |
+| `fill_bet` | 15 | 15,134 | 26,253 |
+| `fill_parlay` | 4 | 17,498 | 64,516 |
+| `fill_rfq_bet` | 1 | 16,236 | 16,236 |
+| `fill_rfq_parlay` | 5 | 17,378 | 59,882 |
+| `freebet_fill_bet` | 2 | 19,250 | 20,726 |
+| `freebet_fill_parlay` | 1 | 23,681 | 23,681 |
+| `freebet_fill_rfq_bet` | 1 | 24,858 | 24,858 |
+| `freebet_fill_rfq_parlay` | 1 | 23,042 | 23,042 |
+| `boosted_fill_bet` | 1 | 23,933 | 23,933 |
+| `boosted_fill_parlay` | 1 | 23,987 | 23,987 |
+| `boosted_fill_rfq_bet` | 1 | 20,659 | 20,659 |
+| `boosted_fill_rfq_parlay` | 1 | 20,337 | 20,337 |
+| `fill_cashout` | 7 | 13,106 | 36,370 |
+| `fill_parlay_cashout` | 5 | 12,072 | 37,983 |
+| `fill_rfq_cashout` | 3 | 11,525 | 11,528 |
+| `fill_rfq_parlay_cashout` | 4 | 11,319 | 11,322 |
+| `claim_cashout_escrow` | 1 | 29,131 | 29,131 |
+| `revert_cashout` | 2 | 5,931 | 5,931 |
+| `post_event_result` | 1 | 9,123 | 9,123 |
+| `post_market_result` | 1 | 6,182 | 6,182 |
+| `rollback_bet` | 1 | 918 | 918 |
+| `apply_results_to_parlay` | 1 | 1,020 | 1,020 |
+| `close_old_result` | 1 | 503 | 503 |
+| `settle_bet` | 12 | 2,584 | 21,206 |
+| `settle_parlay` | 16 | 2,220 | 15,948 |
+| `settle_freebet` | 4 | 6,452 | 8,391 |
+| `settle_freebet_parlay` | 5 | 6,190 | 8,477 |
+| `settle_boosted_bet` | 1 | 9,730 | 9,730 |
+| `settle_boosted_parlay` | 2 | 9,015 | 9,016 |
+| `create_netting_account` | 1 | 5,237 | 5,237 |
+| `close_netting_account` | 1 | 1,390 | 1,390 |
+| `set_netting_operator_approved` | 1 | 181 | 181 |
+| `set_vault_portfolio_mode` | 1 | 2,247 | 2,247 |
+| `grow_active_book` | 1 | 10,268 | 10,268 |
+| `compact_active_book` | 1 | 2,802 | 2,802 |
+| `close_active_book` | 1 | 1,327 | 1,327 |
+| `snapshot_portfolio` | 1 | 1,751 | 1,751 |
+| `apply_log_delta` | 1 | 4,577 | 4,577 |
+| `start_proof_session` | 1 | 6,917 | 6,917 |
+| `start_island` | 1 | 1,637 | 1,637 |
+| `step_verify_tree` | 1 | 5,816 | 5,816 |
+| `finalize_proof_session` | 1 | 4,726 | 4,726 |
+| `abort_proof_session` | 1 | 2,369 | 2,369 |
+| `withdraw_from_liability_account` | 1 | 2,147 | 2,147 |
+| `init_promo_issuer` | 1 | 3,001 | 3,001 |
+| `remove_promo_issuer` | 1 | 383 | 383 |
+| `withdraw_freebet_funds` | 1 | 4,761 | 4,761 |
 | `create_promo_issuer_ata` | 1 | 17,238 | 17,238 |
 | `close_promo_issuer_ata` | 1 | 5,331 | 5,331 |
-| `issue_freebet` | 2 | 3,692 | 3,808 |
-| `revoke_freebet` | 1 | 1,049 | 1,049 |
-| `issue_boost` | 1 | 3,760 | 3,760 |
-| `revoke_boost` | 1 | 1,118 | 1,118 |
-| `get_quote_proxy` | 1 | 10,209 | 10,209 |
-| `get_parlay_quote_proxy` | 1 | 13,423 | 13,423 |
-| `get_market_quotes_proxy` | 1 | 19,151 | 19,151 |
-| `get_cashout_quote_proxy` | 2 | 9,376 | 9,642 |
-| `get_parlay_cashout_quote_proxy` | 1 | 12,601 | 12,601 |
+| `issue_freebet` | 2 | 3,679 | 3,795 |
+| `revoke_freebet` | 1 | 1,052 | 1,052 |
+| `issue_boost` | 1 | 3,750 | 3,750 |
+| `revoke_boost` | 1 | 1,105 | 1,105 |
+| `get_quote_proxy` | 1 | 5,303 | 5,303 |
+| `get_parlay_quote_proxy` | 2 | 7,793 | 7,989 |
+| `get_market_quotes_proxy` | 1 | 9,315 | 9,315 |
+| `get_cashout_quote_proxy` | 2 | 4,596 | 4,862 |
+| `get_parlay_cashout_quote_proxy` | 1 | 6,880 | 6,880 |
 | `message` | 1 | 77 | 77 |
 | `write_arbitrary_data` | 1 | 193 | 193 |
 | `force_close_pda` | 1 | 216 | 216 |
 
 ### Reading the numbers
 
-- A single-MM RFQ bet fill is ~27k CU; adding auction MMs and legs dominates the
+- A single-MM RFQ bet fill is ~16k CU; adding auction MMs and legs dominates the
   higher `fill_parlay` / `fill_rfq_parlay` values.
 - `settle_bet` batches all filler transfers, so it is cheaper than N separate settles.
-- `claim_cashout_escrow` is intentionally tiny; the expensive work happened at fill.
 - `compact_active_book`, `snapshot_portfolio`, and `apply_log_delta` are cheap, which
   is what makes frequent prover maintenance practical.
-- `step_verify_tree` is 5,205 CU for the ledger's test island; a full portfolio needs
+- `step_verify_tree` is 5,816 CU for the ledger's test island; a full portfolio needs
   multiple islands and multiple `step_verify_tree` transactions.
 
 ## Transaction size targets
 
-The prover packs instructions against two profiles in `portfolio_prover/src/runner.rs`:
+The prover packs instructions against the Solana v1 (4 KB) profile in `portfolio_prover/src/runner.rs`:
 
 | Profile | `max_tx_bytes` | Delta chunk | Step bytes | CU limit |
 | --- | ---: | ---: | ---: | ---: |
-| `v1()` (Solana v1 / 4 KB) | 3,800 | 3,200 | 3,200 | 1,300,000 |
-| `legacy()` (1,232 B packet) | 1,180 | 680 | 680 | 1,300,000 |
-| `RunCycleConfig::default()` | 3,800 | 3,200 | 3,200 | 1,300,000 |
+| `v1()` (Solana v1 / 4 KB) | 3,950 | 3,200 | 3,200 | 1,300,000 |
+| `RunCycleConfig::default()` | 3,950 | 3,200 | 3,200 | 1,300,000 |
 
 `DEFAULT_MAX_STEP_CU = 1,300,000` (with `DEFAULT_CU_LIMIT = 1,400,000`) caps a single proof step before the runner splits it.
 `priority_fee_micro_lamports` defaults to 1,000.
@@ -192,10 +193,10 @@ Practical packing rules:
 - `grow_active_book` grows `ActiveBookRowsPda` / `ActiveBookLegsPda` with the payer
   covering rent; `MAX_SINGLE_REALLOC_BYTES` prevents a single call from exhausting the
   transaction budget.
-- `compact_active_book` strips rows with `reserved_profit == 0` and compacts the leg
-  pool; it does not shrink the account.
+- `compact_active_book` strips rows with `row.stake == 0 && row.reserved_profit == 0` and compacts the leg
+  pool; it always requires **11 fixed accounts** (including `rent_sysvar` and `rent_recipient`).
 - `close_active_book` refunds rent only when the book is empty.
-- `ProofSessionPda` is persistent (`8,015 + 2 × rows` bytes); `start_proof_session` auto-grows
+- `ProofSessionPda` is persistent (`9,960 + 2 × rows` bytes); `start_proof_session` auto-grows
   by up to `MAX_SINGLE_REALLOC_BYTES`, larger books pre-grow via `grow_proof_session` (`151`),
   and `close_proof_session` (`152`) reclaims rent when idle.
 

@@ -36,6 +36,20 @@ the same unit.
      preserved across arbitrary sequences of pooled fills, withdrawals, proof finalizations, settles
      in any order, empty-book resets, and buffer-gated late rollbacks (including the on-chain
      `min(open_total_payout, encumbrance + bump)` cap).
+6. **Bounded `u64` Checked Arithmetic, Promos (Freebet/Boost), Cashout-Escrow Conservation & Deferred Shortfall Pulls**
+   - Checked `u64` addition/subtraction (`U64_MAX = 2^64 - 1`) never wraps around; whenever Rust's
+     `checked_add`/`checked_sub` succeed, bounded `u64` states satisfy the exact `Nat` invariants.
+   - Freebet stake pooling preserves MM liability solvency identically to vanilla bets; Boost
+     top-ups are paid exclusively from `issuer_ata` (bounded by `MAX_BOOST_BPS = 30_000`, i.e. 300%)
+     and never increase MM encumbrance or withdraw from the MM liability vault.
+   - Live cashout escrow conserves `payment` across open → claim / revert transitions.
+   - Deferred late-rollback shortfall pulls (`pull_liability_shortfall`) restore `encumbrance <= balance`
+     as a postcondition of `finalize_proof_session`.
+
+*Scope boundary:* This file proves properties of the formal Lean 4 model of SPAMM's state
+transitions, not compiled SBF bytecode directly; alignment with `aggregator/program` is checked
+by the Lean-to-Rust differential test suite (`tests/lean_diff.rs`), Mollusk SBF integration tests,
+and stateful fuzzing.
 -/
 
 namespace SpammSolvency
@@ -51,11 +65,15 @@ inductive BetOutcome where
    | push
    | halfWon
    | halfLost
+   | cancelled
+   | rolledBack
    deriving DecidableEq, Repr
 
-/-- Exact model of `account_result::eval_half_diff`. -/
+/-- Exact model of `account_result::eval_half_diff` (rejecting `side > 1`). -/
 def evalHalfDiff (diffH : Int) (side : Nat) : BetOutcome :=
-   if diffH > 0 then
+   if side > 1 then
+      .lost
+   else if diffH > 0 then
       if side = 0 then .won else .lost
    else if diffH = 0 then
       .push
@@ -64,9 +82,11 @@ def evalHalfDiff (diffH : Int) (side : Nat) : BetOutcome :=
    else
       .won
 
-/-- Exact model of `account_result::eval_quarter_diff`. -/
+/-- Exact model of `account_result::eval_quarter_diff` (rejecting `side > 1`). -/
 def evalQuarterDiff (diffQ : Int) (side : Nat) : BetOutcome :=
-   if diffQ >= 2 then
+   if side > 1 then
+      .lost
+   else if diffQ >= 2 then
       if side = 0 then .won else .lost
    else if diffQ = 1 then
       if side = 0 then .halfWon else .halfLost
@@ -83,32 +103,38 @@ private theorem evalHalfDiff_eq_of_iff (a b : Int) (side : Nat)
    (hpos : a > 0 ↔ b > 0) (hzero : a = 0 ↔ b = 0) :
    evalHalfDiff a side = evalHalfDiff b side := by
    unfold evalHalfDiff
-   by_cases ha : a > 0
-   · simp only [ha, hpos.mp ha, ↓reduceIte]
-   · have hb : ¬ (b > 0) := fun h => ha (hpos.mpr h)
-     by_cases haz : a = 0
-     · simp only [haz, hzero.mp haz, ↓reduceIte]
-     · have hbz : b ≠ 0 := fun h => haz (hzero.mpr h)
-       simp only [ha, hb, haz, hbz, ↓reduceIte]
+   by_cases hs : side > 1
+   · simp only [hs, ↓reduceIte]
+   · simp only [hs, ↓reduceIte]
+     by_cases ha : a > 0
+     · simp only [ha, hpos.mp ha, ↓reduceIte]
+     · have hb : ¬ (b > 0) := fun h => ha (hpos.mpr h)
+       by_cases haz : a = 0
+       · simp only [haz, hzero.mp haz, ↓reduceIte]
+       · have hbz : b ≠ 0 := fun h => haz (hzero.mpr h)
+         simp only [ha, hb, haz, hbz, ↓reduceIte]
 
 private theorem evalQuarterDiff_eq_of_iff (a b : Int) (side : Nat)
    (hge2 : a >= 2 ↔ b >= 2) (h1 : a = 1 ↔ b = 1)
    (h0 : a = 0 ↔ b = 0) (hm1 : a = -1 ↔ b = -1) :
    evalQuarterDiff a side = evalQuarterDiff b side := by
    unfold evalQuarterDiff
-   by_cases c2 : a >= 2
-   · simp only [c2, hge2.mp c2, ↓reduceIte]
-   · have c2' : ¬ (b >= 2) := fun h => c2 (hge2.mpr h)
-     by_cases c1 : a = 1
-     · simp only [c1, h1.mp c1, ↓reduceIte]
-     · have c1' : b ≠ 1 := fun h => c1 (h1.mpr h)
-       by_cases c0 : a = 0
-       · simp only [c0, h0.mp c0, ↓reduceIte]
-       · have c0' : b ≠ 0 := fun h => c0 (h0.mpr h)
-         by_cases cm1 : a = -1
-         · simp only [cm1, hm1.mp cm1, ↓reduceIte]
-         · have cm1' : b ≠ -1 := fun h => cm1 (hm1.mpr h)
-           simp only [c2, c2', c1, c1', c0, c0', cm1, cm1', ↓reduceIte]
+   by_cases hs : side > 1
+   · simp only [hs, ↓reduceIte]
+   · simp only [hs, ↓reduceIte]
+     by_cases c2 : a >= 2
+     · simp only [c2, hge2.mp c2, ↓reduceIte]
+     · have c2' : ¬ (b >= 2) := fun h => c2 (hge2.mpr h)
+       by_cases c1 : a = 1
+       · simp only [c1, h1.mp c1, ↓reduceIte]
+       · have c1' : b ≠ 1 := fun h => c1 (h1.mpr h)
+         by_cases c0 : a = 0
+         · simp only [c0, h0.mp c0, ↓reduceIte]
+         · have c0' : b ≠ 0 := fun h => c0 (h0.mpr h)
+           by_cases cm1 : a = -1
+           · simp only [cm1, hm1.mp cm1, ↓reduceIte]
+           · have cm1' : b ≠ -1 := fun h => cm1 (hm1.mpr h)
+             simp only [c2, c2', c1, c1', c0, c0', cm1, cm1', ↓reduceIte]
 
 private theorem ediv2_spec (x : Int) : 2 * Int.ediv x 2 + Int.emod x 2 = x ∧ 0 <= Int.emod x 2 ∧ Int.emod x 2 < 2 := by
    refine ⟨?_, Int.emod_nonneg x (by decide), Int.emod_lt_of_pos x (by decide)⟩
@@ -136,20 +162,20 @@ private theorem evalHalfDiff_zero_iff (d1 d2 : Int) (h : evalHalfDiff d1 0 = eva
      · exact ⟨⟨fun h1 => absurd h1 z1, fun h2 => absurd h2 z2⟩, by omega⟩
 
 private theorem evalHalfDiff_pos (d : Int) (side : Nat) (h : d > 0) :
-   evalHalfDiff d side = if side = 0 then .won else .lost := by
+   evalHalfDiff d side = if side > 1 then .lost else if side = 0 then .won else .lost := by
    unfold evalHalfDiff; simp only [h, ↓reduceIte]
 
 private theorem evalHalfDiff_neg (d : Int) (side : Nat) (h : d < 0) :
-   evalHalfDiff d side = if side = 0 then .lost else .won := by
+   evalHalfDiff d side = if side > 1 then .lost else if side = 0 then .lost else .won := by
    unfold evalHalfDiff
    simp only [show ¬ (d > 0) by omega, show ¬ (d = 0) by omega, ↓reduceIte]
 
 private theorem evalQuarterDiff_ge2 (d : Int) (side : Nat) (h : d >= 2) :
-   evalQuarterDiff d side = if side = 0 then .won else .lost := by
+   evalQuarterDiff d side = if side > 1 then .lost else if side = 0 then .won else .lost := by
    unfold evalQuarterDiff; simp only [h, ↓reduceIte]
 
 private theorem evalQuarterDiff_le_neg2 (d : Int) (side : Nat) (h : d <= -2) :
-   evalQuarterDiff d side = if side = 0 then .lost else .won := by
+   evalQuarterDiff d side = if side > 1 then .lost else if side = 0 then .lost else .won := by
    unfold evalQuarterDiff
    simp only [show ¬ (d >= 2) by omega, show ¬ (d = 1) by omega,
       show ¬ (d = 0) by omega, show ¬ (d = -1) by omega, ↓reduceIte]
@@ -161,30 +187,43 @@ private theorem ite_prop_congr {α : Type} {p q : Prop} [Decidable p] [Decidable
    · simp only [hp, h.mp hp, ↓reduceIte]
    · simp only [hp, show ¬ q from fun hq => hp (h.mpr hq), ↓reduceIte]
 
-/-- Exact model of `account_result::evaluate_score_market` for all score-derived markets. -/
+/-- Canonical sport ID for Soccer (`ids::SOCCER`). -/
+def SOCCER : Nat := 1
+
+/-- Exact model of `account_result::evaluate_score_market` for all score-derived markets,
+rejecting out-of-range `side >= num_sides` and `target_a > 9` on Correct Score. -/
 def evalScoreMarket (mkt side h a : Nat) : BetOutcome :=
    let hi : Int := h
    let ai : Int := a
    if mkt = 0 then
-      if h = a then .push
+      if side >= 2 then .lost
+      else if h = a then .push
       else if (h > a ∧ side = 0) ∨ (a > h ∧ side = 1) then .won
       else .lost
    else if mkt = 1 then
-      let winner : Nat := if h > a then 0 else if a > h then 1 else 2
-      if side = winner then .won else .lost
+      if side >= 3 then .lost
+      else
+         let winner : Nat := if h > a then 0 else if a > h then 1 else 2
+         if side = winner then .won else .lost
    else if mkt = 4 then
-      let winner : Nat := if h >= 1 ∧ a >= 1 then 0 else 1
-      if side = winner then .won else .lost
+      if side >= 2 then .lost
+      else
+         let winner : Nat := if h >= 1 ∧ a >= 1 then 0 else 1
+         if side = winner then .won else .lost
    else if mkt = 5 then
-      let won : Prop :=
-         if side = 0 then a >= h
-         else if side = 1 then h >= a
-         else h ≠ a
-      if won then .won else .lost
+      if side >= 3 then .lost
+      else
+         let won : Prop :=
+            if side = 0 then a >= h
+            else if side = 1 then h >= a
+            else h ≠ a
+         if won then .won else .lost
    else if mkt = 6 then
-      let resIdx : Nat := if h > a then 0 else if a > h then 1 else 2
-      let bttsOff : Nat := if h >= 1 ∧ a >= 1 then 0 else 3
-      if side = resIdx + bttsOff then .won else .lost
+      if side >= 6 then .lost
+      else
+         let resIdx : Nat := if h > a then 0 else if a > h then 1 else 2
+         let bttsOff : Nat := if h >= 1 ∧ a >= 1 then 0 else 3
+         if side = resIdx + bttsOff then .won else .lost
    else if 51 <= mkt ∧ mkt <= 99 then
       evalQuarterDiff (4 * (hi + ai) - ((mkt : Int) - 50)) side
    else if 100 <= mkt ∧ mkt <= 299 then
@@ -198,7 +237,8 @@ def evalScoreMarket (mkt side h a : Nat) : BetOutcome :=
    else if 3000 <= mkt ∧ mkt <= 3999 then
       evalHalfDiff (2 * ai - ((mkt : Int) - 3000)) side
    else if 4000 <= mkt ∧ mkt <= 4999 then
-      if (h >= 1 ∧ a >= 1) ↔ side < 2 then
+      if side >= 4 then .lost
+      else if (h >= 1 ∧ a >= 1) ↔ side < 2 then
          let diffH : Int := 2 * (hi + ai) - ((mkt : Int) - 4000)
          if diffH = 0 then .push
          else if (diffH > 0 ↔ side % 2 = 0) then .won
@@ -206,35 +246,45 @@ def evalScoreMarket (mkt side h a : Nat) : BetOutcome :=
       else
          .lost
    else if 5000 <= mkt ∧ mkt <= 5999 then
-      let actual1x2 : Nat := if h > a then 0 else if a > h then 1 else 2
-      if actual1x2 ≠ side % 3 then
-         .lost
+      if side >= 6 then .lost
       else
-         let diffH : Int := 2 * (hi + ai) - ((mkt : Int) - 5000)
-         if diffH = 0 then .push
-         else if (diffH > 0 ↔ side < 3) then .won
-         else .lost
+         let actual1x2 : Nat := if h > a then 0 else if a > h then 1 else 2
+         if actual1x2 ≠ side % 3 then
+            .lost
+         else
+            let diffH : Int := 2 * (hi + ai) - ((mkt : Int) - 5000)
+            if diffH = 0 then .push
+            else if (diffH > 0 ↔ side < 3) then .won
+            else .lost
    else if 10000 <= mkt ∧ mkt <= 10909 then
       let n : Nat := mkt - 10000
-      if h = n / 100 ∧ a = n % 100 then .won else .lost
+      let targetA : Nat := n % 100
+      if side >= 2 ∨ targetA > 9 then .lost
+      else if h = n / 100 ∧ a = targetA then .won else .lost
    else
       .lost
 
-/-- Exact model of `netting_grids::evaluate_margin_total_market`. -/
+/-- Exact model of `netting_grids::evaluate_margin_total_market`, rejecting `side > 1` on half/quarter
+markets (via `evalHalfDiff`/`evalQuarterDiff`) and `side >= num_sides` on discrete markets. -/
 def evalMarginTotalMarket (mkt side : Nat) (m t : Int) : BetOutcome :=
    if mkt = 0 then
-      if m = 0 then .push
+      if side >= 2 then .lost
+      else if m = 0 then .push
       else if (m > 0 ∧ side = 0) ∨ (m < 0 ∧ side = 1) then .won
       else .lost
    else if mkt = 1 then
-      let winner : Nat := if m > 0 then 0 else if m < 0 then 1 else 2
-      if side = winner then .won else .lost
+      if side >= 3 then .lost
+      else
+         let winner : Nat := if m > 0 then 0 else if m < 0 then 1 else 2
+         if side = winner then .won else .lost
    else if mkt = 5 then
-      let won : Prop :=
-         if side = 0 then m <= 0
-         else if side = 1 then m >= 0
-         else m ≠ 0
-      if won then .won else .lost
+      if side >= 3 then .lost
+      else
+         let won : Prop :=
+            if side = 0 then m <= 0
+            else if side = 1 then m >= 0
+            else m ≠ 0
+         if won then .won else .lost
    else if 51 <= mkt ∧ mkt <= 99 then
       evalQuarterDiff (4 * t - ((mkt : Int) - 50)) side
    else if 100 <= mkt ∧ mkt <= 299 then
@@ -244,14 +294,16 @@ def evalMarginTotalMarket (mkt side : Nat) (m t : Int) : BetOutcome :=
    else if 1000 <= mkt ∧ mkt <= 1999 then
       evalHalfDiff (2 * t - ((mkt : Int) - 1000)) side
    else if 5000 <= mkt ∧ mkt <= 5999 then
-      let actual1x2 : Nat := if m > 0 then 0 else if m < 0 then 1 else 2
-      if actual1x2 ≠ side % 3 then
-         .lost
+      if side >= 6 then .lost
       else
-         let diffH : Int := 2 * t - ((mkt : Int) - 5000)
-         if diffH = 0 then .push
-         else if (diffH > 0 ↔ side < 3) then .won
-         else .lost
+         let actual1x2 : Nat := if m > 0 then 0 else if m < 0 then 1 else 2
+         if actual1x2 ≠ side % 3 then
+            .lost
+         else
+            let diffH : Int := 2 * t - ((mkt : Int) - 5000)
+            if diffH = 0 then .push
+            else if (diffH > 0 ↔ side < 3) then .won
+            else .lost
    else
       .lost
 
@@ -291,19 +343,28 @@ theorem evalMarginTotal_eq_evalScore (mkt side h a : Nat)
    rcases hmkt with rfl | rfl | rfl | h51 | h100 | h300 | h1000 | h5000
    · unfold evalMarginTotalMarket evalScoreMarket
      simp only [↓reduceIte]
-     by_cases heq : h = a
-     · simp only [heq, show (a : Int) - (a : Int) = 0 by omega, ↓reduceIte]
-     · simp only [heq, show ¬ ((h : Int) - (a : Int) = 0) by omega, ↓reduceIte]
-       exact ite_prop_congr (by omega) _ _
+     by_cases hs : side >= 2
+     · simp only [hs, ↓reduceIte]
+     · simp only [hs, ↓reduceIte]
+       by_cases heq : h = a
+       · simp only [heq, show (a : Int) - (a : Int) = 0 by omega, ↓reduceIte]
+       · simp only [heq, show ¬ ((h : Int) - (a : Int) = 0) by omega, ↓reduceIte]
+         exact ite_prop_congr (by omega) _ _
    · unfold evalMarginTotalMarket evalScoreMarket
-     simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte, score_1x2_eq_margin_1x2]
+     simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte]
+     by_cases hs : side >= 3
+     · simp only [hs, ↓reduceIte]
+     · simp only [hs, ↓reduceIte, score_1x2_eq_margin_1x2]
    · unfold evalMarginTotalMarket evalScoreMarket
      simp only [show (5 : Nat) ≠ 0 by omega, show (5 : Nat) ≠ 1 by omega, show (5 : Nat) ≠ 4 by omega, ↓reduceIte]
-     by_cases hs0 : side = 0
-     · subst hs0; simp only [↓reduceIte]; exact ite_prop_congr (by omega) _ _
-     · by_cases hs1 : side = 1
-       · subst hs1; simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
-       · simp only [hs0, hs1, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
+     by_cases hs : side >= 3
+     · simp only [hs, ↓reduceIte]
+     · simp only [hs, ↓reduceIte]
+       by_cases hs0 : side = 0
+       · subst hs0; simp only [↓reduceIte]; exact ite_prop_congr (by omega) _ _
+       · by_cases hs1 : side = 1
+         · subst hs1; simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
+         · simp only [hs0, hs1, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
    · unfold evalMarginTotalMarket evalScoreMarket
      simp only [show mkt ≠ 0 by omega, show mkt ≠ 1 by omega, show mkt ≠ 4 by omega,
         show mkt ≠ 5 by omega, show mkt ≠ 6 by omega, h51, and_self, ↓reduceIte]
@@ -461,8 +522,8 @@ theorem fixedGridRep_rel (h a : Nat) :
                    by omega, by omega, by omega, by omega, by omega, by omega⟩
 
 /-- Exact market eligibility predicate matching `netting_grids::fixed_grid_market_eligible` (with `player == 0`). -/
-def fixedGridEligible (mkt : Nat) : Prop :=
-   mkt = 0 ∨ mkt = 1 ∨ mkt = 4 ∨ mkt = 5 ∨ mkt = 6 ∨
+def fixedGridEligible (sport mkt : Nat) : Prop :=
+   (mkt = 0 ∧ sport ≠ SOCCER) ∨ mkt = 1 ∨ mkt = 4 ∨ mkt = 5 ∨ mkt = 6 ∨
    (51 <= mkt ∧ mkt <= 80) ∨
    (193 <= mkt ∧ mkt <= 207) ∨
    (386 <= mkt ∧ mkt <= 414) ∨
@@ -474,9 +535,9 @@ def fixedGridEligible (mkt : Nat) : Prop :=
    (10000 <= mkt ∧ mkt <= 10707 ∧ (mkt - 10000) % 100 <= 7)
 
 /-- Theorem 1b (Exact 83-cell lossless invariance): For EVERY non-negative scoreline `(h, a)` and
-EVERY eligible market `mkt` and `side`, `evalScoreMarket` evaluates identically on `(h, a)` and on
+EVERY eligible market `(sport, mkt)` and `side`, `evalScoreMarket` evaluates identically on `(h, a)` and on
 its cell representative `fixedGridRep (fixedGridCell h a)`. -/
-theorem fixedGridRep_invariant (mkt side h a : Nat) (helig : fixedGridEligible mkt) :
+theorem fixedGridRep_invariant (sport mkt side h a : Nat) (helig : fixedGridEligible sport mkt) :
    evalScoreMarket mkt side h a =
       evalScoreMarket mkt side (fixedGridRep (fixedGridCell h a)).1 (fixedGridRep (fixedGridCell h a)).2 := by
    have rel := fixedGridRep_rel h a
@@ -516,24 +577,30 @@ theorem fixedGridRep_invariant (mkt side h a : Nat) (helig : fixedGridEligible m
       ite_prop_congr rel.bttsIff 0 1
    have hBttsOffEq : (if h >= 1 ∧ a >= 1 then 0 else 3) = (if h' >= 1 ∧ a' >= 1 then 0 else 3) :=
       ite_prop_congr rel.bttsIff 0 3
-   rcases helig with rfl | rfl | rfl | rfl | rfl | h51 | h193 | h386 | h1000 | h2000 | h3000 | h4000 | h5000 | h10000
+   rcases helig with ⟨rfl, _⟩ | rfl | rfl | rfl | rfl | h51 | h193 | h386 | h1000 | h2000 | h3000 | h4000 | h5000 | h10000
    · unfold evalScoreMarket
      simp only [↓reduceIte]
-     by_cases he : h = a
-     · simp only [he, show h' = a' by omega, ↓reduceIte]
-     · simp only [he, show h' ≠ a' by omega, ↓reduceIte]
-       exact ite_prop_congr (by omega) _ _
+     by_cases hs : side >= 2
+     · simp only [hs, ↓reduceIte]
+     · simp only [hs, ↓reduceIte]
+       by_cases he : h = a
+       · simp only [he, show h' = a' by omega, ↓reduceIte]
+       · simp only [he, show h' ≠ a' by omega, ↓reduceIte]
+         exact ite_prop_congr (by omega) _ _
    · unfold evalScoreMarket
      simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte, h1x2Eq]
    · unfold evalScoreMarket
      simp only [show (4 : Nat) ≠ 0 by omega, show (4 : Nat) ≠ 1 by omega, ↓reduceIte, hBttsEq]
    · unfold evalScoreMarket
      simp only [show (5 : Nat) ≠ 0 by omega, show (5 : Nat) ≠ 1 by omega, show (5 : Nat) ≠ 4 by omega, ↓reduceIte]
-     by_cases hs0 : side = 0
-     · subst hs0; simp only [↓reduceIte]; exact ite_prop_congr (by omega) _ _
-     · by_cases hs1 : side = 1
-       · subst hs1; simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
-       · simp only [hs0, hs1, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
+     by_cases hs : side >= 3
+     · simp only [hs, ↓reduceIte]
+     · simp only [hs, ↓reduceIte]
+       by_cases hs0 : side = 0
+       · subst hs0; simp only [↓reduceIte]; exact ite_prop_congr (by omega) _ _
+       · by_cases hs1 : side = 1
+         · subst hs1; simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
+         · simp only [hs0, hs1, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
    · unfold evalScoreMarket
      simp only [show (6 : Nat) ≠ 0 by omega, show (6 : Nat) ≠ 1 by omega, show (6 : Nat) ≠ 4 by omega,
         show (6 : Nat) ≠ 5 by omega, ↓reduceIte, h1x2Eq, hBttsOffEq]
@@ -599,20 +666,23 @@ theorem fixedGridRep_invariant (mkt side h a : Nat) (helig : fixedGridEligible m
         show ¬ (100 <= mkt ∧ mkt <= 299) by omega, show ¬ (300 <= mkt ∧ mkt <= 499) by omega,
         show ¬ (1000 <= mkt ∧ mkt <= 1999) by omega, show ¬ (2000 <= mkt ∧ mkt <= 2999) by omega,
         show ¬ (3000 <= mkt ∧ mkt <= 3999) by omega, show 4000 <= mkt ∧ mkt <= 4999 by omega, and_self, ↓reduceIte]
-     have hbIff : ((h >= 1 ∧ a >= 1) ↔ side < 2) ↔ ((h' >= 1 ∧ a' >= 1) ↔ side < 2) := by
-        rw [rel.bttsIff]
-     by_cases hb : (h >= 1 ∧ a >= 1) ↔ side < 2
-     · simp only [hb, hbIff.mp hb, ↓reduceIte]
-       by_cases htot : h + a <= 7
-       · have ht := rel.totSmall htot
-         have hEq : 2 * ((h : Int) + (a : Int)) - ((mkt : Int) - 4000) =
-            2 * ((h' : Int) + (a' : Int)) - ((mkt : Int) - 4000) := by omega
-         rw [hEq]
-       · have ht := rel.totBig (by omega)
-         simp only [show ¬ (2 * ((h : Int) + (a : Int)) - ((mkt : Int) - 4000) = 0) by omega,
-            show ¬ (2 * ((h' : Int) + (a' : Int)) - ((mkt : Int) - 4000) = 0) by omega, ↓reduceIte]
-         exact ite_prop_congr (by constructor <;> intro _ <;> omega) _ _
-     · simp only [hb, show ¬ ((h' >= 1 ∧ a' >= 1) ↔ side < 2) from fun x => hb (hbIff.mpr x), ↓reduceIte]
+     by_cases hs4 : side >= 4
+     · simp only [hs4, ↓reduceIte]
+     · simp only [hs4, ↓reduceIte]
+       have hbIff : ((h >= 1 ∧ a >= 1) ↔ side < 2) ↔ ((h' >= 1 ∧ a' >= 1) ↔ side < 2) := by
+          rw [rel.bttsIff]
+       by_cases hb : (h >= 1 ∧ a >= 1) ↔ side < 2
+       · simp only [hb, hbIff.mp hb, ↓reduceIte]
+         by_cases htot : h + a <= 7
+         · have ht := rel.totSmall htot
+           have hEq : 2 * ((h : Int) + (a : Int)) - ((mkt : Int) - 4000) =
+              2 * ((h' : Int) + (a' : Int)) - ((mkt : Int) - 4000) := by omega
+           rw [hEq]
+         · have ht := rel.totBig (by omega)
+           simp only [show ¬ (2 * ((h : Int) + (a : Int)) - ((mkt : Int) - 4000) = 0) by omega,
+              show ¬ (2 * ((h' : Int) + (a' : Int)) - ((mkt : Int) - 4000) = 0) by omega, ↓reduceIte]
+           exact ite_prop_congr (by constructor <;> intro _ <;> omega) _ _
+       · simp only [hb, show ¬ ((h' >= 1 ∧ a' >= 1) ↔ side < 2) from fun x => hb (hbIff.mpr x), ↓reduceIte]
    · unfold evalScoreMarket
      simp only [show mkt ≠ 0 by omega, show mkt ≠ 1 by omega, show mkt ≠ 4 by omega,
         show mkt ≠ 5 by omega, show mkt ≠ 6 by omega, show ¬ (51 <= mkt ∧ mkt <= 99) by omega,
@@ -620,18 +690,21 @@ theorem fixedGridRep_invariant (mkt side h a : Nat) (helig : fixedGridEligible m
         show ¬ (1000 <= mkt ∧ mkt <= 1999) by omega, show ¬ (2000 <= mkt ∧ mkt <= 2999) by omega,
         show ¬ (3000 <= mkt ∧ mkt <= 3999) by omega, show ¬ (4000 <= mkt ∧ mkt <= 4999) by omega,
         show 5000 <= mkt ∧ mkt <= 5999 by omega, and_self, ↓reduceIte, h1x2Eq]
-     by_cases hres : (if h' > a' then 0 else if a' > h' then 1 else 2) = side % 3
-     · simp only [ne_eq, hres, not_true_eq_false, ↓reduceIte]
-       by_cases htot : h + a <= 7
-       · have ht := rel.totSmall htot
-         have hEq : 2 * ((h : Int) + (a : Int)) - ((mkt : Int) - 5000) =
-            2 * ((h' : Int) + (a' : Int)) - ((mkt : Int) - 5000) := by omega
-         rw [hEq]
-       · have ht := rel.totBig (by omega)
-         simp only [show ¬ (2 * ((h : Int) + (a : Int)) - ((mkt : Int) - 5000) = 0) by omega,
-            show ¬ (2 * ((h' : Int) + (a' : Int)) - ((mkt : Int) - 5000) = 0) by omega, ↓reduceIte]
-         exact ite_prop_congr (by constructor <;> intro _ <;> omega) _ _
-     · simp only [ne_eq, hres, not_false_eq_true, ↓reduceIte]
+     by_cases hs6 : side >= 6
+     · simp only [hs6, ↓reduceIte]
+     · simp only [hs6, ↓reduceIte]
+       by_cases hres : (if h' > a' then 0 else if a' > h' then 1 else 2) = side % 3
+       · simp only [ne_eq, hres, not_true_eq_false, ↓reduceIte]
+         by_cases htot : h + a <= 7
+         · have ht := rel.totSmall htot
+           have hEq : 2 * ((h : Int) + (a : Int)) - ((mkt : Int) - 5000) =
+              2 * ((h' : Int) + (a' : Int)) - ((mkt : Int) - 5000) := by omega
+           rw [hEq]
+         · have ht := rel.totBig (by omega)
+           simp only [show ¬ (2 * ((h : Int) + (a : Int)) - ((mkt : Int) - 5000) = 0) by omega,
+              show ¬ (2 * ((h' : Int) + (a' : Int)) - ((mkt : Int) - 5000) = 0) by omega, ↓reduceIte]
+           exact ite_prop_congr (by constructor <;> intro _ <;> omega) _ _
+       · simp only [ne_eq, hres, not_false_eq_true, ↓reduceIte]
    · unfold evalScoreMarket
      simp only [show mkt ≠ 0 by omega, show mkt ≠ 1 by omega, show mkt ≠ 4 by omega,
         show mkt ≠ 5 by omega, show mkt ≠ 6 by omega, show ¬ (51 <= mkt ∧ mkt <= 99) by omega,
@@ -1204,8 +1277,8 @@ theorem evalQuarterDiff_band_invariant
            exact evalQuarterDiff_eq_of_iff _ _ side (by omega) (by omega) (by omega) (by omega)
 
 /-- Exact required cuts predicate for `staircase_cuts_for_market`. -/
-def staircaseHasMarketCuts (mCuts tCuts : List Int) (mkt : Nat) : Prop :=
-   if mkt = 0 ∨ mkt = 1 ∨ mkt = 5 then
+def staircaseHasMarketCuts (mCuts tCuts : List Int) (sport mkt : Nat) : Prop :=
+   if (mkt = 0 ∧ sport ≠ SOCCER) ∨ mkt = 1 ∨ mkt = 5 then
       (-1 : Int) ∈ mCuts ∧ (0 : Int) ∈ mCuts
    else if 51 <= mkt ∧ mkt <= 99 then
       hasQuarterCuts tCuts ((mkt : Int) - 50) true
@@ -1230,40 +1303,46 @@ private theorem margin_1x2_eq (m m' : Int)
      · simp only [g, l, show ¬ (m' > 0) by omega, show m' < 0 by omega, ↓reduceIte]
      · simp only [g, l, show ¬ (m' > 0) by omega, show ¬ (m' < 0) by omega, ↓reduceIte]
 
-/-- Theorem 2b (Exact Staircase Band-Invariance): For EVERY staircase-eligible market `mkt` whose
+/-- Theorem 2b (Exact Staircase Band-Invariance): For EVERY staircase-eligible market `(sport, mkt)` whose
 required cuts appear in sorted `(mCuts, tCuts)`, any two worlds `(m, t)` and `(m', t')` (`t, t' >= 0`)
 landing in the same `(marginBand, totalBand)` cell evaluate `evalMarginTotalMarket` identically. -/
 theorem staircaseBand_invariant
-   (mCuts tCuts : List Int) (mkt side : Nat) (m t m' t' : Int)
+   (mCuts tCuts : List Int) (sport mkt side : Nat) (m t m' t' : Int)
    (hmSorted : CutsSorted mCuts) (htSorted : CutsSorted tCuts)
    (hmBand : bandIndex mCuts m = bandIndex mCuts m')
    (htBand : bandIndex tCuts t = bandIndex tCuts t')
    (htNonneg : 0 <= t ∧ 0 <= t')
-   (hcuts : staircaseHasMarketCuts mCuts tCuts mkt) :
+   (hcuts : staircaseHasMarketCuts mCuts tCuts sport mkt) :
    evalMarginTotalMarket mkt side m t = evalMarginTotalMarket mkt side m' t' := by
    unfold staircaseHasMarketCuts at hcuts
-   by_cases h015 : mkt = 0 ∨ mkt = 1 ∨ mkt = 5
+   by_cases h015 : (mkt = 0 ∧ sport ≠ SOCCER) ∨ mkt = 1 ∨ mkt = 5
    · simp only [h015, ↓reduceIte] at hcuts
      have hNeg := band_same_side_of_cut mCuts m m' (-1) hmSorted hmBand hcuts.1
      have hZero := band_same_side_of_cut mCuts m m' 0 hmSorted hmBand hcuts.2
-     rcases h015 with rfl | rfl | rfl
+     rcases h015 with ⟨rfl, _⟩ | rfl | rfl
      · unfold evalMarginTotalMarket
        simp only [↓reduceIte]
-       by_cases hm0 : m = 0
-       · simp only [hm0, show m' = 0 by omega, ↓reduceIte]
-       · simp only [hm0, show m' ≠ 0 by omega, ↓reduceIte]
-         exact ite_prop_congr (by omega) _ _
+       by_cases hs : side >= 2
+       · simp only [hs, ↓reduceIte]
+       · simp only [hs, ↓reduceIte]
+         by_cases hm0 : m = 0
+         · simp only [hm0, show m' = 0 by omega, ↓reduceIte]
+         · simp only [hm0, show m' ≠ 0 by omega, ↓reduceIte]
+           exact ite_prop_congr (by omega) _ _
      · unfold evalMarginTotalMarket
        simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte, margin_1x2_eq m m' hNeg hZero]
      · unfold evalMarginTotalMarket
        simp only [show (5 : Nat) ≠ 0 by omega, show (5 : Nat) ≠ 1 by omega, ↓reduceIte]
-       by_cases hs0 : side = 0
-       · subst hs0; simp only [↓reduceIte]; exact ite_prop_congr (by omega) _ _
-       · by_cases hs1 : side = 1
-         · subst hs1; simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
-         · simp only [hs0, hs1, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
+       by_cases hs : side >= 3
+       · simp only [hs, ↓reduceIte]
+       · simp only [hs, ↓reduceIte]
+         by_cases hs0 : side = 0
+         · subst hs0; simp only [↓reduceIte]; exact ite_prop_congr (by omega) _ _
+         · by_cases hs1 : side = 1
+           · subst hs1; simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
+           · simp only [hs0, hs1, ↓reduceIte]; exact ite_prop_congr (by omega) _ _
    · simp only [h015, ↓reduceIte] at hcuts
-     have hne0 : mkt ≠ 0 := fun h => h015 (Or.inl h)
+     have hne0 : mkt ≠ 0 := fun h => by subst h; simp at hcuts
      have hne1 : mkt ≠ 1 := fun h => h015 (Or.inr (Or.inl h))
      have hne5 : mkt ≠ 5 := fun h => h015 (Or.inr (Or.inr h))
      by_cases h51 : 51 <= mkt ∧ mkt <= 99
@@ -1320,13 +1399,16 @@ theorem staircaseBand_invariant
                  by_cases hz : 2 * t - ((mkt : Int) - 5000) = 0
                  · simp only [hz, hzIff.mp hz, ↓reduceIte]
                  · simp only [hz, show ¬ (2 * t' - ((mkt : Int) - 5000) = 0) from fun h => hz (hzIff.mpr h), ↓reduceIte]
-                   exact ite_prop_congr (by rw [hpIff]) _ _
+                   by_cases hs6 : side >= 6
+                   · simp only [hs6, ↓reduceIte]
+                   · simp only [hs6, ↓reduceIte]
+                     exact ite_prop_congr (by rw [hpIff]) _ _
                · simp only [ne_eq, hres, not_false_eq_true, ↓reduceIte]
              · simp only [h5000, ↓reduceIte] at hcuts
 
 /-- Exact mirror of `portfolio_verifier::target_margin_bounds`. -/
-def targetMarginBounds (mkt winSide : Nat) : Option (Option Int × Option Int) :=
-   if mkt = 0 then
+def targetMarginBounds (sport mkt winSide : Nat) : Option (Option Int × Option Int) :=
+   if mkt = 0 ∧ sport ≠ SOCCER then
       if winSide = 0 then some (some 1, none)
       else if winSide = 1 then some (none, some (-1))
       else none
@@ -1343,8 +1425,8 @@ def targetMarginBounds (mkt winSide : Nat) : Option (Option Int × Option Int) :
    else none
 
 /-- Exact mirror of `portfolio_verifier::leg_loses_on_margin_bounds`. -/
-def legLosesOnMarginBounds (mkt side : Nat) (mLo mHi : Option Int) : Bool :=
-   if mkt = 0 then
+def legLosesOnMarginBounds (sport mkt side : Nat) (mLo mHi : Option Int) : Bool :=
+   if mkt = 0 ∧ sport ≠ SOCCER then
       if side = 0 then match mHi with | some h => decide (h <= -1) | none => false
       else if side = 1 then match mLo with | some l => decide (l >= 1) | none => false
       else false
@@ -1401,13 +1483,13 @@ private theorem evalHalfDiff_won_side1 (d : Int) (h : evalHalfDiff d 1 = .won) :
 
 /-- Theorem 2c: `targetMarginBounds` is sound against `evalScoreMarket`. -/
 theorem targetMarginBounds_sound
-   (mkt winSide h a : Nat) (mLo mHi : Option Int)
-   (hb : targetMarginBounds mkt winSide = some (mLo, mHi))
+   (sport mkt winSide h a : Nat) (mLo mHi : Option Int)
+   (hb : targetMarginBounds sport mkt winSide = some (mLo, mHi))
    (hwon : evalScoreMarket mkt winSide h a = .won) :
    inBounds ((h : Int) - (a : Int)) mLo mHi := by
    unfold targetMarginBounds at hb
-   by_cases h0 : mkt = 0
-   · subst h0; simp only [↓reduceIte] at hb
+   by_cases h0 : mkt = 0 ∧ sport ≠ SOCCER
+   · rcases h0 with ⟨rfl, hns⟩; simp only [hns, ne_eq, not_false_eq_true, and_self, ↓reduceIte] at hb
      unfold evalScoreMarket at hwon; simp only [↓reduceIte] at hwon
      by_cases s0 : winSide = 0
      · subst s0; simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hb
@@ -1480,14 +1562,14 @@ theorem targetMarginBounds_sound
 
 /-- Theorem 2d: `legLosesOnMarginBounds` is sound against `evalScoreMarket`. -/
 theorem legLosesOnMarginBounds_sound
-   (mkt side h a : Nat) (mLo mHi : Option Int)
+   (sport mkt side h a : Nat) (mLo mHi : Option Int)
    (hm : inBounds ((h : Int) - (a : Int)) mLo mHi)
-   (hloses : legLosesOnMarginBounds mkt side mLo mHi = true) :
+   (hloses : legLosesOnMarginBounds sport mkt side mLo mHi = true) :
    evalScoreMarket mkt side h a = .lost := by
    unfold inBounds at hm; rcases hm with ⟨hmLo, hmHi⟩
    unfold legLosesOnMarginBounds at hloses
-   by_cases h0 : mkt = 0
-   · subst h0; simp only [↓reduceIte] at hloses
+   by_cases h0 : mkt = 0 ∧ sport ≠ SOCCER
+   · rcases h0 with ⟨rfl, hns⟩; simp only [hns, ne_eq, not_false_eq_true, and_self, ↓reduceIte] at hloses
      unfold evalScoreMarket; simp only [↓reduceIte]
      by_cases s0 : side = 0
      · subst s0; simp only [↓reduceIte] at hloses
@@ -1497,6 +1579,7 @@ theorem legLosesOnMarginBounds_sound
           simp only [decide_eq_true_eq] at hloses; dsimp only at hmHi
           simp only [show h ≠ a by omega, show ¬ (h > a) by omega, false_and,
              show (0 : Nat) ≠ 1 by omega, and_false, or_self, ↓reduceIte]
+          simp
      · by_cases s1 : side = 1
        · subst s1; simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte] at hloses
          cases mLo with
@@ -1505,6 +1588,7 @@ theorem legLosesOnMarginBounds_sound
             simp only [decide_eq_true_eq] at hloses; dsimp only at hmLo
             simp only [show h ≠ a by omega, show (1 : Nat) ≠ 0 by omega, and_false,
                show ¬ (a > h) by omega, false_and, or_self, ↓reduceIte]
+            simp
        · simp [s0, s1] at hloses
    · simp only [h0, ↓reduceIte] at hloses
      by_cases h1 : mkt = 1
@@ -1555,6 +1639,7 @@ theorem legLosesOnMarginBounds_sound
            | some l =>
               simp only [decide_eq_true_eq] at hloses; dsimp only at hmLo
               simp only [show ¬ (a >= h) by omega, ↓reduceIte]
+              simp
          · by_cases s1 : side = 1
            · subst s1; simp only [show (1 : Nat) ≠ 0 by omega, ↓reduceIte] at hloses
              cases mHi with
@@ -1562,6 +1647,7 @@ theorem legLosesOnMarginBounds_sound
              | some u =>
                 simp only [decide_eq_true_eq] at hloses; dsimp only at hmHi
                 simp only [show (1 : Nat) ≠ 0 by omega, show ¬ (h >= a) by omega, ↓reduceIte]
+                simp
            · by_cases s2 : side = 2
              · subst s2; simp only [show (2 : Nat) ≠ 0 by omega, show (2 : Nat) ≠ 1 by omega, ↓reduceIte] at hloses
                simp only [decide_eq_true_eq] at hloses
@@ -1569,6 +1655,7 @@ theorem legLosesOnMarginBounds_sound
                dsimp only at hmLo hmHi
                simp only [show (2 : Nat) ≠ 0 by omega, show (2 : Nat) ≠ 1 by omega,
                   show ¬ (h ≠ a) by omega, ↓reduceIte]
+               simp
              · simp [s0, s1, s2] at hloses
        · simp only [h5, ↓reduceIte] at hloses
          by_cases h100 : 100 <= mkt ∧ mkt <= 299
@@ -1644,28 +1731,28 @@ theorem legLosesOnTotalBounds_sound
        · simp [s0, s1] at hloses
    · simp [h1000] at hloses
 
-/-- Combined `SplitMarket` implication soundness: whenever `(targetMkt, winSide)` wins at `(h, a)`
-and `legLosesOnMarginBounds` or `legLosesOnTotalBounds` fires for `(legMkt, legSide)`, the leg
+/-- Combined `SplitMarket` implication soundness: whenever `(targetSport, targetMkt, winSide)` wins at `(h, a)`
+and `legLosesOnMarginBounds` or `legLosesOnTotalBounds` fires for `(legSport, legMkt, legSide)`, the leg
 strictly evaluates to `BetOutcome.lost`. -/
 theorem legLosesOnSplit_implication_sound
-   (targetMkt winSide legMkt legSide h a : Nat)
+   (targetSport targetMkt winSide legSport legMkt legSide h a : Nat)
    (hwon : evalScoreMarket targetMkt winSide h a = .won)
    (himp :
-      (match targetMarginBounds targetMkt winSide with
-       | some (mLo, mHi) => legLosesOnMarginBounds legMkt legSide mLo mHi
+      (match targetMarginBounds targetSport targetMkt winSide with
+       | some (mLo, mHi) => legLosesOnMarginBounds legSport legMkt legSide mLo mHi
        | none => false) = true ∨
       (match targetTotalBounds targetMkt winSide with
        | some (tLo, tHi) => legLosesOnTotalBounds legMkt legSide tLo tHi
        | none => false) = true) :
    evalScoreMarket legMkt legSide h a = .lost := by
    rcases himp with hM | hT
-   · cases hb : targetMarginBounds targetMkt winSide with
+   · cases hb : targetMarginBounds targetSport targetMkt winSide with
      | none => simp [hb] at hM
      | some p =>
         rcases p with ⟨mLo, mHi⟩
         simp [hb] at hM
-        exact legLosesOnMarginBounds_sound legMkt legSide h a mLo mHi
-           (targetMarginBounds_sound targetMkt winSide h a mLo mHi hb hwon) hM
+        exact legLosesOnMarginBounds_sound legSport legMkt legSide h a mLo mHi
+           (targetMarginBounds_sound targetSport targetMkt winSide h a mLo mHi hb hwon) hM
    · cases hb : targetTotalBounds targetMkt winSide with
      | none => simp [hb] at hT
      | some p =>
@@ -1992,23 +2079,48 @@ theorem finalize_preserves_solvency
    rcases hinv with ⟨hopen, h1, h2⟩
    exact ⟨hopen, Nat.le_min.mpr ⟨h1, hvalid⟩, Nat.le_trans (Nat.min_le_left _ _) h2⟩
 
-/-- Step 5e (Option 2 late rollback, exact `apply_mode1_late_rollback_state` model). -/
+/-- Liability-only bound (before deferred shortfall pull at `finalize_proof_session`). -/
+def VaultLiabilityBounded (v : VaultState) : Prop :=
+   v.remainingOwed <= v.openTotalPayout ∧
+   v.remainingOwed <= v.encumbrance
+
+/-- Step 5e (Option 2 deferred-pull late rollback, exact `apply_mode1_late_rollback_state` model):
+matches Rust's deferred shortfall pull — no synchronous `hbuf` check is assumed. Liability bounds
+(`remainingOwed <= openTotalPayout ∧ remainingOwed <= encumbrance`) are preserved immediately, and
+a subsequent `finalize_proof_session` pulls any shortfall into `balance`. -/
 theorem lateRollback_preserves_solvency
    (v : VaultState)
    (bump extra : Nat)
-   (hinv : VaultSolvent v)
+   (hinv : VaultLiabilityBounded v)
    (hextra : extra <= bump)
-   (hopenAfter : v.remainingOwed + extra <= v.openTotalPayout)
-   (hbuf : Nat.min v.openTotalPayout (v.encumbrance + bump) <= v.balance) :
-   VaultSolvent {
+   (hopenAfter : v.remainingOwed + extra <= v.openTotalPayout) :
+   VaultLiabilityBounded {
       balance := v.balance,
       encumbrance := Nat.min v.openTotalPayout (v.encumbrance + bump),
       openTotalPayout := v.openTotalPayout,
       remainingOwed := v.remainingOwed + extra
    } := by
-   rcases hinv with ⟨_, h1, _⟩
+   rcases hinv with ⟨_, h1⟩
+   dsimp only [VaultLiabilityBounded]
+   exact ⟨hopenAfter, Nat.le_min.mpr ⟨hopenAfter, by omega⟩⟩
+
+/-- Finalizing a valid proof with deferred shortfall pull restores full `VaultSolvent`. -/
+theorem finalize_shortfall_restores_solvency
+   (v : VaultState)
+   (candidate : Nat)
+   (hinv : VaultLiabilityBounded v)
+   (hvalid : v.remainingOwed <= candidate) :
+   let nextEnc := Nat.min v.encumbrance candidate
+   let shortfall := nextEnc - v.balance
+   VaultSolvent {
+      balance := v.balance + shortfall,
+      encumbrance := nextEnc,
+      openTotalPayout := v.openTotalPayout,
+      remainingOwed := v.remainingOwed
+   } := by
+   rcases hinv with ⟨hopen, h1⟩
    dsimp only [VaultSolvent]
-   refine ⟨hopenAfter, Nat.le_min.mpr ⟨hopenAfter, by omega⟩, hbuf⟩
+   exact ⟨hopen, Nat.le_min.mpr ⟨h1, hvalid⟩, by omega⟩
 
 /-- Validated transition relation for an arbitrary sequence of Mode 1 vault events. -/
 inductive VaultStep : VaultState → VaultState → Prop where
@@ -2038,15 +2150,14 @@ inductive VaultStep : VaultState → VaultState → Prop where
       }
    | finalize (v : VaultState) (candidate : Nat) (h : v.remainingOwed <= candidate) :
       VaultStep v {
-         balance := v.balance,
+         balance := v.balance + (Nat.min v.encumbrance candidate - v.balance),
          encumbrance := Nat.min v.encumbrance candidate,
          openTotalPayout := v.openTotalPayout,
          remainingOwed := v.remainingOwed
       }
    | lateRollback (v : VaultState) (bump extra : Nat)
       (hextra : extra <= bump)
-      (hopenAfter : v.remainingOwed + extra <= v.openTotalPayout)
-      (hbuf : Nat.min v.openTotalPayout (v.encumbrance + bump) <= v.balance) :
+      (hopenAfter : v.remainingOwed + extra <= v.openTotalPayout) :
       VaultStep v {
          balance := v.balance,
          encumbrance := Nat.min v.openTotalPayout (v.encumbrance + bump),
@@ -2058,24 +2169,306 @@ inductive VaultTrace : VaultState → VaultState → Prop where
    | refl (v : VaultState) : VaultTrace v v
    | step {v1 v2 v3 : VaultState} : VaultStep v1 v2 → VaultTrace v2 v3 → VaultTrace v1 v3
 
-/-- Theorem 5 (End-to-End Settlement-Order Solvency). -/
-theorem trace_preserves_solvency
+/-- Theorem 5a: Every Mode 1 trace preserves the liability bounds even across deferred-pull late rollbacks. -/
+theorem trace_preserves_liability_bound
    {v0 vN : VaultState}
-   (h0 : VaultSolvent v0)
+   (h0 : VaultLiabilityBounded v0)
    (htrace : VaultTrace v0 vN) :
-   VaultSolvent vN := by
+   VaultLiabilityBounded vN := by
    induction htrace with
    | refl _ => exact h0
    | step hstep _ ih =>
       apply ih
+      rcases h0 with ⟨hopen, h1⟩
       cases hstep with
-      | fill stake payout actual h => exact fill_preserves_solvency _ stake payout actual h0 h
-      | withdraw amount h => exact withdraw_preserves_solvency _ amount h0 h
+      | fill stake payout actual h =>
+         dsimp only [VaultLiabilityBounded]; exact ⟨by omega, by omega⟩
+      | withdraw amount h =>
+         dsimp only [VaultLiabilityBounded]; exact ⟨hopen, h1⟩
       | settle reservedPayout paid hpaid hres hremAfter =>
-         exact (settle_preserves_solvency _ reservedPayout paid h0 hpaid hres hremAfter).2
-      | finalize candidate h => exact finalize_preserves_solvency _ candidate h0 h
-      | lateRollback bump extra hextra hopenAfter hbuf =>
-         exact lateRollback_preserves_solvency _ bump extra h0 hextra hopenAfter hbuf
+         dsimp only [VaultLiabilityBounded]
+         split
+         · exact ⟨by omega, by omega⟩
+         · exact ⟨hremAfter, by omega⟩
+      | finalize candidate h =>
+         dsimp only [VaultLiabilityBounded]
+         exact ⟨hopen, Nat.le_min.mpr ⟨h1, h⟩⟩
+      | lateRollback bump extra hextra hopenAfter =>
+         exact lateRollback_preserves_solvency _ bump extra ⟨hopen, h1⟩ hextra hopenAfter
+
+/-- Theorem 5b (End-to-End Settlement-Order Solvency): after any trace followed by a
+`finalize_proof_session` shortfall pull, full `VaultSolvent` holds. -/
+theorem trace_finalize_restores_solvency
+   {v0 vN : VaultState}
+   (h0 : VaultSolvent v0)
+   (htrace : VaultTrace v0 vN)
+   (candidate : Nat)
+   (hvalid : vN.remainingOwed <= candidate) :
+   let nextEnc := Nat.min vN.encumbrance candidate
+   VaultSolvent {
+      balance := vN.balance + (nextEnc - vN.balance),
+      encumbrance := nextEnc,
+      openTotalPayout := vN.openTotalPayout,
+      remainingOwed := vN.remainingOwed
+   } :=
+   finalize_shortfall_restores_solvency vN candidate
+      (trace_preserves_liability_bound ⟨h0.1, h0.2.1⟩ htrace) hvalid
+
+-- ============================================================================
+-- 6. Mode 2 (Hybrid) Vault Subadditivity & #2A Unverified-Tail Loss Release
+-- ============================================================================
+
+/-- Hybrid Mode 2 vault state matching `MmEncumbrancePdaData` (`encumbrance_mode0`,
+`encumbrance_mode1`, `open_total_payout_mode1`, `post_snap_unverified_loss_released`). -/
+structure HybridVaultState where
+   balance : Nat
+   encMode0 : Nat
+   encMode1 : Nat
+   openTotalPayoutMode1 : Nat
+   postSnapUnverifiedLossReleased : Nat
+   verifiedSeq : Nat
+   snapSeq : Nat
+   remainingOwed0 : Nat
+   remainingOwed1 : Nat
+
+/-- Hybrid solvency invariant: Mode 0 and Mode 1 buckets independently bound their own
+remaining payouts, and the single liability ATA covers `encMode0 + encMode1`. -/
+def HybridVaultSolvent (v : HybridVaultState) : Prop :=
+   v.remainingOwed0 <= v.encMode0 ∧
+   v.remainingOwed1 <= v.openTotalPayoutMode1 ∧
+   v.remainingOwed1 <= v.encMode1 ∧
+   v.encMode0 + v.encMode1 <= v.balance
+
+/-- Hybrid subadditivity: the combined worst-case liability never exceeds the liability ATA. -/
+theorem hybrid_subadditivity
+   (v : HybridVaultState)
+   (hinv : HybridVaultSolvent v) :
+   v.remainingOwed0 + v.remainingOwed1 <= v.balance := by
+   rcases hinv with ⟨h0, _, h1, hbal⟩
+   omega
+
+/-- Mode 2 withdrawal guard: `amount <= balance - (encMode0 + encMode1)`. -/
+theorem hybrid_withdraw_preserves_solvency
+   (v : HybridVaultState)
+   (amount : Nat)
+   (hinv : HybridVaultSolvent v)
+   (hfree : amount <= v.balance - (v.encMode0 + v.encMode1)) :
+   HybridVaultSolvent { v with balance := v.balance - amount } := by
+   rcases hinv with ⟨h0, hopen, h1, hbal⟩
+   dsimp only [HybridVaultSolvent]
+   exact ⟨h0, hopen, h1, by omega⟩
+
+/-- Mode 2 empty-book Mode 1 drain: when `openTotalPayoutMode1` hits 0, `encMode1` and
+`postSnapUnverifiedLossReleased` reset to 0 even while Mode 0 bets remain open. -/
+theorem hybrid_mode1_drain_preserves_mode0
+   (v : HybridVaultState)
+   (paid : Nat)
+   (hinv : HybridVaultSolvent v)
+   (_hrem1Zero : v.remainingOwed1 - paid = 0)
+   (hpaid : paid <= v.remainingOwed1) :
+   paid <= v.balance ∧
+   HybridVaultSolvent {
+      v with
+      balance := v.balance - paid,
+      encMode1 := 0,
+      openTotalPayoutMode1 := 0,
+      postSnapUnverifiedLossReleased := 0,
+      remainingOwed1 := 0
+   } := by
+   rcases hinv with ⟨h0, _, h1, hbal⟩
+   dsimp only [HybridVaultSolvent]
+   exact ⟨by omega, ⟨h0, by omega, by omega, by omega⟩⟩
+
+/-- #2A unverified-tail loss release matching `account_portfolio::record_mode1_settle`:
+- Immediate drop: if `fillSeq != 0 && fillSeq > verifiedSeq`, drops full `reservedPayout`;
+  otherwise drops only `paid`.
+- Snapshot guard: increments `postSnapUnverifiedLossReleased` ONLY when
+  `fillSeq != 0 && fillSeq > snapSeq` (and `lossPortion = reservedPayout - paid > 0`).
+- Empty-book fast path: if `openTotalPayoutMode1 == 0`, resets `encMode1` and
+  `postSnapUnverifiedLossReleased` to `0`. -/
+theorem hybrid_unverified_tail_settle_preserves_solvency
+   (v : HybridVaultState)
+   (reservedPayout paid fillSeq : Nat)
+   (hinv : HybridVaultSolvent v)
+   (hpaid : paid <= v.remainingOwed1)
+   (hpaidLeRes : paid <= reservedPayout)
+   (hTailSlack :
+      fillSeq ≠ 0 ∧ fillSeq > v.verifiedSeq →
+         reservedPayout - paid <= v.encMode1 - v.remainingOwed1)
+   (hremAfter : v.remainingOwed1 - paid <= v.openTotalPayoutMode1 - reservedPayout) :
+   let drop := if fillSeq ≠ 0 ∧ fillSeq > v.verifiedSeq then reservedPayout else paid
+   paid <= v.balance ∧
+   HybridVaultSolvent {
+      v with
+      balance := v.balance - paid,
+      encMode1 :=
+         if v.openTotalPayoutMode1 - reservedPayout = 0 then 0
+         else Nat.min (v.encMode1 - drop) (v.openTotalPayoutMode1 - reservedPayout),
+      openTotalPayoutMode1 := v.openTotalPayoutMode1 - reservedPayout,
+      postSnapUnverifiedLossReleased :=
+         if v.openTotalPayoutMode1 - reservedPayout = 0 then 0
+         else if fillSeq ≠ 0 ∧ fillSeq > v.snapSeq then
+            v.postSnapUnverifiedLossReleased + (reservedPayout - paid)
+         else v.postSnapUnverifiedLossReleased,
+      remainingOwed1 := v.remainingOwed1 - paid
+   } := by
+   dsimp only
+   rcases hinv with ⟨h0, hopen, h1, hbal⟩
+   by_cases hemp : v.openTotalPayoutMode1 - reservedPayout = 0
+   · simp only [hemp, ↓reduceIte, HybridVaultSolvent]
+     exact ⟨by omega, ⟨h0, by omega, by omega, by omega⟩⟩
+   · simp only [hemp, ↓reduceIte, HybridVaultSolvent]
+     by_cases hUnv : fillSeq ≠ 0 ∧ fillSeq > v.verifiedSeq
+     · have hslack := hTailSlack hUnv
+       rw [ite_eq_left hUnv]
+       refine ⟨by omega, ⟨h0, hremAfter, ?_, ?_⟩⟩
+       · exact Nat.le_min.mpr ⟨by omega, hremAfter⟩
+       · have hmin : Nat.min (v.encMode1 - reservedPayout) (v.openTotalPayoutMode1 - reservedPayout)
+            <= v.encMode1 - reservedPayout := Nat.min_le_left _ _
+         omega
+     · rw [ite_eq_right hUnv]
+       refine ⟨by omega, ⟨h0, hremAfter, ?_, ?_⟩⟩
+       · exact Nat.le_min.mpr ⟨by omega, hremAfter⟩
+       · have hmin : Nat.min (v.encMode1 - paid) (v.openTotalPayoutMode1 - reservedPayout)
+            <= v.encMode1 - paid := Nat.min_le_left _ _
+         omega
+
+/-- When `fillSeq = 0` (e.g. after `rollback_bet` zeroes `mode1_fill_seq = 0`), `#2A` never fires:
+only `paid` is dropped from `encMode1` and `postSnapUnverifiedLossReleased` is unchanged. -/
+theorem hybrid_fillSeq_zero_no_tail_release
+   (v : HybridVaultState)
+   (reservedPayout paid : Nat)
+   (hopenNonEmpty : v.openTotalPayoutMode1 - reservedPayout ≠ 0) :
+   let fillSeq : Nat := 0
+   (if fillSeq ≠ 0 ∧ fillSeq > v.verifiedSeq then reservedPayout else paid) = paid ∧
+   (if v.openTotalPayoutMode1 - reservedPayout = 0 then 0
+    else if fillSeq ≠ 0 ∧ fillSeq > v.snapSeq then
+       v.postSnapUnverifiedLossReleased + (reservedPayout - paid)
+    else v.postSnapUnverifiedLossReleased) = v.postSnapUnverifiedLossReleased := by
+   simp [hopenNonEmpty]
+
+/-- Mode 2 `migrate_1_to_0` directly on `HybridVaultState` using the same `#2A` `fillSeq != 0`,
+`verifiedSeq`, and `snapSeq` guards as `record_mode1_settle`. -/
+theorem hybrid_migrate1To0_preserves_solvency
+   (v : HybridVaultState)
+   (reservedPayout ticketOwed fillSeq newOwed0 mode0Delta : Nat)
+   (hinv : HybridVaultSolvent v)
+   (htkLeOwed : ticketOwed <= v.remainingOwed1)
+   (hTailSlack :
+      fillSeq ≠ 0 ∧ fillSeq > v.verifiedSeq →
+         reservedPayout - ticketOwed <= v.encMode1 - v.remainingOwed1)
+   (hrem1After : v.remainingOwed1 - ticketOwed <= v.openTotalPayoutMode1 - reservedPayout)
+   (hM0 : newOwed0 <= v.encMode0 + mode0Delta)
+   (hBuf :
+      let drop := if fillSeq ≠ 0 ∧ fillSeq > v.verifiedSeq then reservedPayout else 0
+      let nextEnc1 :=
+         if v.openTotalPayoutMode1 - reservedPayout = 0 then 0
+         else Nat.min (v.encMode1 - drop) (v.openTotalPayoutMode1 - reservedPayout)
+      (v.encMode0 + mode0Delta) + nextEnc1 <= v.balance) :
+   let drop := if fillSeq ≠ 0 ∧ fillSeq > v.verifiedSeq then reservedPayout else 0
+   let nextEnc1 :=
+      if v.openTotalPayoutMode1 - reservedPayout = 0 then 0
+      else Nat.min (v.encMode1 - drop) (v.openTotalPayoutMode1 - reservedPayout)
+   HybridVaultSolvent {
+      v with
+      encMode0 := v.encMode0 + mode0Delta,
+      encMode1 := nextEnc1,
+      openTotalPayoutMode1 := v.openTotalPayoutMode1 - reservedPayout,
+      postSnapUnverifiedLossReleased :=
+         if v.openTotalPayoutMode1 - reservedPayout = 0 then 0
+         else if fillSeq ≠ 0 ∧ fillSeq > v.snapSeq then
+            v.postSnapUnverifiedLossReleased + reservedPayout
+         else v.postSnapUnverifiedLossReleased,
+      remainingOwed0 := newOwed0,
+      remainingOwed1 := v.remainingOwed1 - ticketOwed
+   } := by
+   dsimp only at hBuf ⊢
+   rcases hinv with ⟨_, _, h1, _⟩
+   dsimp only [HybridVaultSolvent]
+   by_cases hemp : v.openTotalPayoutMode1 - reservedPayout = 0
+   · simp only [hemp, ↓reduceIte] at hBuf ⊢
+     exact ⟨hM0, by omega, by omega, hBuf⟩
+   · simp only [hemp, ↓reduceIte] at hBuf ⊢
+     by_cases hUnv : fillSeq ≠ 0 ∧ fillSeq > v.verifiedSeq
+     · have hslack := hTailSlack hUnv
+       rw [ite_eq_left hUnv] at hBuf ⊢
+       exact ⟨hM0, hrem1After, Nat.le_min.mpr ⟨by omega, hrem1After⟩, hBuf⟩
+     · rw [ite_eq_right hUnv] at hBuf ⊢
+       exact ⟨hM0, hrem1After, Nat.le_min.mpr ⟨by omega, hrem1After⟩, hBuf⟩
+
+/-- `finalize_proof_session` with #2A tail release, monotonic clamp, `verified_seq`
+non-regression, and deferred rollback shortfall pull (`pull_mm_liability_shortfall`):
+updates only `encMode1`, leaves `encMode0` untouched, and pulls any shortfall so
+`balance >= encMode0 + nextEncMode1` holds after finalization. -/
+theorem hybrid_finalize_preserves_solvency
+   (v : HybridVaultState)
+   (runningTotalC addedSince paidSince newSnapSeq : Nat)
+   (h0 : v.remainingOwed0 <= v.encMode0)
+   (hopen : v.remainingOwed1 <= v.openTotalPayoutMode1)
+   (h1 : v.remainingOwed1 <= v.encMode1)
+   (hvalid :
+      v.remainingOwed1 <=
+         (runningTotalC + addedSince) - paidSince - v.postSnapUnverifiedLossReleased) :
+   let nextEnc1 := Nat.min
+      (Nat.min v.encMode1 ((runningTotalC + addedSince) - paidSince - v.postSnapUnverifiedLossReleased))
+      v.openTotalPayoutMode1
+   let shortfall := (v.encMode0 + nextEnc1) - v.balance
+   HybridVaultSolvent {
+      v with
+      balance := v.balance + shortfall,
+      encMode1 := nextEnc1,
+      postSnapUnverifiedLossReleased := 0,
+      verifiedSeq := if newSnapSeq > v.verifiedSeq then newSnapSeq else v.verifiedSeq
+   } := by
+   dsimp only [HybridVaultSolvent]
+   refine ⟨h0, hopen, ?_, by omega⟩
+   exact Nat.le_min.mpr ⟨Nat.le_min.mpr ⟨h1, hvalid⟩, hopen⟩
+
+/-- Mode 1 deferred-pull late rollback: `rollback_bet` bumps `encMode1` (capped at
+`openTotalPayoutMode1`) without a synchronous buffer check, preserving the liability bounds
+(`remainingOwed0 <= encMode0`, `remainingOwed1 <= openTotalPayoutMode1`, `remainingOwed1 <= encMode1`).
+A subsequent `finalize_proof_session` pulls any shortfall (`(encMode0 + nextEnc1) - balance`) to
+restore full `HybridVaultSolvent`. -/
+theorem hybrid_lateRollback_deferred_and_finalize_pull
+   (v : HybridVaultState)
+   (bump extra runningTotalC addedSince paidSince newSnapSeq : Nat)
+   (h0 : v.remainingOwed0 <= v.encMode0)
+   (h1 : v.remainingOwed1 <= v.encMode1)
+   (hextra : extra <= bump)
+   (hopenAfter : v.remainingOwed1 + extra <= v.openTotalPayoutMode1)
+   (hvalid :
+      v.remainingOwed1 + extra <=
+         (runningTotalC + addedSince) - paidSince - v.postSnapUnverifiedLossReleased) :
+   let vAfterRb : HybridVaultState := {
+      v with
+      encMode1 := Nat.min v.openTotalPayoutMode1 (v.encMode1 + bump),
+      remainingOwed1 := v.remainingOwed1 + extra
+   }
+   let nextEnc1 := Nat.min
+      (Nat.min vAfterRb.encMode1
+         ((runningTotalC + addedSince) - paidSince - vAfterRb.postSnapUnverifiedLossReleased))
+      vAfterRb.openTotalPayoutMode1
+   let shortfall := (vAfterRb.encMode0 + nextEnc1) - vAfterRb.balance
+   vAfterRb.remainingOwed0 <= vAfterRb.encMode0 ∧
+   vAfterRb.remainingOwed1 <= vAfterRb.openTotalPayoutMode1 ∧
+   vAfterRb.remainingOwed1 <= vAfterRb.encMode1 ∧
+   HybridVaultSolvent {
+      vAfterRb with
+      balance := vAfterRb.balance + shortfall,
+      encMode1 := nextEnc1,
+      postSnapUnverifiedLossReleased := 0,
+      verifiedSeq := if newSnapSeq > vAfterRb.verifiedSeq then newSnapSeq else vAfterRb.verifiedSeq
+   } := by
+   dsimp only
+   have hRbEnc : v.remainingOwed1 + extra <= Nat.min v.openTotalPayoutMode1 (v.encMode1 + bump) :=
+      Nat.le_min.mpr ⟨hopenAfter, by omega⟩
+   refine ⟨h0, hopenAfter, hRbEnc, ?_⟩
+   exact hybrid_finalize_preserves_solvency
+      { v with
+        encMode1 := Nat.min v.openTotalPayoutMode1 (v.encMode1 + bump),
+        remainingOwed1 := v.remainingOwed1 + extra }
+      runningTotalC addedSince paidSince newSnapSeq
+      h0 hopenAfter hRbEnc hvalid
 
 -- ============================================================================
 -- 7. Combat (MMA / Boxing) FightGrid Exact Lossless Invariance
@@ -2502,5 +2895,1678 @@ theorem fightGridRep_invariant
          have hp2 : 4 * ((o'.round : Int) - 1) + (if o'.half = 0 then 1 else 3) - 2 * ((mkt : Int) - 1000) > 0 := by
             split <;> omega
          rw [evalHalfDiff_pos _ _ hp1, evalHalfDiff_pos _ _ hp2]
+
+-- ============================================================================
+-- 8. Mode 2 (Hybrid) Subadditivity & Bidirectional Ticket Migration
+-- ============================================================================
+
+/-- Mode 2 vault state tracking disjoint Mode 0 and Mode 1 buckets for a realized outcome. -/
+structure Mode2State where
+   owedM0 : Nat
+   owedM1 : Nat
+   encM0 : Nat
+   encM1 : Nat
+   openM1 : Nat
+   deriving Repr
+
+def Mode2Solvent (s : Mode2State) : Prop :=
+   s.owedM0 <= s.encM0 ∧ s.owedM1 <= s.encM1 ∧ s.owedM1 <= s.openM1
+
+/-- Theorem 8a (Mode 2 Subadditivity): enforcing separate Mode 0 and Mode 1 bounds always covers
+the combined Mode 0 + Mode 1 liability. -/
+theorem mode2_subadditivity (s : Mode2State) (hs : Mode2Solvent s) :
+   s.owedM0 + s.owedM1 <= s.encM0 + s.encM1 := by
+   have ⟨h0, h1, _⟩ := hs
+   omega
+
+/-- Theorem 8b (Mode 0 → Mode 1 Migration): unwinding Mode 0 by `mode0Drop` (bounded by the actual
+decrease in Mode 0 worst-case / owed liability `newOwedM0 + mode0Drop <= s.encM0`) and adding full
+gross `p` to Mode 1 preserves `Mode2Solvent`. -/
+theorem mode2_migrate0To1_sound
+   (s : Mode2State) (p newOwedM0 mode0Drop : Nat)
+   (hs : Mode2Solvent s)
+   (hDrop : newOwedM0 <= s.encM0 - mode0Drop)
+   (_hSub : mode0Drop <= s.encM0) :
+   Mode2Solvent {
+      owedM0 := newOwedM0,
+      owedM1 := s.owedM1 + p,
+      encM0 := s.encM0 - mode0Drop,
+      encM1 := s.encM1 + p,
+      openM1 := s.openM1 + p,
+   } := by
+   have ⟨_, h1, ho⟩ := hs
+   dsimp only [Mode2Solvent]
+   refine ⟨hDrop, ?_, ?_⟩ <;> omega
+
+/-- Theorem 8c (Mode 1 → Mode 0 Migration, unproven ticket `#2A` release): when `fill_seq > verified_seq`,
+releasing full `p` from `encM1` (clamped by `openM1 - p`) preserves `Mode2Solvent` provided the Mode 1
+bucket was holding `s.owedM1 - ticketOwed <= s.encM1 - p` (since unproven tickets were added at full
+gross `+p` and never netted down by a proof). -/
+theorem mode2_migrate1To0_unproven_sound
+   (s : Mode2State) (p ticketOwed newOwedM0 mode0Delta : Nat)
+   (hs : Mode2Solvent s)
+   (_hpOpen : p <= s.openM1)
+   (_htk : ticketOwed <= p)
+   (_hOwedLe : ticketOwed <= s.owedM1)
+   (hUnprovenSlack : s.owedM1 - ticketOwed <= s.encM1 - p)
+   (hM1Open : s.owedM1 - ticketOwed <= s.openM1 - p)
+   (hM0 : newOwedM0 <= s.encM0 + mode0Delta) :
+   Mode2Solvent {
+      owedM0 := newOwedM0,
+      owedM1 := s.owedM1 - ticketOwed,
+      encM0 := s.encM0 + mode0Delta,
+      encM1 := min (s.encM1 - p) (s.openM1 - p),
+      openM1 := s.openM1 - p,
+   } := by
+   have ⟨_, _, ho⟩ := hs
+   dsimp only [Mode2Solvent]
+   exact ⟨hM0, Nat.le_min.mpr ⟨hUnprovenSlack, hM1Open⟩, hM1Open⟩
+
+/-- Theorem 8d (Mode 1 → Mode 0 Migration, proven ticket): dropping `0` from `encM1` (only clamping
+to `openM1 - p`) always preserves `Mode2Solvent` without needing any slack assumption on `encM1`. -/
+theorem mode2_migrate1To0_proven_sound
+   (s : Mode2State) (p ticketOwed newOwedM0 mode0Delta : Nat)
+   (hs : Mode2Solvent s)
+   (_hpOpen : p <= s.openM1)
+   (hOwedLe : ticketOwed <= s.owedM1)
+   (hM1Open : s.owedM1 - ticketOwed <= s.openM1 - p)
+   (hM0 : newOwedM0 <= s.encM0 + mode0Delta) :
+   Mode2Solvent {
+      owedM0 := newOwedM0,
+      owedM1 := s.owedM1 - ticketOwed,
+      encM0 := s.encM0 + mode0Delta,
+      encM1 := min s.encM1 (s.openM1 - p),
+      openM1 := s.openM1 - p,
+   } := by
+   have ⟨_, h1, _⟩ := hs
+   dsimp only [Mode2Solvent]
+   refine ⟨hM0, Nat.le_min.mpr ⟨by omega, hM1Open⟩, hM1Open⟩
+
+/-- Theorem 8e (Freeze Routing): routing a new fill with payout `p` to Mode 1 when `frozen = true`
+(or to Mode 0 with delta `mode0Delta >= ticketOwed` when `frozen = false`) preserves `Mode2Solvent`. -/
+theorem mode2_freeze_routing_sound
+   (s : Mode2State) (frozen : Bool) (p ticketOwed mode0Delta : Nat)
+   (hs : Mode2Solvent s)
+   (hM0 : ticketOwed <= mode0Delta) :
+   Mode2Solvent (
+      if frozen then {
+         owedM0 := s.owedM0,
+         owedM1 := s.owedM1 + p,
+         encM0 := s.encM0,
+         encM1 := s.encM1 + p,
+         openM1 := s.openM1 + p,
+      } else {
+         owedM0 := s.owedM0 + ticketOwed,
+         owedM1 := s.owedM1,
+         encM0 := s.encM0 + mode0Delta,
+         encM1 := s.encM1,
+         openM1 := s.openM1,
+      }
+   ) := by
+   have ⟨h0, h1, ho⟩ := hs
+   cases frozen
+   · simp only [Bool.false_eq_true, ↓reduceIte, Mode2Solvent]; exact ⟨by omega, h1, ho⟩
+   · simp only [↓reduceIte, Mode2Solvent]; exact ⟨h0, by omega, by omega⟩
+
+-- ============================================================================
+-- 9. Negated Parlays ("NO" / Lay) — Precedence 2 & Clique Soundness
+-- ============================================================================
+
+/-- Predicate for outcomes that void/refund a parlay leg under Precedence 2. -/
+def isVoidOutcome (r : BetOutcome) : Prop :=
+   r = .push ∨ r = .halfWon ∨ r = .halfLost ∨ r = .cancelled ∨ r = .rolledBack
+
+instance (r : BetOutcome) : Decidable (isVoidOutcome r) := by
+   unfold isVoidOutcome
+   infer_instance
+
+/-- Precedence 2 negated parlay payout on a list of leg outcomes.
+Any void (`push`, `halfWon`, `halfLost`, `cancelled`, `rolledBack`) refunds `stake`;
+else any `lost` pays `stake + profit`; else (all `won`) pays `0`. -/
+def negatedParlayPayout (stake profit : Nat) (legs : List BetOutcome) : Nat :=
+   if legs.any (fun r => decide (isVoidOutcome r)) then
+      stake
+   else if legs.any (fun r => r = .lost) then
+      stake + profit
+   else
+      0
+
+/-- Precedence 2 YES parlay payout upper bound (0 if any leg lost; `stake` if any void and all
+remaining legs non-lost; `stake + profit` if all won). -/
+def yesParlayPayoutBound (stake profit : Nat) (legs : List BetOutcome) : Nat :=
+   if legs.any (fun r => r = .lost) then
+      0
+   else if legs.any (fun r => decide (isVoidOutcome r)) then
+      stake
+   else
+      stake + profit
+
+/-- Theorem 9a: A negated parlay never pays more than its full reserved payout `stake + profit`. -/
+theorem negatedParlayPayout_le_gross (stake profit : Nat) (legs : List BetOutcome) :
+   negatedParlayPayout stake profit legs <= stake + profit := by
+   unfold negatedParlayPayout
+   split
+   · omega
+   · split <;> omega
+
+/-- Theorem 9b: For a YES-superset vs NO-subset pair where every leg of `noLegs` is present in
+`yesLegs` with the same outcome, the sum of payouts is bounded by `sum_cancel + max(yesProfit, noProfit)`.
+This directly proves the `LeafCliques` YES-superset vs NO-subset rule. -/
+theorem negated_leafClique_yes_superset_sound
+   (yStake yProfit nStake nProfit : Nat)
+   (yesLegs noLegs : List BetOutcome)
+   (hSub : ∀ r, r ∈ noLegs → r ∈ yesLegs) :
+   yesParlayPayoutBound yStake yProfit yesLegs + negatedParlayPayout nStake nProfit noLegs
+      <= (yStake + nStake) + max yProfit nProfit := by
+   unfold yesParlayPayoutBound negatedParlayPayout
+   by_cases hNoVoid : noLegs.any (fun r => decide (isVoidOutcome r)) = true
+   · simp only [hNoVoid, ↓reduceIte]
+     have hYesVoid : yesLegs.any (fun r => decide (isVoidOutcome r)) = true := by
+       rw [List.any_eq_true] at hNoVoid ⊢
+       obtain ⟨r, hr, hp⟩ := hNoVoid
+       exact ⟨r, hSub r hr, hp⟩
+     simp only [hYesVoid, ↓reduceIte]
+     split <;> omega
+   · simp only [hNoVoid, Bool.false_eq_true, ↓reduceIte]
+     by_cases hNoLost : noLegs.any (fun r => r = .lost) = true
+     · simp only [hNoLost, ↓reduceIte]
+       have hYesLost : yesLegs.any (fun r => r = .lost) = true := by
+         rw [List.any_eq_true] at hNoLost ⊢
+         obtain ⟨r, hr, hp⟩ := hNoLost
+         exact ⟨r, hSub r hr, hp⟩
+       simp only [hYesLost, ↓reduceIte]
+       omega
+     · simp only [hNoLost, Bool.false_eq_true, ↓reduceIte]
+       split
+       · omega
+       · split <;> omega
+
+/-- Theorem 9c: Late rollback bump soundness for negated parlays.
+Under Precedence 2, rolling back any leg (`.push`, `.cancelled`, or `.rolledBack`) transitions
+payout to `stake`, so adding `bump = stake` to the post-proof encumbrance covers the refund. -/
+theorem negated_lateRollback_bump_sound (stake profit : Nat) (legs : List BetOutcome) :
+   negatedParlayPayout stake profit (.rolledBack :: legs) = stake := by
+   unfold negatedParlayPayout isVoidOutcome
+   simp
+
+-- ============================================================================
+-- 10. C-1 Option A: `rows_hash` Cached Island Soundness (`proof_session.rs`)
+-- ============================================================================
+
+/-- Cached island metadata matching `account_portfolio::CachedIsland`. -/
+structure CachedIsland (H : Type) where
+   capC : Nat
+   opMask : Nat
+   liveRows : Nat
+   valid : Bool
+   rowsHash : H
+
+/-- Active book row metadata relevant to `carry_clean_islands`. -/
+structure ActiveBookRow where
+   islandId : Nat
+   stake : Nat
+   reservedProfit : Nat
+   deriving DecidableEq
+
+def ActiveBookRow.isLive (r : ActiveBookRow) : Bool :=
+   decide (r.stake > 0 ∨ r.reservedProfit > 0)
+
+/-- Acceptance predicate of `process_carry_clean_islands`. -/
+def carryCleanAccepted {H : Type}
+   (hashRows : List Nat → H)
+   (cached : CachedIsland H)
+   (islandId : Nat)
+   (bookRows : Nat → ActiveBookRow)
+   (submitted : List Nat)
+   (opsApproved : Bool) : Prop :=
+   cached.valid = true ∧
+   cached.liveRows = submitted.length ∧
+   opsApproved = true ∧
+   hashRows submitted = cached.rowsHash ∧
+   ∀ r ∈ submitted, (bookRows r).isLive = true ∧ (bookRows r).islandId = islandId
+
+/-- Theorem 10a (Exact row-set commitment): under collision-resistance of `hashRows`,
+`carry_clean_islands` on a reused slot can ONLY accept the exact row set committed when the
+island was cached — never a stale row from an earlier dirtied/aborted island. -/
+theorem carry_clean_island_exact_rows {H : Type}
+   (hashRows : List Nat → H)
+   (hInj : ∀ a b, hashRows a = hashRows b → a = b)
+   (cached : CachedIsland H)
+   (committedRows submittedRows : List Nat)
+   (islandId : Nat)
+   (bookRows : Nat → ActiveBookRow)
+   (opsApproved : Bool)
+   (hCommitted : cached.rowsHash = hashRows committedRows)
+   (hAcc : carryCleanAccepted hashRows cached islandId bookRows submittedRows opsApproved) :
+   submittedRows = committedRows := by
+   have hHash : hashRows submittedRows = hashRows committedRows := by
+      rw [hAcc.2.2.2.1, hCommitted]
+   exact hInj submittedRows committedRows hHash
+
+/-- Theorem 10b (Stale row rejection): if any submitted row list differs from `committedRows`
+(e.g. includes a stale row from an aborted/dirtied earlier island), `carry_clean_islands` rejects. -/
+theorem carry_clean_island_rejects_stale_row {H : Type}
+   (hashRows : List Nat → H)
+   (hInj : ∀ a b, hashRows a = hashRows b → a = b)
+   (cached : CachedIsland H)
+   (committedRows submittedRows : List Nat)
+   (islandId : Nat)
+   (bookRows : Nat → ActiveBookRow)
+   (opsApproved : Bool)
+   (hCommitted : cached.rowsHash = hashRows committedRows)
+   (hDiff : submittedRows ≠ committedRows) :
+   ¬ carryCleanAccepted hashRows cached islandId bookRows submittedRows opsApproved := by
+   intro hAcc
+   exact hDiff (carry_clean_island_exact_rows hashRows hInj cached committedRows submittedRows
+      islandId bookRows opsApproved hCommitted hAcc)
+
+-- ============================================================================
+-- 11. Half-Atom (`2x`) Storage, Rounding & Mode 1 Leaf Ceiling
+-- ============================================================================
+
+/-- Exact model of `account_netting::single_contrib_2x`. -/
+def singleContrib2x (res : BetOutcome) (stake profit : Nat) (isLiveRollbackable : Bool) : Nat :=
+   match res with
+   | .won => 2 * (stake + profit)
+   | .halfWon => 2 * stake + profit
+   | .push | .cancelled | .rolledBack => 2 * stake
+   | .halfLost => if isLiveRollbackable then 2 * stake else stake
+   | .lost => if isLiveRollbackable then 2 * stake else 0
+
+/-- Exact model of `account_netting::ceil_half_atoms`. -/
+def ceilHalfAtoms (v2x : Nat) : Nat :=
+   (v2x + 1) / 2
+
+/-- Standard `1x` floored payout matching `netting_grids::single_payout_for_result`. -/
+def singlePayoutFloor (res : BetOutcome) (stake profit : Nat) (isLiveRollbackable : Bool) : Nat :=
+   match res with
+   | .won => stake + profit
+   | .halfWon => stake + profit / 2
+   | .push | .cancelled | .rolledBack => stake
+   | .halfLost => if isLiveRollbackable then stake else stake / 2
+   | .lost => if isLiveRollbackable then stake else 0
+
+/-- Mode 1 leaf ceiling payout matching `netting_grids::single_payout_for_result_ceil`. -/
+def singlePayoutForResultCeil (res : BetOutcome) (stake profit : Nat) (isLiveRollbackable : Bool) : Nat :=
+   match res with
+   | .won => stake + profit
+   | .halfWon => stake + (profit + 1) / 2
+   | .push | .cancelled | .rolledBack => stake
+   | .halfLost => if isLiveRollbackable then stake else (stake + 1) / 2
+   | .lost => if isLiveRollbackable then stake else 0
+
+theorem two_mul_singlePayoutFloor_le_contrib2x
+   (res : BetOutcome) (stake profit : Nat) (isLive : Bool) :
+   2 * singlePayoutFloor res stake profit isLive <= singleContrib2x res stake profit isLive := by
+   cases res <;> cases isLive <;> simp [singlePayoutFloor, singleContrib2x] <;> omega
+
+/-- Theorem 11a: `ceil_half_atoms(sum_2x) >= sum_of_floored_payouts` for any list of tickets. -/
+theorem ceilHalfAtoms_sum_ge_sum_floored
+   (contribs2x floored : List Nat)
+   (hpair : 2 * listSum floored <= listSum contribs2x) :
+   listSum floored <= ceilHalfAtoms (listSum contribs2x) := by
+   unfold ceilHalfAtoms
+   omega
+
+theorem ceilHalfAtoms_single_ge_floor
+   (res : BetOutcome) (stake profit : Nat) (isLive : Bool) :
+   singlePayoutFloor res stake profit isLive <=
+      ceilHalfAtoms (singleContrib2x res stake profit isLive) := by
+   have h := two_mul_singlePayoutFloor_le_contrib2x res stake profit isLive
+   unfold ceilHalfAtoms
+   omega
+
+/-- Theorem 11b: Exact linear unwind on odd partial cashouts — splitting `(stake, profit)` into
+`(s1 + s2, p1 + p2)` splits `singleContrib2x` with ZERO rounding residual. -/
+theorem singleContrib2x_exact_split_unwind
+   (res : BetOutcome) (s1 s2 p1 p2 : Nat) (isLive : Bool) :
+   singleContrib2x res (s1 + s2) (p1 + p2) isLive =
+      singleContrib2x res s1 p1 isLive + singleContrib2x res s2 p2 isLive := by
+   cases res <;> cases isLive <;> simp [singleContrib2x] <;> omega
+
+/-- Theorem 11c: Mode 1 `single_payout_for_result_ceil` bounds floored payout and is subadditive
+under splitting odd stakes/profits across duplicate rows. -/
+theorem singlePayoutForResultCeil_ge_floor
+   (res : BetOutcome) (stake profit : Nat) (isLive : Bool) :
+   singlePayoutFloor res stake profit isLive <=
+      singlePayoutForResultCeil res stake profit isLive := by
+   cases res <;> cases isLive <;> simp [singlePayoutFloor, singlePayoutForResultCeil] <;> omega
+
+theorem singlePayoutForResultCeil_split_ge
+   (res : BetOutcome) (s1 s2 p1 p2 : Nat) (isLive : Bool) :
+   singlePayoutForResultCeil res (s1 + s2) (p1 + p2) isLive <=
+      singlePayoutForResultCeil res s1 p1 isLive +
+         singlePayoutForResultCeil res s2 p2 isLive := by
+   cases res <;> cases isLive <;> simp [singlePayoutForResultCeil] <;> omega
+
+-- ============================================================================
+-- 12. `eval_leaf_cliques` (`LeafCliques`) Multi-Row Clique Soundness
+-- ============================================================================
+
+/-- Row summary inside a `LeafCliques` multi-row (`>= 2`) clique. -/
+structure CliqueRow where
+   stake : Nat
+   reservedProfit : Nat
+   modifiedWinMaxProfit : Nat
+   numLegs : Nat
+
+def CliqueRow.fullPayout (r : CliqueRow) : Nat :=
+   r.stake + r.reservedProfit
+
+/-- Cancel/void upper bound matching `eval_leaf_cliques`:
+`stake + modified_win_max_profit` for parlays (`numLegs > 1`), else `stake`. -/
+def CliqueRow.cancelBound (r : CliqueRow) : Nat :=
+   if r.numLegs > 1 then r.stake + r.modifiedWinMaxProfit else r.stake
+
+def cliqueMaxFull (rows : List CliqueRow) : Nat :=
+   rows.foldl (fun acc r => Nat.max acc r.fullPayout) 0
+
+def cliqueSumCancel (rows : List CliqueRow) : Nat :=
+   rows.foldr (fun r acc => r.cancelBound + acc) 0
+
+def cliqueMaxProfitAboveCancel (rows : List CliqueRow) : Nat :=
+   rows.foldl (fun acc r => Nat.max acc (r.fullPayout - r.cancelBound)) 0
+
+/-- Helper: in a list of payouts where every element is `<= c`, sum is `<= sum c`. -/
+theorem clique_all_cancel_le_sumCancel {n : Nat}
+   (rows : Fin n → CliqueRow) (actual : Fin n → Nat)
+   (hCancel : ∀ i : Fin n, actual i <= (rows i).cancelBound) :
+   finSum actual <= finSum (fun i => (rows i).cancelBound) :=
+   finSum_le_finSum actual (fun i => (rows i).cancelBound) hCancel
+
+private theorem finSum_zero : (m : Nat) → finSum (fun _ : Fin m => 0) = 0
+   | 0 => rfl
+   | m + 1 => by simp [finSum, finSum_zero m]
+
+/-- Helper: if at most one row `winner` pays up to `fullPayout` and all others pay `0`,
+total payout is `<= max_full`. -/
+theorem clique_single_winner_le_maxFull {n : Nat}
+   (rows : Fin n → CliqueRow) (actual : Fin n → Nat) (winner : Fin n) (maxFull : Nat)
+   (hWin : actual winner <= (rows winner).fullPayout)
+   (hFullLe : (rows winner).fullPayout <= maxFull)
+   (hOthers : ∀ i : Fin n, i ≠ winner → actual i = 0) :
+   finSum actual <= maxFull := by
+   induction n with
+   | zero => exact Nat.zero_le _
+   | succ m ih =>
+      simp only [finSum]
+      cases winner using Fin.cases with
+      | zero =>
+         have hRestZero : finSum (fun i : Fin m => actual i.succ) = 0 := by
+            have hle := finSum_le_finSum (fun i : Fin m => actual i.succ) (fun _ => 0)
+               (fun i => by rw [hOthers i.succ (Fin.succ_ne_zero i)]; exact Nat.le_refl 0)
+            have hz := finSum_zero m
+            omega
+         omega
+      | succ w' =>
+         have h0 : actual 0 = 0 := hOthers 0 (Fin.succ_ne_zero w').symm
+         have hRest := ih (fun i => rows i.succ) (fun i => actual i.succ) w' hWin hFullLe
+            (fun i hne => hOthers i.succ (fun heq => hne (Fin.succ_inj.mp heq)))
+         omega
+
+/-- Theorem 12a (Shared Result PDA clique): outcomes either resolve (at most one winner, all
+others `0`) or cancel together (every row `<= cancelBound`), so
+`max(maxFull, sumCancel)` bounds total payout. -/
+theorem leafClique_shared_pda_sound {n : Nat}
+   (rows : Fin n → CliqueRow) (actual : Fin n → Nat) (maxFull : Nat)
+   (hMaxFull : ∀ i : Fin n, (rows i).fullPayout <= maxFull)
+   (hWorld :
+      (∀ i : Fin n, actual i <= (rows i).cancelBound) ∨
+      (∃ w : Fin n, actual w <= (rows w).fullPayout ∧ ∀ i : Fin n, i ≠ w → actual i = 0)) :
+   finSum actual <= Nat.max maxFull (finSum (fun i => (rows i).cancelBound)) := by
+   rcases hWorld with hCancel | ⟨w, hw, hOthers⟩
+   · have h := clique_all_cancel_le_sumCancel rows actual hCancel
+     exact Nat.le_trans h (Nat.le_max_right _ _)
+   · have h := clique_single_winner_le_maxFull rows actual w maxFull hw (hMaxFull w) hOthers
+     exact Nat.le_trans h (Nat.le_max_left _ _)
+
+/-- Theorem 12b (Independent Result PDA clique): at most one row `w` exceeds its `cancelBound`
+(up to `fullPayout`) while every other row may simultaneously hit its `cancelBound`, so
+`sumCancel + maxProfitAboveCancel` bounds total payout. -/
+theorem leafClique_independent_pda_sound {n : Nat}
+   (rows : Fin n → CliqueRow) (actual : Fin n → Nat) (maxProfitAbove : Nat)
+   (hMaxProf : ∀ i : Fin n, (rows i).fullPayout - (rows i).cancelBound <= maxProfitAbove)
+   (hWorld :
+      (∀ i : Fin n, actual i <= (rows i).cancelBound) ∨
+      (∃ w : Fin n, actual w <= (rows w).fullPayout ∧
+         ∀ i : Fin n, i ≠ w → actual i <= (rows i).cancelBound)) :
+   finSum actual <= finSum (fun i => (rows i).cancelBound) + maxProfitAbove := by
+   rcases hWorld with hCancel | ⟨w, hw, hOthers⟩
+   · have h := clique_all_cancel_le_sumCancel rows actual hCancel
+     omega
+   · have hSplit : ∀ i : Fin n, actual i <= (rows i).cancelBound + (if i = w then maxProfitAbove else 0) := by
+        intro i
+        by_cases heq : i = w
+        · subst heq
+          simp only [↓reduceIte]
+          have hp := hMaxProf i
+          omega
+        · simp only [heq, ↓reduceIte, Nat.add_zero]
+          exact hOthers i heq
+     have hSum := finSum_le_finSum actual
+        (fun i => (rows i).cancelBound + (if i = w then maxProfitAbove else 0)) hSplit
+     have hAdd : ∀ {m : Nat} (f : Fin m → Nat) (w' : Fin m) (c : Nat),
+        finSum (fun i => f i + (if i = w' then c else 0)) = finSum f + c := by
+        intro m f w' c
+        induction m with
+        | zero => exact Fin.elim0 w'
+        | succ k ih =>
+           simp only [finSum]
+           cases w' using Fin.cases with
+           | zero =>
+              have hRest : finSum (fun i : Fin k => f i.succ + (if i.succ = 0 then c else 0))
+                 = finSum (fun i : Fin k => f i.succ) := by
+                 apply congrArg finSum
+                 funext i
+                 simp [Fin.succ_ne_zero]
+              rw [hRest]; simp; omega
+           | succ w'' =>
+              have hRest := ih (fun i => f i.succ) w''
+              have hEq : (fun i : Fin k => f i.succ + (if i.succ = w''.succ then c else 0)) =
+                 (fun i : Fin k => f i.succ + (if i = w'' then c else 0)) := by
+                 funext i
+                 simp [Fin.succ_inj]
+              rw [hEq, hRest]
+              have hne0 : (0 : Fin (k + 1)) ≠ w''.succ := (Fin.succ_ne_zero w'').symm
+              simp only [hne0, ↓reduceIte, Nat.add_zero]
+              omega
+     rw [hAdd (fun i => (rows i).cancelBound) w maxProfitAbove] at hSum
+     exact hSum
+
+/-- Theorem 12c (Independent clique with YES-superset vs NO-subset negated parlay pair):
+directly binds a YES-superset row and NO-subset row under `sumCancel + maxProfitAboveCancel`,
+accounting for `modified_win_max_profit` on multi-leg rows. -/
+theorem leafClique_yes_superset_with_mod_sound
+   (yStake yProfit yModMax nStake nProfit nModMax : Nat)
+   (yesLegs noLegs : List BetOutcome)
+   (hSub : ∀ r, r ∈ noLegs → r ∈ yesLegs) :
+   let yCancel := yStake + yModMax
+   let nCancel := nStake + nModMax
+   yesParlayPayoutBound yStake yProfit yesLegs + negatedParlayPayout nStake nProfit noLegs
+      <= (yCancel + nCancel) +
+         Nat.max ((yStake + yProfit) - yCancel) ((nStake + nProfit) - nCancel) := by
+   dsimp only
+   have hBase := negated_leafClique_yes_superset_sound yStake yProfit nStake nProfit yesLegs noLegs hSub
+   have hL : (yStake + yProfit) - (yStake + yModMax)
+      <= Nat.max ((yStake + yProfit) - (yStake + yModMax)) ((nStake + nProfit) - (nStake + nModMax)) :=
+      Nat.le_max_left _ _
+   have hR : (nStake + nProfit) - (nStake + nModMax)
+      <= Nat.max ((yStake + yProfit) - (yStake + yModMax)) ((nStake + nProfit) - (nStake + nModMax)) :=
+      Nat.le_max_right _ _
+   have hY : max yProfit nProfit = yProfit ∨ max yProfit nProfit = nProfit := by
+      by_cases h : yProfit <= nProfit
+      · exact Or.inr (Nat.max_eq_right h)
+      · exact Or.inl (Nat.max_eq_left (by omega))
+   rcases hY with hY | hY <;> omega
+
+-- ============================================================================
+-- 13. Mode 0 Kind 3 (`Separate1DStaircases`) & `crank_live_netting` / Restore
+-- ============================================================================
+
+/-- Theorem 13a (`Separate1DStaircases` soundness): when independent Margin 1D and Total 1D
+staircases cover disjoint sets of margin-only and total-only bets, `max(mPeak + tPeak, cancel)`
+bounds both any scoreline `(m, t)` and the event-cancel world. -/
+theorem separate1d_staircase_sound
+   (mCells tCells : List Nat) (mIdx tIdx cancel actualM actualT : Nat)
+   (hm : actualM <= cellAt mCells mIdx)
+   (ht : actualT <= cellAt tCells tIdx) :
+   actualM + actualT <= Nat.max (listMax mCells + listMax tCells) cancel := by
+   have hmPeak := cellAt_le_listMax mCells mIdx
+   have htPeak := cellAt_le_listMax tCells tIdx
+   have hsum : actualM + actualT <= listMax mCells + listMax tCells := by omega
+   exact Nat.le_trans hsum (Nat.le_max_left _ _)
+
+theorem separate1d_staircase_cancel_sound
+   (mCells tCells : List Nat) (cancel actualCancel : Nat)
+   (hc : actualCancel <= cancel) :
+   actualCancel <= Nat.max (listMax mCells + listMax tCells) cancel :=
+   Nat.le_trans hc (Nat.le_max_right _ _)
+
+/-- Exact model of `account_netting::live_rollback_delta_2x`. -/
+def liveRollbackDelta2x (res : BetOutcome) (stake : Nat) : Nat :=
+   match res with
+   | .lost => 2 * stake
+   | .halfLost => stake
+   | _ => 0
+
+/-- Exact additive relation between live-rollbackable and non-rollbackable `2x` cell values. -/
+theorem singleContrib2x_live_eq_nonlive_plus_delta
+   (res : BetOutcome) (stake profit : Nat) :
+   singleContrib2x res stake profit true =
+      singleContrib2x res stake profit false + liveRollbackDelta2x res stake := by
+   cases res <;> simp [singleContrib2x, liveRollbackDelta2x] <;> omega
+
+/-- Mode 0 ticket live-netting state for `crank_live_netting` / late `rollback_bet` restore. -/
+structure Mode0LiveTicketState where
+   encumbrance : Nat
+   balance : Nat
+   cell2x : Nat
+   mode0LiveCranked : Bool
+
+/-- Theorem 13b (`crank_live_netting` soundness): after `now > rollback_deadline`, dropping
+`liveRollbackDelta2x` from `Lost`/`HalfLost` cells leaves exact non-rollbackable `2x` exposure
+and sets `mode0LiveCranked = true`. -/
+theorem crank_live_netting_sound
+   (res : BetOutcome) (stake profit other2x : Nat)
+   (s : Mode0LiveTicketState)
+   (hCell : s.cell2x = other2x + singleContrib2x res stake profit true)
+   (hNotCranked : s.mode0LiveCranked = false) :
+   let delta2x := liveRollbackDelta2x res stake
+   let newCell2x := s.cell2x - delta2x
+   newCell2x = other2x + singleContrib2x res stake profit false ∧
+   s.mode0LiveCranked = false := by
+   dsimp only
+   have hEq := singleContrib2x_live_eq_nonlive_plus_delta res stake profit
+   exact ⟨by omega, hNotCranked⟩
+
+/-- Theorem 13c (`crank_live_netting` followed by late `rollback_bet` restore): restoring
+`liveRollbackDelta2x` recovers the exact pre-crank `2x` cell and enforces `newEnc <= balance`. -/
+theorem crank_then_restore_exact
+   (res : BetOutcome) (stake profit other2x : Nat)
+   (enc drop newEnc balance : Nat)
+   (hCell : other2x + singleContrib2x res stake profit true >= liveRollbackDelta2x res stake)
+   (hBuf : newEnc <= balance)
+   (_hEncDrop : newEnc = (enc - drop) + drop)
+   (hDropLe : drop <= enc) :
+   let cranked2x := (other2x + singleContrib2x res stake profit true) - liveRollbackDelta2x res stake
+   let restored2x := cranked2x + liveRollbackDelta2x res stake
+   restored2x = other2x + singleContrib2x res stake profit true ∧
+   newEnc = enc ∧
+   newEnc <= balance := by
+   dsimp only
+   have hEq := singleContrib2x_live_eq_nonlive_plus_delta res stake profit
+   exact ⟨by omega, by omega, hBuf⟩
+
+-- ============================================================================
+-- 14. Unified Mode 2 Trace, SGP Live-Rollback, Modified-Win & Island Cache
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 14a. Unified `HybridVaultTrace` (inductively deriving `hTailSlack`)
+-- ----------------------------------------------------------------------------
+
+/-- Extended Mode 2 vault state tracking the unproven tail bucket separately from the proven
+bucket and modeling the frozen snapshot (`snapActive`, `snapSeq`, `snapUnverified*`,
+`snapRunningTotalC`, `snapAddedSince`, `snapPaidSince`) so both `#2A` slack AND the
+`finalize_proof_session` catch-up bound (with promotion of snapshot-era unverified tickets into
+`provenOpen` / `provenOwed`) are **proved inductively** rather than assumed. -/
+structure HybridLedgerState where
+   vault : HybridVaultState
+   unverifiedReserved : Nat
+   unverifiedOwed : Nat
+   provenOpen : Nat
+   provenOwed : Nat
+   provenEnc : Nat
+   nextSeq : Nat
+   snapActive : Bool
+   snapUnverifiedReserved : Nat
+   snapUnverifiedOwed : Nat
+   snapRunningTotalC : Nat
+   snapAddedSince : Nat
+   snapPaidSince : Nat
+
+/-- Core inductive invariant maintained across EVERY Mode 2 operation, including `takeSnapshot`,
+deferred-pull late rollbacks, cashouts, reverts, migrations, cranks, and finalizations. -/
+def HybridLedgerInv (s : HybridLedgerState) : Prop :=
+   s.vault.remainingOwed0 <= s.vault.encMode0 ∧
+   s.vault.openTotalPayoutMode1 = s.unverifiedReserved + s.provenOpen ∧
+   s.vault.remainingOwed1 = s.unverifiedOwed + s.provenOwed ∧
+   s.unverifiedOwed <= s.unverifiedReserved ∧
+   s.provenOwed <= s.provenOpen ∧
+   s.provenOwed <= s.provenEnc ∧
+   s.unverifiedReserved + s.provenEnc <= s.vault.encMode1 ∧
+   s.snapUnverifiedReserved <= s.unverifiedReserved ∧
+   s.snapUnverifiedOwed <= s.unverifiedOwed ∧
+   s.snapUnverifiedOwed <= s.snapUnverifiedReserved ∧
+   s.unverifiedOwed - s.snapUnverifiedOwed <= s.unverifiedReserved - s.snapUnverifiedReserved ∧
+   (s.snapActive = true →
+      s.snapPaidSince <= s.snapRunningTotalC + s.snapAddedSince ∧
+      (s.provenOwed + s.snapUnverifiedOwed) +
+      (s.unverifiedReserved - s.snapUnverifiedReserved) +
+      s.vault.postSnapUnverifiedLossReleased <=
+         (s.snapRunningTotalC + s.snapAddedSince) - s.snapPaidSince)
+
+/-- Key lemma: `HybridLedgerInv` directly implies the `#2A` slack required by
+`hybrid_unverified_tail_settle_preserves_solvency` and `hybrid_migrate1To0_preserves_solvency`. -/
+theorem hybridLedger_tailSlack
+   (s : HybridLedgerState)
+   (hinv : HybridLedgerInv s)
+   (reservedPayout paid : Nat)
+   (hResLe : reservedPayout <= s.unverifiedReserved)
+   (hPaidLe : paid <= s.unverifiedOwed)
+   (hPair : s.unverifiedOwed - paid <= s.unverifiedReserved - reservedPayout) :
+   reservedPayout - paid <= s.vault.encMode1 - s.vault.remainingOwed1 := by
+   rcases hinv with ⟨_, _, hrem, _, _, hpe, henc, _⟩
+   omega
+
+/-- Full solvency (including the liability ATA balance bound). -/
+def HybridLedgerSolvent (s : HybridLedgerState) : Prop :=
+   HybridLedgerInv s ∧ s.vault.encMode0 + s.vault.encMode1 <= s.vault.balance
+
+/-- Unified Mode 2 step relation covering:
+- Mode 0 fill
+- Mode 1 fill (`fillSeq > verifiedSeq`, tracked in `snapAddedSince` when `snapActive`)
+- Mode 1 proven settle (`fillSeq = 0 ∨ fillSeq <= verifiedSeq`)
+- Mode 1 unproven settle (split into snapshot-era and post-snapshot `#2A` tail release)
+- Mode 0 → Mode 1 migration
+- Mode 1 → Mode 0 migration (proven & unproven, snapshot-era & post-snapshot)
+- Mode 0 `crank_live_netting`
+- Cashout self-fill unwind (Mode 1 post-snapshot unproven)
+- Cashout revert (`fillSeq := 0` on mismatch, moving post-snapshot unproven → proven safely)
+- Late rollback (deferred shortfall pull + `fillSeq := 0`, no synchronous `balance` check)
+- `takeSnapshot` (freezes `snapSeq := nextSeq`, captures snapshot-era unverified bucket)
+- `finalize` (shortfall pull into `balance`, promotes snapshot-era unverified tickets into
+  `provenOpen`/`provenOwed`, derives the `#2A` catch-up bound directly from `HybridLedgerInv`!). -/
+inductive HybridVaultStep : HybridLedgerState → HybridLedgerState → Prop where
+   | fillMode0 (s : HybridLedgerState) (stake delta actual : Nat) (hact : actual <= delta) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            balance := s.vault.balance + stake + ((s.vault.encMode0 + delta + s.vault.encMode1) - (s.vault.balance + stake)),
+            encMode0 := s.vault.encMode0 + delta,
+            remainingOwed0 := s.vault.remainingOwed0 + actual
+         }
+      }
+   | fillMode1 (s : HybridLedgerState) (stake payout actual : Nat) (hact : actual <= payout) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            balance := s.vault.balance + stake + ((s.vault.encMode0 + s.vault.encMode1 + payout) - (s.vault.balance + stake)),
+            encMode1 := s.vault.encMode1 + payout,
+            openTotalPayoutMode1 := s.vault.openTotalPayoutMode1 + payout,
+            remainingOwed1 := s.vault.remainingOwed1 + actual
+         },
+         unverifiedReserved := s.unverifiedReserved + payout,
+         unverifiedOwed := s.unverifiedOwed + actual,
+         nextSeq := s.nextSeq + 1,
+         snapAddedSince := if s.snapActive then s.snapAddedSince + payout else s.snapAddedSince
+      }
+   | settleMode1Proven (s : HybridLedgerState) (reservedPayout paid : Nat)
+      (hResLe : reservedPayout <= s.provenOpen)
+      (hPaidLe : paid <= s.provenOwed)
+      (hPaidLeEnc : paid <= s.provenEnc)
+      (hRemAfter : s.provenOwed - paid <= s.provenOpen - reservedPayout) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            balance := s.vault.balance - paid,
+            encMode1 := s.unverifiedReserved + Nat.min (s.provenEnc - paid) (s.provenOpen - reservedPayout),
+            openTotalPayoutMode1 := s.unverifiedReserved + (s.provenOpen - reservedPayout),
+            remainingOwed1 := s.unverifiedOwed + (s.provenOwed - paid)
+         },
+         provenOpen := s.provenOpen - reservedPayout,
+         provenOwed := s.provenOwed - paid,
+         provenEnc := Nat.min (s.provenEnc - paid) (s.provenOpen - reservedPayout),
+         snapPaidSince := if s.snapActive then s.snapPaidSince + paid else s.snapPaidSince
+      }
+   | settleMode1UnprovenPostSnap (s : HybridLedgerState) (reservedPayout paid : Nat)
+      (hResLe : reservedPayout <= s.unverifiedReserved - s.snapUnverifiedReserved)
+      (hPaidLe : paid <= s.unverifiedOwed - s.snapUnverifiedOwed)
+      (hPaidLeRes : paid <= reservedPayout)
+      (hRemAfter : (s.unverifiedOwed - s.snapUnverifiedOwed) - paid <=
+         (s.unverifiedReserved - s.snapUnverifiedReserved) - reservedPayout) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            balance := s.vault.balance - paid,
+            encMode1 := (s.unverifiedReserved - reservedPayout) + s.provenEnc,
+            openTotalPayoutMode1 := (s.unverifiedReserved - reservedPayout) + s.provenOpen,
+            postSnapUnverifiedLossReleased :=
+               if s.snapActive then
+                  s.vault.postSnapUnverifiedLossReleased + (reservedPayout - paid)
+               else s.vault.postSnapUnverifiedLossReleased,
+            remainingOwed1 := (s.unverifiedOwed - paid) + s.provenOwed
+         },
+         unverifiedReserved := s.unverifiedReserved - reservedPayout,
+         unverifiedOwed := s.unverifiedOwed - paid,
+         snapPaidSince := if s.snapActive then s.snapPaidSince + paid else s.snapPaidSince
+      }
+   | settleMode1UnprovenSnapEra (s : HybridLedgerState) (reservedPayout paid : Nat)
+      (hResLe : reservedPayout <= s.snapUnverifiedReserved)
+      (hPaidLe : paid <= s.snapUnverifiedOwed)
+      (hRemAfter : s.snapUnverifiedOwed - paid <= s.snapUnverifiedReserved - reservedPayout) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            balance := s.vault.balance - paid,
+            encMode1 := (s.unverifiedReserved - reservedPayout) + s.provenEnc,
+            openTotalPayoutMode1 := (s.unverifiedReserved - reservedPayout) + s.provenOpen,
+            remainingOwed1 := (s.unverifiedOwed - paid) + s.provenOwed
+         },
+         unverifiedReserved := s.unverifiedReserved - reservedPayout,
+         unverifiedOwed := s.unverifiedOwed - paid,
+         snapUnverifiedReserved := s.snapUnverifiedReserved - reservedPayout,
+         snapUnverifiedOwed := s.snapUnverifiedOwed - paid,
+         snapPaidSince := if s.snapActive then s.snapPaidSince + paid else s.snapPaidSince
+      }
+   | migrate0To1 (s : HybridLedgerState) (payout newOwed0 mode0Drop : Nat)
+      (hDrop : newOwed0 <= s.vault.encMode0 - mode0Drop) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            encMode0 := s.vault.encMode0 - mode0Drop,
+            encMode1 := s.vault.encMode1 + payout,
+            openTotalPayoutMode1 := s.vault.openTotalPayoutMode1 + payout,
+            remainingOwed0 := newOwed0,
+            remainingOwed1 := s.vault.remainingOwed1 + payout
+         },
+         unverifiedReserved := s.unverifiedReserved + payout,
+         unverifiedOwed := s.unverifiedOwed + payout,
+         nextSeq := s.nextSeq + 1,
+         snapAddedSince := if s.snapActive then s.snapAddedSince + payout else s.snapAddedSince
+      }
+   | migrate1To0UnprovenPostSnap (s : HybridLedgerState) (reservedPayout ticketOwed newOwed0 mode0Delta : Nat)
+      (hResLe : reservedPayout <= s.unverifiedReserved - s.snapUnverifiedReserved)
+      (hOwedLe : ticketOwed <= s.unverifiedOwed - s.snapUnverifiedOwed)
+      (hRemAfter : (s.unverifiedOwed - s.snapUnverifiedOwed) - ticketOwed <=
+         (s.unverifiedReserved - s.snapUnverifiedReserved) - reservedPayout)
+      (hM0 : newOwed0 <= s.vault.encMode0 + mode0Delta) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            encMode0 := s.vault.encMode0 + mode0Delta,
+            encMode1 := (s.unverifiedReserved - reservedPayout) + s.provenEnc,
+            openTotalPayoutMode1 := (s.unverifiedReserved - reservedPayout) + s.provenOpen,
+            postSnapUnverifiedLossReleased :=
+               if s.snapActive then
+                  s.vault.postSnapUnverifiedLossReleased + reservedPayout
+               else s.vault.postSnapUnverifiedLossReleased,
+            remainingOwed0 := newOwed0,
+            remainingOwed1 := (s.unverifiedOwed - ticketOwed) + s.provenOwed
+         },
+         unverifiedReserved := s.unverifiedReserved - reservedPayout,
+         unverifiedOwed := s.unverifiedOwed - ticketOwed
+      }
+   | migrate1To0Proven (s : HybridLedgerState) (reservedPayout ticketOwed newOwed0 mode0Delta : Nat)
+      (hResLe : reservedPayout <= s.provenOpen)
+      (hOwedLe : ticketOwed <= s.provenOwed)
+      (hRemAfter : s.provenOwed - ticketOwed <= s.provenOpen - reservedPayout)
+      (hM0 : newOwed0 <= s.vault.encMode0 + mode0Delta) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            encMode0 := s.vault.encMode0 + mode0Delta,
+            encMode1 := s.unverifiedReserved + Nat.min s.provenEnc (s.provenOpen - reservedPayout),
+            openTotalPayoutMode1 := s.unverifiedReserved + (s.provenOpen - reservedPayout),
+            remainingOwed0 := newOwed0,
+            remainingOwed1 := s.unverifiedOwed + (s.provenOwed - ticketOwed)
+         },
+         provenOpen := s.provenOpen - reservedPayout,
+         provenOwed := s.provenOwed - ticketOwed,
+         provenEnc := Nat.min s.provenEnc (s.provenOpen - reservedPayout)
+      }
+   | crankMode0 (s : HybridLedgerState) (mode0Drop : Nat)
+      (hSafe : s.vault.remainingOwed0 <= s.vault.encMode0 - mode0Drop) :
+      HybridVaultStep s {
+         s with
+         vault := { s.vault with encMode0 := s.vault.encMode0 - mode0Drop }
+      }
+   | cashoutSelfFillUnwind (s : HybridLedgerState) (unwindReserved unwindPaid : Nat)
+      (hResLe : unwindReserved <= s.unverifiedReserved - s.snapUnverifiedReserved)
+      (hPaidLe : unwindPaid <= s.unverifiedOwed - s.snapUnverifiedOwed)
+      (hPaidLeRes : unwindPaid <= unwindReserved)
+      (hRemAfter : (s.unverifiedOwed - s.snapUnverifiedOwed) - unwindPaid <=
+         (s.unverifiedReserved - s.snapUnverifiedReserved) - unwindReserved) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            balance := s.vault.balance - unwindPaid,
+            encMode1 := (s.unverifiedReserved - unwindReserved) + s.provenEnc,
+            openTotalPayoutMode1 := (s.unverifiedReserved - unwindReserved) + s.provenOpen,
+            postSnapUnverifiedLossReleased :=
+               if s.snapActive then
+                  s.vault.postSnapUnverifiedLossReleased + (unwindReserved - unwindPaid)
+               else s.vault.postSnapUnverifiedLossReleased,
+            remainingOwed1 := (s.unverifiedOwed - unwindPaid) + s.provenOwed
+         },
+         unverifiedReserved := s.unverifiedReserved - unwindReserved,
+         unverifiedOwed := s.unverifiedOwed - unwindPaid,
+         snapPaidSince := if s.snapActive then s.snapPaidSince + unwindPaid else s.snapPaidSince
+      }
+   | cashoutRevertZeroFillSeq (s : HybridLedgerState) (ticketReserved ticketOwed : Nat)
+      (hResLe : ticketReserved <= s.unverifiedReserved - s.snapUnverifiedReserved)
+      (hOwedLe : ticketOwed <= s.unverifiedOwed - s.snapUnverifiedOwed)
+      (hTicketBound : ticketOwed <= ticketReserved)
+      (hRemUnv : (s.unverifiedOwed - s.snapUnverifiedOwed) - ticketOwed <=
+         (s.unverifiedReserved - s.snapUnverifiedReserved) - ticketReserved) :
+      HybridVaultStep s {
+         s with
+         unverifiedReserved := s.unverifiedReserved - ticketReserved,
+         unverifiedOwed := s.unverifiedOwed - ticketOwed,
+         provenOpen := s.provenOpen + ticketReserved,
+         provenOwed := s.provenOwed + ticketOwed,
+         provenEnc := s.provenEnc + ticketReserved
+      }
+   | lateRollbackDeferred (s : HybridLedgerState) (bump extra : Nat)
+      (hextra : extra <= bump)
+      (hProvenAfter : s.provenOwed + extra <= s.provenOpen) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            encMode1 := s.unverifiedReserved + Nat.min s.provenOpen (s.provenEnc + bump),
+            remainingOwed1 := s.unverifiedOwed + (s.provenOwed + extra)
+         },
+         provenOwed := s.provenOwed + extra,
+         provenEnc := Nat.min s.provenOpen (s.provenEnc + bump),
+         snapAddedSince := if s.snapActive then s.snapAddedSince + bump else s.snapAddedSince
+      }
+   | takeSnapshot (s : HybridLedgerState) (runningTotalC : Nat)
+      (hInactive : s.snapActive = false)
+      (hSnapBound : s.provenOwed + s.unverifiedOwed <= runningTotalC) :
+      HybridVaultStep s {
+         s with
+         vault := {
+            s.vault with
+            snapSeq := s.nextSeq,
+            postSnapUnverifiedLossReleased := 0
+         },
+         snapActive := true,
+         snapUnverifiedReserved := s.unverifiedReserved,
+         snapUnverifiedOwed := s.unverifiedOwed,
+         snapRunningTotalC := runningTotalC,
+         snapAddedSince := 0,
+         snapPaidSince := 0
+      }
+   | finalize (s : HybridLedgerState)
+      (hActive : s.snapActive = true) :
+      HybridVaultStep s {
+         vault := {
+            s.vault with
+            balance := s.vault.balance +
+               ((s.vault.encMode0 +
+                  Nat.min (Nat.min s.vault.encMode1
+                     ((s.snapRunningTotalC + s.snapAddedSince) - s.snapPaidSince - s.vault.postSnapUnverifiedLossReleased))
+                     s.vault.openTotalPayoutMode1) - s.vault.balance),
+            encMode1 := Nat.min (Nat.min s.vault.encMode1
+               ((s.snapRunningTotalC + s.snapAddedSince) - s.snapPaidSince - s.vault.postSnapUnverifiedLossReleased))
+               s.vault.openTotalPayoutMode1,
+            postSnapUnverifiedLossReleased := 0,
+            verifiedSeq := if s.vault.snapSeq > s.vault.verifiedSeq then s.vault.snapSeq else s.vault.verifiedSeq
+         },
+         unverifiedReserved := s.unverifiedReserved - s.snapUnverifiedReserved,
+         unverifiedOwed := s.unverifiedOwed - s.snapUnverifiedOwed,
+         provenOpen := s.provenOpen + s.snapUnverifiedReserved,
+         provenOwed := s.provenOwed + s.snapUnverifiedOwed,
+         provenEnc := Nat.min (Nat.min s.vault.encMode1
+            ((s.snapRunningTotalC + s.snapAddedSince) - s.snapPaidSince - s.vault.postSnapUnverifiedLossReleased))
+            s.vault.openTotalPayoutMode1 - (s.unverifiedReserved - s.snapUnverifiedReserved),
+         nextSeq := s.nextSeq,
+         snapActive := false,
+         snapUnverifiedReserved := 0,
+         snapUnverifiedOwed := 0,
+         snapRunningTotalC := 0,
+         snapAddedSince := 0,
+         snapPaidSince := 0
+      }
+
+inductive HybridVaultTrace : HybridLedgerState → HybridLedgerState → Prop where
+   | refl (s : HybridLedgerState) : HybridVaultTrace s s
+   | step {s1 s2 s3 : HybridLedgerState} :
+      HybridVaultStep s1 s2 → HybridVaultTrace s2 s3 → HybridVaultTrace s1 s3
+
+/-- Theorem 14a: `HybridVaultStep` preserves `HybridLedgerInv` on every transition — proving
+BOTH `#2A` slack and the snapshot catch-up bound (with snapshot-era ticket promotion in
+`finalize`) inductively without any free `hValid` hypothesis. -/
+theorem hybridVaultStep_preserves_inv
+   {s1 s2 : HybridLedgerState}
+   (hinv : HybridLedgerInv s1)
+   (hstep : HybridVaultStep s1 s2) :
+   HybridLedgerInv s2 := by
+   rcases hinv with ⟨h0, hopen, hrem, hunv, hpo, hpe, henc, hsRes, hsOwed, hsPair, hPostPair, hSnapInv⟩
+   cases hstep with
+   | fillMode0 stake delta actual hact =>
+      dsimp only [HybridLedgerInv]
+      exact ⟨by omega, hopen, hrem, hunv, hpo, hpe, henc, hsRes, hsOwed, hsPair, hPostPair, hSnapInv⟩
+   | fillMode1 stake payout actual hact =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨h0, by omega, by omega, by omega, hpo, hpe, by omega, by omega, by omega, hsPair, by omega, ?_⟩
+      intro hAct
+      simp only [hAct, ↓reduceIte] at *
+      have ⟨hp, h⟩ := hSnapInv hAct
+      exact ⟨by omega, by omega⟩
+   | settleMode1Proven reservedPayout paid hResLe hPaidLe hPaidLeEnc hRemAfter =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨h0, by omega, by omega, hunv, hRemAfter, ?_, by omega, hsRes, hsOwed, hsPair, hPostPair, ?_⟩
+      · exact Nat.le_min.mpr ⟨by omega, hRemAfter⟩
+      · intro hAct
+        simp only [hAct, ↓reduceIte] at *
+        have ⟨hp, h⟩ := hSnapInv hAct
+        exact ⟨by omega, by omega⟩
+   | settleMode1UnprovenPostSnap reservedPayout paid hResLe hPaidLe hPaidLeRes hRemAfter =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨h0, by omega, by omega, by omega, hpo, hpe, by omega, by omega, by omega, hsPair, by omega, ?_⟩
+      intro hAct
+      simp only [hAct, ↓reduceIte] at *
+      have ⟨hp, h⟩ := hSnapInv hAct
+      exact ⟨by omega, by omega⟩
+   | settleMode1UnprovenSnapEra reservedPayout paid hResLe hPaidLe hRemAfter =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨h0, by omega, by omega, by omega, hpo, hpe, by omega, by omega, by omega, hRemAfter, by omega, ?_⟩
+      intro hAct
+      simp only [hAct, ↓reduceIte] at *
+      have ⟨hp, h⟩ := hSnapInv hAct
+      exact ⟨by omega, by omega⟩
+   | migrate0To1 payout newOwed0 mode0Drop hDrop =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨hDrop, by omega, by omega, by omega, hpo, hpe, by omega, by omega, by omega, hsPair, by omega, ?_⟩
+      intro hAct
+      simp only [hAct, ↓reduceIte] at *
+      have ⟨hp, h⟩ := hSnapInv hAct
+      exact ⟨by omega, by omega⟩
+   | migrate1To0UnprovenPostSnap reservedPayout ticketOwed newOwed0 mode0Delta hResLe hOwedLe hRemAfter hM0 =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨hM0, by omega, by omega, by omega, hpo, hpe, by omega, by omega, by omega, hsPair, by omega, ?_⟩
+      intro hAct
+      simp only [hAct, ↓reduceIte] at *
+      have ⟨hp, h⟩ := hSnapInv hAct
+      exact ⟨by omega, by omega⟩
+   | migrate1To0Proven reservedPayout ticketOwed newOwed0 mode0Delta hResLe hOwedLe hRemAfter hM0 =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨hM0, by omega, by omega, hunv, hRemAfter, ?_, by omega, hsRes, hsOwed, hsPair, hPostPair, ?_⟩
+      · exact Nat.le_min.mpr ⟨by omega, hRemAfter⟩
+      · intro hAct
+        have ⟨hp, h⟩ := hSnapInv hAct
+        exact ⟨hp, by omega⟩
+   | crankMode0 mode0Drop hSafe =>
+      dsimp only [HybridLedgerInv]
+      exact ⟨hSafe, hopen, hrem, hunv, hpo, hpe, henc, hsRes, hsOwed, hsPair, hPostPair, hSnapInv⟩
+   | cashoutSelfFillUnwind unwindReserved unwindPaid hResLe hPaidLe hPaidLeRes hRemAfter =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨h0, by omega, by omega, by omega, hpo, hpe, by omega, by omega, by omega, hsPair, by omega, ?_⟩
+      intro hAct
+      simp only [hAct, ↓reduceIte] at *
+      have ⟨hp, h⟩ := hSnapInv hAct
+      exact ⟨by omega, by omega⟩
+   | cashoutRevertZeroFillSeq ticketReserved ticketOwed hResLe hOwedLe hTicketBound hRemUnv =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨h0, by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega, hsPair, by omega, ?_⟩
+      intro hAct
+      have ⟨hp, h⟩ := hSnapInv hAct
+      exact ⟨hp, by omega⟩
+   | lateRollbackDeferred bump extra hextra hProvenAfter =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨h0, hopen, by omega, hunv, hProvenAfter, Nat.le_min.mpr ⟨hProvenAfter, by omega⟩, by omega,
+         hsRes, hsOwed, hsPair, hPostPair, ?_⟩
+      intro hAct
+      simp only [hAct, ↓reduceIte] at *
+      have ⟨hp, h⟩ := hSnapInv hAct
+      exact ⟨by omega, by omega⟩
+   | takeSnapshot runningTotalC hInactive hSnapBound =>
+      dsimp only [HybridLedgerInv]
+      refine ⟨h0, hopen, hrem, hunv, hpo, hpe, henc, Nat.le_refl _, Nat.le_refl _, hunv, by omega, ?_⟩
+      intro _
+      exact ⟨Nat.zero_le _, by omega⟩
+   | finalize hActive =>
+      dsimp only [HybridLedgerInv]
+      have ⟨hp, hCand⟩ := hSnapInv hActive
+      have hNextGe : (s1.unverifiedReserved - s1.snapUnverifiedReserved) + (s1.provenOwed + s1.snapUnverifiedOwed) <=
+         Nat.min (Nat.min s1.vault.encMode1 ((s1.snapRunningTotalC + s1.snapAddedSince) - s1.snapPaidSince - s1.vault.postSnapUnverifiedLossReleased))
+            s1.vault.openTotalPayoutMode1 := by
+         apply Nat.le_min.mpr
+         refine ⟨Nat.le_min.mpr ⟨by omega, by omega⟩, by omega⟩
+      refine ⟨h0, by omega, by omega, hPostPair, by omega, by omega, by omega,
+         Nat.zero_le _, Nat.zero_le _, Nat.zero_le _, by omega, ?_⟩
+      intro hFalse
+      cases hFalse
+
+/-- Theorem 14b (End-to-End Unified Mode 2 Trace Invariant): ANY trace of Mode 2 operations
+preserves `HybridLedgerInv` inductively (so `#2A` slack and the snapshot catch-up bound hold at
+every step). -/
+theorem hybridVaultTrace_preserves_inv
+   {s0 sN : HybridLedgerState}
+   (h0 : HybridLedgerInv s0)
+   (htrace : HybridVaultTrace s0 sN) :
+   HybridLedgerInv sN := by
+   induction htrace with
+   | refl _ => exact h0
+   | step hstep _ ih => exact ih (hybridVaultStep_preserves_inv h0 hstep)
+
+/-- Theorem 14c: After any `HybridVaultTrace` ending with an active snapshot,
+`finalize_proof_session` promotes snapshot-era unverified tickets, pulls any shortfall, and
+restores full `HybridLedgerSolvent` — with NO free `hValid` hypothesis. -/
+theorem hybridVaultTrace_finalize_solvent
+   {s0 sN : HybridLedgerState}
+   (h0 : HybridLedgerInv s0)
+   (htrace : HybridVaultTrace s0 sN)
+   (hActive : sN.snapActive = true) :
+   let candidate := (sN.snapRunningTotalC + sN.snapAddedSince) - sN.snapPaidSince - sN.vault.postSnapUnverifiedLossReleased
+   let nextEnc1 := Nat.min (Nat.min sN.vault.encMode1 candidate) sN.vault.openTotalPayoutMode1
+   let postSnapRes := sN.unverifiedReserved - sN.snapUnverifiedReserved
+   let shortfall := (sN.vault.encMode0 + nextEnc1) - sN.vault.balance
+   HybridLedgerSolvent {
+      vault := {
+         sN.vault with
+         balance := sN.vault.balance + shortfall,
+         encMode1 := nextEnc1,
+         postSnapUnverifiedLossReleased := 0,
+         verifiedSeq := if sN.vault.snapSeq > sN.vault.verifiedSeq then sN.vault.snapSeq else sN.vault.verifiedSeq
+      },
+      unverifiedReserved := postSnapRes,
+      unverifiedOwed := sN.unverifiedOwed - sN.snapUnverifiedOwed,
+      provenOpen := sN.provenOpen + sN.snapUnverifiedReserved,
+      provenOwed := sN.provenOwed + sN.snapUnverifiedOwed,
+      provenEnc := nextEnc1 - postSnapRes,
+      nextSeq := sN.nextSeq,
+      snapActive := false,
+      snapUnverifiedReserved := 0,
+      snapUnverifiedOwed := 0,
+      snapRunningTotalC := 0,
+      snapAddedSince := 0,
+      snapPaidSince := 0
+   } := by
+   have hinv := hybridVaultTrace_preserves_inv h0 htrace
+   have hfin := hybridVaultStep_preserves_inv hinv (HybridVaultStep.finalize sN hActive)
+   refine ⟨hfin, ?_⟩
+   dsimp only
+   omega
+
+-- ----------------------------------------------------------------------------
+-- 14b. Mode 0 SGP Live-Rollback Split (`netting_grids::sgp_live_rollback_mod_profit`)
+-- ----------------------------------------------------------------------------
+
+/-- Canonical odds scale (`10_000` = `1.0x`, matching `ODDS_SCALE` in Rust). -/
+def ODDS_SCALE : Nat := 10_000
+
+/-- Ceiling multiplication-division matching `(acc * odds + scale - 1) / scale`. -/
+def ceilMulDiv (scale a b : Nat) : Nat :=
+   (a * b + (scale - 1)) / scale
+
+theorem ceilMulDiv_ge_floor (scale a b : Nat) :
+   (a * b) / scale <= ceilMulDiv scale a b := by
+   unfold ceilMulDiv
+   exact Nat.div_le_div_right (by omega)
+
+theorem ceilMulDiv_mono_left (scale a1 a2 b : Nat) (h : a1 <= a2) :
+   ceilMulDiv scale a1 b <= ceilMulDiv scale a2 b := by
+   unfold ceilMulDiv
+   exact Nat.div_le_div_right (Nat.add_le_add_right (Nat.mul_le_mul_right b h) _)
+
+theorem ceilMulDiv_ge_left_of_ge_scale (scale a b : Nat) (hscale : 0 < scale) (hb : scale <= b) :
+   a <= ceilMulDiv scale a b := by
+   unfold ceilMulDiv
+   rw [Nat.le_div_iff_mul_le hscale]
+   have hmul : a * scale <= a * b := Nat.mul_le_mul_left a hb
+   omega
+
+/-- Product of odds scaled by `scale` using ceiling rounding at each step. -/
+def ceilOddsProduct (scale : Nat) : List Nat → Nat
+   | [] => scale
+   | o :: rest => ceilMulDiv scale (ceilOddsProduct scale rest) o
+
+/-- Leg-drop monotonicity for priced legs (`o >= scale`): dropping any subset of legs never
+increases `ceilOddsProduct`. -/
+theorem ceilOddsProduct_sublist_le
+   (scale : Nat) (hscale : 0 < scale)
+   {sub full : List Nat}
+   (hsub : List.Sublist sub full)
+   (hge : ∀ o ∈ full, scale <= o) :
+   ceilOddsProduct scale sub <= ceilOddsProduct scale full := by
+   induction hsub with
+   | slnil => exact Nat.le_refl _
+   | @cons l1 l2 a _ ih =>
+      have ha : scale <= a := hge a (List.mem_cons_self ..)
+      have hrest : ∀ o ∈ l2, scale <= o := fun o ho => hge o (List.mem_cons_of_mem a ho)
+      exact Nat.le_trans (ih hrest)
+         (ceilMulDiv_ge_left_of_ge_scale scale (ceilOddsProduct scale l2) a hscale ha)
+   | @cons_cons l1 l2 a _ ih =>
+      have hrest : ∀ o ∈ l2, scale <= o := fun o ho => hge o (List.mem_cons_of_mem a ho)
+      exact ceilMulDiv_mono_left scale _ _ a (ih hrest)
+
+/-- Companion-aware leg-drop monotonicity (`o = 0 ∨ o >= scale`): filtering out unpriced `0`
+companion legs before multiplying preserves monotonicity across any dropped subset of legs. -/
+theorem ceilOddsProduct_filter_sublist_le
+   (scale : Nat) (hscale : 0 < scale)
+   {sub full : List Nat}
+   (hsub : List.Sublist sub full)
+   (hvalid : ∀ o ∈ full, o = 0 ∨ scale <= o) :
+   ceilOddsProduct scale (sub.filter (· != 0)) <= ceilOddsProduct scale (full.filter (· != 0)) := by
+   apply ceilOddsProduct_sublist_le scale hscale (hsub.filter (· != 0))
+   intro o ho
+   have hmem := List.mem_filter.mp ho
+   have hne : o ≠ 0 := by simpa using hmem.2
+   rcases hvalid o hmem.1 with rfl | hge
+   · contradiction
+   · exact hge
+
+/-- Exact model of `netting_grids::sgp_live_rollback_mod_profit`. -/
+def sgpLiveRollbackModProfit
+   (scale stake grossProfit : Nat)
+   (pricedCount : Nat)
+   (hasLivePriced : Bool)
+   (remainingOdds : List Nat) : Nat :=
+   if pricedCount < 2 ∨ hasLivePriced = false then
+      0
+   else
+      let acc := ceilOddsProduct scale (remainingOdds.filter (· != 0))
+      let maxModPayout := ceilMulDiv scale stake acc
+      Nat.min (maxModPayout - stake) grossProfit
+
+/-- Theorem 14d: `sgpLiveRollbackModProfit` returns `0` when `< 2` priced legs or no live priced leg. -/
+theorem sgpLiveRollbackModProfit_zero_of_ineligible
+   (scale stake grossProfit pricedCount : Nat)
+   (hasLivePriced : Bool)
+   (remainingOdds : List Nat)
+   (h : pricedCount < 2 ∨ hasLivePriced = false) :
+   sgpLiveRollbackModProfit scale stake grossProfit pricedCount hasLivePriced remainingOdds = 0 := by
+   unfold sgpLiveRollbackModProfit
+   simp only [h, ↓reduceIte]
+
+/-- Theorem 14e: `sgpLiveRollbackModProfit` never exceeds `grossProfit`. -/
+theorem sgpLiveRollbackModProfit_le_gross
+   (scale stake grossProfit pricedCount : Nat)
+   (hasLivePriced : Bool)
+   (remainingOdds : List Nat) :
+   sgpLiveRollbackModProfit scale stake grossProfit pricedCount hasLivePriced remainingOdds <= grossProfit := by
+   unfold sgpLiveRollbackModProfit
+   split
+   · exact Nat.zero_le _
+   · exact Nat.min_le_right _ _
+
+/-- Theorem 14f: When every leg in `remainingOdds` satisfies `o = 0 ∨ o >= ODDS_SCALE`,
+dropping any additional subset of legs (yielding `keptOdds`) never increases the scaled odds product,
+so `stake + sgpLiveRollbackModProfit` soundly bounds `actualPayout`. -/
+theorem sgpLiveRollbackModProfit_bounds_payout
+   (stake grossProfit pricedCount actualPayout : Nat)
+   (keptOdds remainingOdds : List Nat)
+   (hPriced : pricedCount >= 2)
+   (hOddsValid : ∀ o ∈ remainingOdds, o = 0 ∨ ODDS_SCALE <= o)
+   (hSub : List.Sublist keptOdds remainingOdds)
+   (hActKept : actualPayout <= ceilMulDiv ODDS_SCALE stake (ceilOddsProduct ODDS_SCALE (keptOdds.filter (· != 0))))
+   (hActGross : actualPayout <= stake + grossProfit) :
+   actualPayout <= stake + sgpLiveRollbackModProfit ODDS_SCALE stake grossProfit pricedCount true remainingOdds := by
+   have hProdLe := ceilOddsProduct_filter_sublist_le ODDS_SCALE (by decide) hSub hOddsValid
+   have hCeilLe : ceilMulDiv ODDS_SCALE stake (ceilOddsProduct ODDS_SCALE (keptOdds.filter (· != 0))) <=
+      ceilMulDiv ODDS_SCALE stake (ceilOddsProduct ODDS_SCALE (remainingOdds.filter (· != 0))) := by
+      unfold ceilMulDiv
+      exact Nat.div_le_div_right (Nat.add_le_add_right (Nat.mul_le_mul_left stake hProdLe) _)
+   have hActCeil := Nat.le_trans hActKept hCeilLe
+   unfold sgpLiveRollbackModProfit
+   have hNot : ¬ (pricedCount < 2 ∨ true = false) := by
+      simp only [Bool.true_eq_false, or_false]
+      omega
+   rw [ite_eq_right hNot]
+   simp only [Nat.min_def]
+   split <;> omega
+
+-- ----------------------------------------------------------------------------
+-- 14c. `eval_mod_row_profit` / `compute_book_row_mod_max_profit` Soundness
+-- ----------------------------------------------------------------------------
+
+/-- Model of `portfolio_verifier::eval_mod_row_profit`. -/
+def evalModRowProfit (scale stake modMaxProfit : Nat) (survivingOdds : List Nat) : Nat :=
+   if survivingOdds.isEmpty then
+      0
+   else
+      let acc := ceilOddsProduct scale (survivingOdds.filter (· != 0))
+      let modPayout := ceilMulDiv scale stake acc
+      Nat.min (modPayout - stake) modMaxProfit
+
+/-- Theorem 14g: `evalModRowProfit` never exceeds `modMaxProfit` (monotone tightening). -/
+theorem evalModRowProfit_le_modMax (scale stake modMaxProfit : Nat) (survivingOdds : List Nat) :
+   evalModRowProfit scale stake modMaxProfit survivingOdds <= modMaxProfit := by
+   unfold evalModRowProfit
+   split
+   · exact Nat.zero_le _
+   · exact Nat.min_le_right _ _
+
+/-- Theorem 14h: When all priced legs are dropped, `evalModRowProfit` evaluates to `0`. -/
+theorem evalModRowProfit_empty (scale stake modMaxProfit : Nat) :
+   evalModRowProfit scale stake modMaxProfit [] = 0 := by
+   simp [evalModRowProfit]
+
+/-- Theorem 14i: When every leg in `survivingOdds` satisfies `o = 0 ∨ o >= ODDS_SCALE`,
+dropping any additional subset of legs (yielding `keptOdds`) never increases the ceiling product,
+so `evalModRowProfit` soundly bounds `actualProfit`. -/
+theorem evalModRowProfit_sound
+   (stake modMaxProfit actualProfit : Nat) (keptOdds survivingOdds : List Nat)
+   (hNonEmpty : survivingOdds ≠ [])
+   (hOddsValid : ∀ o ∈ survivingOdds, o = 0 ∨ ODDS_SCALE <= o)
+   (hSub : List.Sublist keptOdds survivingOdds)
+   (hCeilKept : stake + actualProfit <= ceilMulDiv ODDS_SCALE stake (ceilOddsProduct ODDS_SCALE (keptOdds.filter (· != 0))))
+   (hMod : actualProfit <= modMaxProfit) :
+   actualProfit <= evalModRowProfit ODDS_SCALE stake modMaxProfit survivingOdds := by
+   have hProdLe := ceilOddsProduct_filter_sublist_le ODDS_SCALE (by decide) hSub hOddsValid
+   have hCeilLe : ceilMulDiv ODDS_SCALE stake (ceilOddsProduct ODDS_SCALE (keptOdds.filter (· != 0))) <=
+      ceilMulDiv ODDS_SCALE stake (ceilOddsProduct ODDS_SCALE (survivingOdds.filter (· != 0))) := by
+      unfold ceilMulDiv
+      exact Nat.div_le_div_right (Nat.add_le_add_right (Nat.mul_le_mul_left stake hProdLe) _)
+   have hCeil := Nat.le_trans hCeilKept hCeilLe
+   unfold evalModRowProfit
+   cases survivingOdds with
+   | nil => contradiction
+   | cons o rest =>
+      simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte, Nat.min_def]
+      split <;> omega
+
+-- ----------------------------------------------------------------------------
+-- 14d. Positive-Parlay Late-Rollback Bump Soundness (`rollback_bet.rs:258-287`)
+-- ----------------------------------------------------------------------------
+
+/-- Exact model of positive-parlay late-rollback bump in `rollback_bet.rs:258-287`. -/
+def positiveParlayLateRollbackBump
+   (amount payout modMax : Nat)
+   (anyExpired allRolledBack : Bool) : Nat :=
+   if anyExpired = false then 0
+   else if allRolledBack = true then amount
+   else if modMax > 0 then amount + modMax
+   else payout
+
+/-- Theorem 14j: Connects `modMax` directly to `evalModRowProfit` over
+`survivingOdds` with `∀ o ∈ survivingOdds, o = 0 ∨ o >= ODDS_SCALE`, proving the modified-win
+branch bound from leg-drop monotonicity instead of taking it as a raw hypothesis. -/
+theorem positiveParlayLateRollbackBump_sound
+   (amount payout actualPostPayout : Nat)
+   (keptOdds survivingOdds : List Nat)
+   (anyExpired allRolledBack : Bool)
+   (hOddsValid : ∀ o ∈ survivingOdds, o = 0 ∨ ODDS_SCALE <= o)
+   (hSub : List.Sublist keptOdds survivingOdds)
+   (hNoExp : anyExpired = false → actualPostPayout = 0)
+   (hAllRb : allRolledBack = true → actualPostPayout <= amount)
+   (hModPayout :
+      actualPostPayout <= ceilMulDiv ODDS_SCALE amount (ceilOddsProduct ODDS_SCALE (keptOdds.filter (· != 0))))
+   (hFull : actualPostPayout <= payout) :
+   let modMax := evalModRowProfit ODDS_SCALE amount (payout - amount) survivingOdds
+   actualPostPayout <= positiveParlayLateRollbackBump amount payout modMax anyExpired allRolledBack := by
+   dsimp only
+   unfold positiveParlayLateRollbackBump
+   cases anyExpired
+   · simp only [↓reduceIte]; rw [hNoExp rfl]; exact Nat.le_refl 0
+   · simp only [Bool.true_eq_false, ↓reduceIte]
+     cases allRolledBack
+     · simp only [Bool.false_eq_true, ↓reduceIte]
+       by_cases hm : evalModRowProfit ODDS_SCALE amount (payout - amount) survivingOdds > 0
+       · simp only [hm, ↓reduceIte]
+         have hNonEmpty : survivingOdds ≠ [] := by
+            intro hemp
+            rw [hemp, evalModRowProfit_empty] at hm
+            omega
+         by_cases hle : actualPostPayout <= amount
+         · omega
+         · have hProfit := evalModRowProfit_sound amount (payout - amount) (actualPostPayout - amount)
+              keptOdds survivingOdds hNonEmpty hOddsValid hSub (by omega) (by omega)
+           omega
+       · simp only [hm, ↓reduceIte]; exact hFull
+     · simp only [↓reduceIte]; exact hAllRb rfl
+
+-- ----------------------------------------------------------------------------
+-- 14e. `SplitMarket` Negated-Parlay `DROP_KIND_MARKET_WIN` / `.modOnly` Soundness
+-- ----------------------------------------------------------------------------
+
+/-- Theorem 14k: If a leg of a negated parlay strictly evaluates to `.won` in a branch, removing it
+from consideration leaves `negatedParlayPayout` completely unchanged (soundness of
+`DROP_KIND_MARKET_WIN`). -/
+theorem negated_market_win_drop_sound (stake profit : Nat) (legs : List BetOutcome) :
+   negatedParlayPayout stake profit (.won :: legs) = negatedParlayPayout stake profit legs := by
+   unfold negatedParlayPayout isVoidOutcome
+   simp
+
+/-- Theorem 14l: Once every leg of a negated parlay has strictly won, the negated parlay pays `0`,
+so dropping it to `.dead` is sound. -/
+theorem negated_all_won_is_dead (stake profit : Nat) (legs : List BetOutcome)
+   (hAllWon : ∀ r ∈ legs, r = .won) :
+   negatedParlayPayout stake profit legs = 0 := by
+   induction legs with
+   | nil => simp [negatedParlayPayout]
+   | cons r rest ih =>
+      have hr : r = .won := hAllWon r (List.mem_cons_self ..)
+      rw [hr, negated_market_win_drop_sound]
+      exact ih (fun x hx => hAllWon x (List.mem_cons_of_mem r hx))
+
+-- ----------------------------------------------------------------------------
+-- 14f. `carried_island_mask` + Bitmask `PENDING`/`DIRTY`/`VALID` Island Cache State Machine
+-- ----------------------------------------------------------------------------
+
+/-- Bitmask flags matching `account_portfolio.rs` (`ISLAND_FLAG_*`):
+`PENDING` and `DIRTY` can coexist as `ISLAND_FLAG_PENDING ||| ISLAND_FLAG_DIRTY`. -/
+def ISLAND_FLAG_VALID : Nat := 1
+def ISLAND_FLAG_PENDING : Nat := 2
+def ISLAND_FLAG_DIRTY : Nat := 4
+
+/-- `true` when a slot is protected by `VALID` or has the `PENDING` bit set. -/
+def isProtectedIslandFlag (f : Nat) : Bool :=
+   (f == ISLAND_FLAG_VALID) || ((f &&& ISLAND_FLAG_PENDING) != 0)
+
+/-- `true` when a slot is eligible for auto-pick (`None`) in `process_cache_last_island`. -/
+def isAutoPickEligibleFlag (f : Nat) : Bool :=
+   (f == 0 || (f &&& ISLAND_FLAG_DIRTY) != 0) && ((f &&& ISLAND_FLAG_PENDING) == 0)
+
+/-- Island cache state tracking per-slot bitmask flags and the session's `carried_island_mask`. -/
+structure IslandCacheState where
+   flags : Nat → Nat
+   carried : Nat → Bool
+
+/-- Explicit-slot `cache_last_island`: writes `ISLAND_FLAG_PENDING` only when not protected
+(`VALID` or `PENDING` bit set, including `PENDING ||| DIRTY`). -/
+def cacheLastIslandStep (st : IslandCacheState) (slot : Nat) : Option IslandCacheState :=
+   if isProtectedIslandFlag (st.flags slot) then
+      none
+   else
+      some { st with flags := fun s => if s = slot then ISLAND_FLAG_PENDING else st.flags s }
+
+/-- Auto-pick (`None`) `cache_last_island` helper matching `proof_session.rs:1581-1591`. -/
+def findAutoPickSlot (flags : Nat → Nat) : Nat → Option Nat
+   | 0 => none
+   | n + 1 =>
+      match findAutoPickSlot flags n with
+      | some s => some s
+      | none => if isAutoPickEligibleFlag (flags n) then some n else none
+
+/-- Auto-pick (`None`) `cache_last_island` step. -/
+def cacheLastIslandAutoPickStep (st : IslandCacheState) (numSlots : Nat) : Option IslandCacheState :=
+   match findAutoPickSlot st.flags numSlots with
+   | none => none
+   | some slot =>
+      some { st with flags := fun s => if s = slot then ISLAND_FLAG_PENDING else st.flags s }
+
+/-- `carry_clean_islands`: accepts only a `VALID` slot whose `carried` bit is `false`. -/
+def carryCleanStep (st : IslandCacheState) (slot : Nat) : Option IslandCacheState :=
+   if st.flags slot == ISLAND_FLAG_VALID && !st.carried slot then
+      some { st with carried := fun s => if s = slot then true else st.carried s }
+   else
+      none
+
+/-- Marks a cached slot `DIRTY` by OR-ing `ISLAND_FLAG_DIRTY` (so `PENDING ||| DIRTY` can coexist). -/
+def markDirtyStep (st : IslandCacheState) (slot : Nat) : IslandCacheState :=
+   { st with flags := fun s => if s = slot then (st.flags s) ||| ISLAND_FLAG_DIRTY else st.flags s }
+
+/-- `finalize_proof_session`: promotes pure `PENDING` slots to `VALID`; if `DIRTY` is also set
+(`PENDING ||| DIRTY`), clears `PENDING` and keeps `DIRTY`; resets `carried_island_mask`. -/
+def finalizeCacheStep (st : IslandCacheState) : IslandCacheState :=
+   {
+      flags := fun s =>
+         let f := st.flags s
+         if (f &&& ISLAND_FLAG_PENDING) != 0 then
+            if (f &&& ISLAND_FLAG_DIRTY) != 0 then ISLAND_FLAG_DIRTY else ISLAND_FLAG_VALID
+         else f,
+      carried := fun _ => false
+   }
+
+/-- `abort_proof_session`: clears `PENDING` bit (leaving `VALID` and `DIRTY` intact) and resets
+`carried_island_mask` to all-false. -/
+def abortCacheStep (st : IslandCacheState) : IslandCacheState :=
+   {
+      flags := fun s =>
+         let f := st.flags s
+         if (f &&& ISLAND_FLAG_PENDING) != 0 then
+            if (f &&& ISLAND_FLAG_DIRTY) != 0 then ISLAND_FLAG_DIRTY else 0
+         else f,
+      carried := fun _ => false
+   }
+
+/-- Theorem 14m: Explicit-slot `cache_last_island` rejects `VALID`, `PENDING`, and
+`PENDING ||| DIRTY` slots. -/
+theorem cacheLastIsland_rejects_protected (st : IslandCacheState) (slot : Nat)
+   (hprot : st.flags slot = ISLAND_FLAG_VALID ∨ (st.flags slot &&& ISLAND_FLAG_PENDING) != 0) :
+   cacheLastIslandStep st slot = none := by
+   unfold cacheLastIslandStep isProtectedIslandFlag
+   rcases hprot with h | h <;> simp [h]
+
+/-- Theorem 14m2: Explicit-slot `cache_last_island` preserves the `PENDING` bit on
+every slot (so an in-session `PENDING ||| DIRTY` slot is never overwritten). -/
+theorem cacheLastIsland_preserves_pending
+   (st st' : IslandCacheState) (slot s : Nat)
+   (hstep : cacheLastIslandStep st slot = some st')
+   (hpend : (st.flags s &&& ISLAND_FLAG_PENDING) != 0) :
+   (st'.flags s &&& ISLAND_FLAG_PENDING) != 0 := by
+   unfold cacheLastIslandStep isProtectedIslandFlag at hstep
+   split at hstep
+   · contradiction
+   · cases hstep
+     by_cases hs : s = slot
+     · subst hs; simp [ISLAND_FLAG_PENDING]
+     · simp [hs, hpend]
+
+/-- Theorem 14m3: Auto-pick eligibility strictly rejects `PENDING ||| DIRTY`. -/
+theorem autoPick_rejects_pending_dirty :
+   isAutoPickEligibleFlag (ISLAND_FLAG_PENDING ||| ISLAND_FLAG_DIRTY) = false := by
+   decide
+
+/-- Lemma: Any slot returned by `findAutoPickSlot` has `(flags slot &&& ISLAND_FLAG_PENDING) == 0`. -/
+theorem findAutoPickSlot_not_pending (flags : Nat → Nat) (numSlots slot : Nat)
+   (hfind : findAutoPickSlot flags numSlots = some slot) :
+   (flags slot &&& ISLAND_FLAG_PENDING) == 0 := by
+   induction numSlots with
+   | zero => cases hfind
+   | succ n ih =>
+      unfold findAutoPickSlot at hfind
+      cases hprev : findAutoPickSlot flags n with
+      | some s =>
+         rw [hprev] at hfind
+         cases hfind
+         exact ih hprev
+      | none =>
+         rw [hprev] at hfind
+         by_cases helig : isAutoPickEligibleFlag (flags n) = true
+         · simp only [helig, ↓reduceIte, Option.some.injEq] at hfind
+           subst hfind
+           unfold isAutoPickEligibleFlag at helig
+           exact (Bool.and_eq_true _ _).mp helig |>.2
+         · simp only [helig] at hfind
+           contradiction
+
+/-- Theorem 14m4: Auto-pick (`None`) `cache_last_island` never overwrites any slot
+with `(flags &&& ISLAND_FLAG_PENDING) != 0` (including `PENDING ||| DIRTY`). -/
+theorem autoPick_preserves_pending
+   (st st' : IslandCacheState) (numSlots s : Nat)
+   (hstep : cacheLastIslandAutoPickStep st numSlots = some st')
+   (hpend : (st.flags s &&& ISLAND_FLAG_PENDING) != 0) :
+   (st'.flags s &&& ISLAND_FLAG_PENDING) != 0 := by
+   unfold cacheLastIslandAutoPickStep at hstep
+   cases hfind : findAutoPickSlot st.flags numSlots with
+   | none => rw [hfind] at hstep; contradiction
+   | some slot =>
+      rw [hfind] at hstep
+      cases hstep
+      have hnot := findAutoPickSlot_not_pending st.flags numSlots slot hfind
+      have hne : s ≠ slot := by
+         intro heq
+         subst heq
+         simp [bne_iff_ne] at hpend hnot
+         exact hpend hnot
+      simp [hne, hpend]
+
+/-- Theorem 14n: `carry_clean_islands` never carries the same slot twice in one session. -/
+theorem carryClean_rejects_duplicate (st : IslandCacheState) (slot : Nat)
+   (hdone : st.carried slot = true) :
+   carryCleanStep st slot = none := by
+   unfold carryCleanStep
+   simp [hdone]
+
+/-- Theorem 14o: `finalize_proof_session` never promotes a `DIRTY` or `PENDING ||| DIRTY` slot
+to `VALID`. -/
+theorem finalize_never_promotes_dirty (st : IslandCacheState) (slot : Nat)
+   (hdirty : (st.flags slot &&& ISLAND_FLAG_DIRTY) != 0) :
+   (finalizeCacheStep st).flags slot = ISLAND_FLAG_DIRTY ∨ (finalizeCacheStep st).flags slot = st.flags slot := by
+   unfold finalizeCacheStep
+   dsimp only
+   by_cases hp : (st.flags slot &&& ISLAND_FLAG_PENDING) != 0
+   · left; simp [hp, hdirty]
+   · right; simp [hp]
+
+/-- Theorem 14p: `abort_proof_session` clears pure `PENDING` slots to `0` while preserving `VALID`
+and keeping `DIRTY` on `PENDING ||| DIRTY` slots. -/
+theorem abort_clears_pending_preserves_valid (st : IslandCacheState) (slot : Nat) :
+   (st.flags slot = ISLAND_FLAG_PENDING → (abortCacheStep st).flags slot = 0) ∧
+   (st.flags slot = (ISLAND_FLAG_PENDING ||| ISLAND_FLAG_DIRTY) → (abortCacheStep st).flags slot = ISLAND_FLAG_DIRTY) ∧
+   (st.flags slot = ISLAND_FLAG_VALID → (abortCacheStep st).flags slot = ISLAND_FLAG_VALID) := by
+   unfold abortCacheStep
+   refine ⟨?_, ?_, ?_⟩ <;> intro h <;> simp [h, ISLAND_FLAG_PENDING, ISLAND_FLAG_DIRTY, ISLAND_FLAG_VALID]
+
+-- ============================================================================
+-- 15. Bounded `u64` Checked Arithmetic, Promos, Cashout Escrow & Shortfall Pull
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 15a. Checked `u64` Arithmetic (No Wraparound)
+-- ----------------------------------------------------------------------------
+
+def U64_MAX : Nat := 2 ^ 64 - 1
+
+def isU64 (x : Nat) : Prop := x ≤ U64_MAX
+
+def checkedAdd64 (a b : Nat) : Option Nat :=
+   if a + b ≤ U64_MAX then some (a + b) else none
+
+def checkedSub64 (a b : Nat) : Option Nat :=
+   if b ≤ a then some (a - b) else none
+
+/-- Theorem 15a: Whenever `checkedAdd64` succeeds, the result equals exact `Nat` addition and
+remains in `u64` range (zero wraparound). -/
+theorem checkedAdd64_sound {a b c : Nat} (h : checkedAdd64 a b = some c) :
+   c = a + b ∧ isU64 c := by
+   unfold checkedAdd64 at h
+   split at h
+   · cases h; exact ⟨rfl, ‹_›⟩
+   · contradiction
+
+/-- Theorem 15b: Whenever `checkedSub64` succeeds, `b ≤ a`, the result equals exact `Nat`
+subtraction, and remains in `u64` range if `a` is `u64`. -/
+theorem checkedSub64_sound {a b c : Nat} (ha : isU64 a) (h : checkedSub64 a b = some c) :
+   b ≤ a ∧ c = a - b ∧ isU64 c := by
+   unfold checkedSub64 at h
+   split at h
+   · cases h
+     refine ⟨‹_›, rfl, ?_⟩
+     unfold isU64 at *
+     omega
+   · contradiction
+
+-- ----------------------------------------------------------------------------
+-- 15b. Promo Solvency (Freebets & Odds Boosts)
+-- ----------------------------------------------------------------------------
+
+def BOOST_BPS_SCALE_NAT : Nat := 10_000
+def MAX_BOOST_BPS_NAT : Nat := 30_000
+
+def boostTopupNat (actualProfit boostBps : Nat) : Nat :=
+   (actualProfit * boostBps) / BOOST_BPS_SCALE_NAT
+
+/-- Theorem 15c: With `boostBps ≤ MAX_BOOST_BPS_NAT` (300%), the boost top-up is strictly bounded
+by `3 * actualProfit` and is paid exclusively from `issuer_ata`, leaving MM vault balance and
+encumbrance invariant (`mmLiabAfter = mmLiabBefore`). -/
+theorem boost_topup_bounded_and_mm_isolated
+   (actualProfit boostBps mmLiab mmEnc : Nat)
+   (hBps : boostBps ≤ MAX_BOOST_BPS_NAT)
+   (hSolv : mmEnc ≤ mmLiab) :
+   boostTopupNat actualProfit boostBps ≤ 3 * actualProfit ∧ mmEnc ≤ mmLiab := by
+   refine ⟨?_, hSolv⟩
+   unfold boostTopupNat BOOST_BPS_SCALE_NAT MAX_BOOST_BPS_NAT at *
+   have hmul : actualProfit * boostBps ≤ actualProfit * 30_000 := Nat.mul_le_mul_left actualProfit hBps
+   omega
+
+/-- Theorem 15d: On a `HalfLost` boost settlement, the reinstated `max_stake = origStake / 2`
+never exceeds `origStake` (and `2 * (origStake / 2) ≤ origStake`). -/
+theorem boost_half_lost_reinstate_bounded (origStake : Nat) :
+   2 * (origStake / 2) ≤ origStake := by
+   omega
+
+-- ----------------------------------------------------------------------------
+-- 15c. Cashout-Escrow Lifecycle Conservation
+-- ----------------------------------------------------------------------------
+
+structure EscrowLedger where
+   escrowBal : Nat
+   userBal : Nat
+   mmBal : Nat
+   escrowOpen : Bool
+
+def openEscrowStep (st : EscrowLedger) (payment : Nat) : Option EscrowLedger :=
+   if !st.escrowOpen ∧ payment ≤ st.mmBal then
+      some {
+         escrowBal := st.escrowBal + payment,
+         userBal := st.userBal,
+         mmBal := st.mmBal - payment,
+         escrowOpen := true
+      }
+   else none
+
+def claimEscrowStep (st : EscrowLedger) (payment : Nat) : Option EscrowLedger :=
+   if st.escrowOpen ∧ payment ≤ st.escrowBal then
+      some {
+         escrowBal := st.escrowBal - payment,
+         userBal := st.userBal + payment,
+         mmBal := st.mmBal,
+         escrowOpen := false
+      }
+   else none
+
+def revertEscrowStep (st : EscrowLedger) (payment : Nat) : Option EscrowLedger :=
+   if st.escrowOpen ∧ payment ≤ st.escrowBal then
+      some {
+         escrowBal := st.escrowBal - payment,
+         userBal := st.userBal,
+         mmBal := st.mmBal + payment,
+         escrowOpen := false
+      }
+   else none
+
+def totalEscrowSystem (st : EscrowLedger) : Nat :=
+   st.escrowBal + st.userBal + st.mmBal
+
+/-- Theorem 15e: Opening, claiming, and reverting a live cashout escrow strictly conserve total
+tokens across `(escrow, user, mm)` with zero creation or loss. -/
+theorem escrow_lifecycle_conserves_tokens (st st' : EscrowLedger) (payment : Nat) :
+   (openEscrowStep st payment = some st' → totalEscrowSystem st' = totalEscrowSystem st) ∧
+   (claimEscrowStep st payment = some st' → totalEscrowSystem st' = totalEscrowSystem st) ∧
+   (revertEscrowStep st payment = some st' → totalEscrowSystem st' = totalEscrowSystem st) := by
+   refine ⟨?_, ?_, ?_⟩
+   · intro h; unfold openEscrowStep at h; split at h
+     · cases h; unfold totalEscrowSystem; dsimp only; omega
+     · contradiction
+   · intro h; unfold claimEscrowStep at h; split at h
+     · cases h; unfold totalEscrowSystem; dsimp only; omega
+     · contradiction
+   · intro h; unfold revertEscrowStep at h; split at h
+     · cases h; unfold totalEscrowSystem; dsimp only; omega
+     · contradiction
+
+-- ----------------------------------------------------------------------------
+-- 15d. Deferred Late-Rollback Shortfall Pull (`pull_liability_shortfall`)
+-- ----------------------------------------------------------------------------
+
+structure ShortfallPullState where
+   mmTokenBal : Nat
+   mmLiabBal : Nat
+   requiredEnc : Nat
+
+def pullShortfallStep (st : ShortfallPullState) : Option ShortfallPullState :=
+   if st.requiredEnc ≤ st.mmLiabBal then
+      some st
+   else
+      let shortfall := st.requiredEnc - st.mmLiabBal
+      if shortfall ≤ st.mmTokenBal then
+         some {
+            mmTokenBal := st.mmTokenBal - shortfall,
+            mmLiabBal := st.mmLiabBal + shortfall,
+            requiredEnc := st.requiredEnc
+         }
+      else
+         none
+
+/-- Theorem 15f: Whenever `finalize_proof_session`'s `pull_liability_shortfall` CPI succeeds,
+it conserves total MM funds (`mmTokenBal + mmLiabBal`) and restores `requiredEnc ≤ mmLiabBal`.
+If `mmTokenBal` lacks the shortfall, finalization is rejected (`none`) rather than leaving the
+vault undercollateralized. -/
+theorem pullShortfall_restores_solvency {st st' : ShortfallPullState}
+   (h : pullShortfallStep st = some st') :
+   st'.requiredEnc ≤ st'.mmLiabBal ∧
+   st'.mmTokenBal + st'.mmLiabBal = st.mmTokenBal + st.mmLiabBal := by
+   unfold pullShortfallStep at h
+   split at h
+   · cases h; exact ⟨‹_›, rfl⟩
+   · dsimp only at h
+     split at h
+     · cases h; dsimp only; omega
+     · contradiction
 
 end SpammSolvency

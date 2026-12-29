@@ -16,12 +16,12 @@ use pinocchio::{
    hint::unlikely,
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
+use pinocchio_system::ID as SYSTEM_ID;
 
 use crate::state::InitProgramIxPayload;
 use spamm_aggregator::{
    helpers::{
-      get_rent, verify_rent_sysvar, verify_signer, verify_system_program,
+      create_pda_account, get_rent, verify_rent_sysvar, verify_signer, verify_system_program,
    },
    state::{
       MmAccountConfig, MM_CONFIG_PDA_HEADER_LEN, MM_ACCOUNT_CONFIG_SEED,
@@ -52,7 +52,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Err(ProgramError::InvalidInstructionData);
    }
 
-   if unlikely(config_pda.lamports() > 0 || config_pda.data_len() != 0) {
+   if unlikely(config_pda.data_len() != 0 || !config_pda.owned_by(&SYSTEM_ID)) {
       log!("init_program: config pda must be empty");
       return Err(ProgramError::InvalidAccountData);
    }
@@ -72,14 +72,14 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       let signers = [Signer::from(&config_signer)];
 
       let config_space = MM_CONFIG_PDA_HEADER_LEN as u64;
-      CreateAccount {
-         from: feepayer,
-         to: config_pda,
-         lamports: get_rent(rent_sysvar, config_space)?,
-         space: config_space,
-         owner: program_id,
-      }
-      .invoke_signed(&signers)?;
+      create_pda_account(
+         feepayer,
+         config_pda,
+         get_rent(rent_sysvar, config_space)?,
+         config_space,
+         program_id,
+         &signers,
+      )?;
    }
 
    {
@@ -89,6 +89,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
          bump: config_bump,
          admin: parsed.admin,
          rfq_signer: parsed.rfq_signer,
+         allow_rfq_without_pdas: false,
       };
       zeropod::write(&initial, &mut data[..MM_CONFIG_PDA_HEADER_LEN])?;
    }

@@ -1,3 +1,3 @@
-export * from './encoding.js';
-export * from './sports.js';
-export * from './pdas.js';
+export * from './encoding';
+export * from './sports';
+export * from './pdas';

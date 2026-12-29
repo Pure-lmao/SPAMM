@@ -1,6 +1,8 @@
 # kalshi_combo_sim
 
-Tools for gathering Kalshi combo (`KXMVE*`) trade data using Kalshi's unauthenticated public REST API, enriching each combo leg with its underlying market and parent event metadata, and storing everything in a `bun:sqlite` database so we can extend it incrementally and compare MM collateral requirements against SPAMM's portfolio prover.
+Tools for gathering Kalshi combo (`KXMVE*`) trade data using Kalshi's unauthenticated public REST API, enriching each combo leg with its underlying market and parent event metadata, and storing everything in a `bun:sqlite` database so we can compare MM collateral requirements across naive collateral, Kalshi Collateral Return, and SPAMM's portfolio prover.
+
+For benchmark results and collateral savings vs. naive collateral and Kalshi CR, see [results.md](results.md).
 
 ## Usage
 

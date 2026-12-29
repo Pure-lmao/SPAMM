@@ -2,15 +2,15 @@ import {
    ADDRESS_LEN,
    U32_LEN,
    U64_LEN,
-} from '../constants.js';
-import { getEventIdEncoder, getMarketIdEncoder } from '../codex/index.js';
+} from '../constants';
+import { getEventIdEncoder, getMarketIdEncoder } from '../codex/index';
 import {
    MARKET_ID_BODY_WIRE_SIZE,
    MARKET_QUOTES_PROXY_RETURN_MAX,
    type EventGameState,
    type EventId,
    type MarketId,
-} from '../types.js';
+} from '../types';
 
 const eventIdEncoder = getEventIdEncoder();
 const marketIdEncoder = getMarketIdEncoder();

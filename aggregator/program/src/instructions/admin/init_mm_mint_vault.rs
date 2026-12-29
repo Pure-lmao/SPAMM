@@ -101,7 +101,11 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       &[signer],
    )?;
 
-   let enc = MmEncumbrancePdaData::new(bump);
+   let enc = MmEncumbrancePdaData::new(
+      bump,
+      *mm_token_account.address(),
+      *mm_liability_token_account.address(),
+   );
    {
       let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
       zeropod::write(&enc, enc_data.as_mut())?;

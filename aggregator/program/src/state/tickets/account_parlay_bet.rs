@@ -46,10 +46,15 @@ pub struct ParlayBetAccountHeader {
    pub filler_address: Address,
    pub result: BetResult,
    pub num_legs: u8,
-   /// `0` = unnetted (or Mode 1), `1` = Mode 0 netted on same-event/period `NettingPda`.
+   pub is_negated: bool,
+   /// `0` = Mode 0 gross-only, `1` = Mode 0 SGP netted on `NettingPda`, `2` = Mode 1 streaming.
    pub netting_mode_flags: u8,
    /// Profit portion tracked inside Mode 0 `NettingPda` (`<= payout - amount`; remainder is unnetted).
    pub netted_grid_profit: u64,
+   /// Mode 1 fill sequence (`0` for Mode 0 routes or after a late rollback).
+   pub mode1_fill_seq: u64,
+   /// `true` while a live cashout escrow PDA is open for this ticket.
+   pub has_live_escrow: bool,
 }
 
 wire_offsets!(parlay_bet_account_header_offsets for ParlayBetAccountHeader {
@@ -69,8 +74,11 @@ wire_offsets!(parlay_bet_account_header_offsets for ParlayBetAccountHeader {
    filler_address: ADDRESS_LEN,
    result: 1,
    num_legs: 1,
+   is_negated: 1,
    netting_mode_flags: 1,
    netted_grid_profit: 8,
+   mode1_fill_seq: 8,
+   has_live_escrow: 1,
 });
 
 pub const PARLAY_BET_RESULT_OFFSET: usize = parlay_bet_account_header_offsets::result;
@@ -104,12 +112,12 @@ pub struct ParlayLegSettleView {
 /// Compute effective rollback deadline for parlay leg `leg_idx`.
 #[inline(always)]
 pub const fn parlay_leg_rollback_deadline(
-   is_pregame: bool,
+   event_state_sequence: u16,
    header_rollback_deadline: u64,
    late_rolled_back_mask: u64,
    leg_idx: usize,
 ) -> u64 {
-   if is_pregame {
+   if event_state_sequence < 2 {
       0
    } else if leg_idx < 64 && (late_rolled_back_mask & (1u64 << leg_idx)) != 0 {
       u64::MAX
@@ -137,8 +145,11 @@ pub struct ParlayBetAccountData {
    pub filler_address: Address,
    pub result: BetResult,
    pub num_legs: u8,
+   pub is_negated: bool,
    pub netting_mode_flags: u8,
    pub netted_grid_profit: u64,
+   pub mode1_fill_seq: u64,
+   pub has_live_escrow: bool,
    /// Only `0..num_legs` are meaningful.
    pub legs: [ParlayLegWire; MAX_RFQ_PARLAY_LEGS],
 }
@@ -265,6 +276,17 @@ impl ParlayBetAccountData {
          odds_scaled,
          result,
       })
+   }
+
+   #[inline(always)]
+   pub fn write_has_live_escrow(data: &mut [u8], has_live_escrow: bool) -> Result<(), ProgramError> {
+      if unlikely(data.len() < PARLAY_BET_HEADER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: header length checked.
+      let parlay_view = unsafe { ParlayBetAccountHeader::view_unchecked_mut(&mut data[..PARLAY_BET_HEADER_LEN]) };
+      parlay_view.set_has_live_escrow(has_live_escrow)?;
+      Ok(())
    }
 
    #[inline(always)]

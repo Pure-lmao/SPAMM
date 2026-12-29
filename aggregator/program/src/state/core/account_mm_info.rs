@@ -4,12 +4,13 @@
 //! Layout: [`MmInfoHeader`] + [`RfqRegisterLine`] × [`MM_INFO_RFQ_LINES`].
 //! Empty RFQ slots use `expiry == 0`.
 
-use pinocchio::{error::ProgramError, hint::unlikely, AccountView, ProgramResult};
+use pinocchio::{error::ProgramError, hint::unlikely, AccountView, Address, ProgramResult};
 use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
 use crate::{
    assert_wire_fields,
+   constants::ADDRESS_LEN,
    errors::SpammError,
 };
 
@@ -45,6 +46,8 @@ pub struct MmInfoHeader {
    pub blacklisted: u8,
    /// Number of open mint vaults (`init_mm_mint_vault` +1, `close_mm_mint_vault` -1).
    pub open_vaults: u8,
+   /// MM program address this `mm_info` PDA belongs to (avoids `derive_mm_info_pda` in CPI checks).
+   pub mm_program: Address,
 }
 
 assert_wire_fields!(MmInfoHeader;
@@ -52,6 +55,7 @@ assert_wire_fields!(MmInfoHeader;
    bump: 1,
    blacklisted: 1,
    open_vaults: 1,
+   mm_program: ADDRESS_LEN,
 );
 
 pub const MM_INFO_HEADER_LEN: usize = match MmInfoHeader::SIZE {
@@ -68,6 +72,7 @@ pub struct MmInfo {
    pub bump: u8,
    pub blacklisted: u8,
    pub open_vaults: u8,
+   pub mm_program: Address,
    pub lines: [RfqRegisterLine; MM_INFO_RFQ_LINES],
 }
 
@@ -111,6 +116,15 @@ impl MmInfoHeader {
    }
 
    #[inline(always)]
+   pub fn read_mm_program(data: &[u8]) -> Result<&Address, ProgramError> {
+      if unlikely(data.len() < MM_INFO_HEADER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      let view = unsafe { Self::view_unchecked(&data[..MM_INFO_HEADER_LEN]) };
+      Ok(view.mm_program())
+   }
+
+   #[inline(always)]
    pub fn write_open_vaults(data: &mut [u8], open_vaults: u8) -> Result<(), ProgramError> {
       if unlikely(data.len() < MM_INFO_HEADER_LEN) {
          return Err(ProgramError::InvalidAccountData);
@@ -141,6 +155,7 @@ impl MmInfo {
          bump: header.bump,
          blacklisted: header.blacklisted,
          open_vaults: header.open_vaults,
+         mm_program: header.mm_program,
          lines,
       })
    }
@@ -155,6 +170,7 @@ impl MmInfo {
          bump: self.bump,
          blacklisted: self.blacklisted,
          open_vaults: self.open_vaults,
+         mm_program: self.mm_program,
       };
       zeropod::write(&header, &mut out[..MM_INFO_HEADER_LEN])?;
       for i in 0..MM_INFO_RFQ_LINES {

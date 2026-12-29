@@ -57,7 +57,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    let disc = acc_data[0];
    let is_cashout = disc == CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR;
-   let num_legs = if is_cashout {
+   let (num_legs, is_negated) = if is_cashout {
       let header = CashoutParlayAccountData::header_view(acc_data)?;
       verify_cashout_parlay_pda_address(
          &parlay_addr,
@@ -65,7 +65,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          header.cashout_id(),
          header.bump(),
       )?;
-      header.num_legs() as usize
+      (header.num_legs() as usize, header.is_negated())
    } else {
       if unlikely(disc != PARLAY_BET_ACCOUNT_DISCRIMINATOR) {
          return Err(ProgramError::InvalidAccountData);
@@ -76,7 +76,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          log!("apply_results_to_parlay: CashedOut ticket awaits claim or revert");
          return Err(SpammError::InvalidCashout.into());
       }
-      header.num_legs() as usize
+      (header.num_legs() as usize, header.is_negated())
    };
 
    for (i, &leg_byte) in data.iter().enumerate() {
@@ -109,14 +109,14 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    }
 
    if is_cashout {
-      let folded = fold_cashout_parlay_ticket_result_from_account(acc_data, num_legs)?;
+      let folded = fold_cashout_parlay_ticket_result_from_account(acc_data, num_legs, is_negated)?;
       // SAFETY: header len validated above.
       let hdr = unsafe {
          CashoutParlayHeader::view_unchecked_mut(&mut acc_data[..CASHOUT_PARLAY_HEADER_LEN])
       };
       hdr.set_result(&folded)?;
    } else {
-      let folded = fold_parlay_ticket_result_from_account(acc_data, num_legs)?;
+      let folded = fold_parlay_ticket_result_from_account(acc_data, num_legs, is_negated)?;
       // SAFETY: header len validated above.
       let hdr = unsafe {
          ParlayBetAccountHeader::view_unchecked_mut(&mut acc_data[..PARLAY_BET_HEADER_LEN])

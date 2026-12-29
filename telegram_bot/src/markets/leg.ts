@@ -77,7 +77,6 @@ export function buildMarketId(leg: Leg): MarketId {
       eventId: { event: BigInt(leg.eventId), league: leg.leagueId, sport: leg.sportApiId as MarketId["eventId"]["sport"] },
       mkt: leg.marketWireId,
       period: leg.periodId,
-      isPregame: true,
       player: BigInt(leg.playerId),
       operator: address(leg.operator),
       mint: address(leg.mint),

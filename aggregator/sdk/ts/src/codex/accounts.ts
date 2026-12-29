@@ -43,9 +43,11 @@ import {
    MAX_STACK_DEPTH,
    MMA_FIGHT_GRID_CELLS,
    MM_INFO_RFQ_LINES,
+   MODE1_LOG_BUF_HEADER_LEN,
+   MODE1_LOG_BUF_MAGIC,
    SYSTEM_PROGRAM_ID,
    U64_LEN,
-} from '../constants.js';
+} from '../constants';
 
 import {
    ACTIVE_BOOK_HEADER_LEN,
@@ -71,6 +73,8 @@ import {
    CASHOUT_PARLAY_LEG_WIRE_LEN,
    CONFIG_PDA_DISCRIMINATOR,
    CONFIG_PDA_LEN,
+   DELTA_STAGE_DISCRIMINATOR,
+   DELTA_STAGE_HEADER_LEN,
    DYN2D_HEADER_LEN,
    EVENT_RESULT_DISCRIMINATOR,
    EVENT_RESULT_LEN,
@@ -121,6 +125,7 @@ import {
    type BetFiller,
    type BookLeg,
    type BookRow,
+   type CachedIsland,
    type BoostAccountData,
    type CashoutAccountData,
    type CashoutEscrowAccountData,
@@ -128,6 +133,7 @@ import {
    type CashoutParlayLeg,
    type ConfigAccountData,
    type DecodedAccountData,
+   type DeltaStageAccountData,
    type EventResultAccountData,
    type EventStateData,
    type FreebetAccountData,
@@ -138,12 +144,14 @@ import {
    type MmInfoAccountData,
    type MmListAccountData,
    type MmMarketDataAccountData,
+   type Mode1LogBufferHeader,
+   type Mode1RingRecord,
    type NettingAccountData,
    type NettingCommonHeader,
    type ParlayBetAccountData,
    type ProofSessionAccountData,
    type StackFrame,
-} from '../types.js';
+} from '../types';
 
 
 import {
@@ -164,9 +172,9 @@ import {
    getMarketIdEncoder,
    getU32BigintDecoder,
    getU32BigintEncoder,
-} from './shared.js';
+} from './shared';
 
-import { decodeLiveParlayLegsBytes } from './fill.js';
+import { decodeLiveParlayLegsBytes } from './fill';
 
 const getBetFillerWireEncoder = (): Encoder<BetFiller> =>
    getStructEncoder([
@@ -174,7 +182,8 @@ const getBetFillerWireEncoder = (): Encoder<BetFiller> =>
       ['amount', getU64Encoder()],
       ['reservedProfit', getU64Encoder()],
       ['oddsScaled', getU32BigintEncoder('oddsScaled')],
-      ['isPotentiallyNetted', getBoolU8Encoder()],
+      ['nettingRoute', getU8Encoder()],
+      ['mode1FillSeq', getU64Encoder()],
    ]);
 
 const getBetFillerWireDecoder = (): Decoder<BetFiller> =>
@@ -183,7 +192,8 @@ const getBetFillerWireDecoder = (): Decoder<BetFiller> =>
       ['amount', getU64Decoder()],
       ['reservedProfit', getU64Decoder()],
       ['oddsScaled', getU32BigintDecoder()],
-      ['isPotentiallyNetted', getBoolU8Decoder()],
+      ['nettingRoute', getU8Decoder()],
+      ['mode1FillSeq', getU64Decoder()],
    ]);
 
 const getBetAccountHeaderDecoder = (): Decoder<Omit<BetAccountData, 'fillers'>> =>
@@ -207,6 +217,7 @@ const getBetAccountHeaderDecoder = (): Decoder<Omit<BetAccountData, 'fillers'>> 
       ['eventGameState', getEventGameStateDecoder()],
       ['result', getBetResultU8Decoder()],
       ['numFillers', getU8Decoder()],
+      ['hasLiveEscrow', getBoolU8Decoder()],
    ]);
 
 function encodeLiveBetFillersBytes(fillers: readonly BetFiller[], numFillers: number): Uint8Array {
@@ -264,6 +275,7 @@ export const getBetAccountDataEncoder = (): Encoder<BetAccountData> =>
          ['eventGameState', getEventGameStateEncoder()],
          ['result', getBetResultU8Encoder()],
          ['numFillers', getU8Encoder()],
+         ['hasLiveEscrow', getBoolU8Encoder()],
          ['fillersBytes', getBytesEncoder()],
       ]),
       (data) => ({
@@ -286,6 +298,7 @@ export const getBetAccountDataEncoder = (): Encoder<BetAccountData> =>
          eventGameState: data.eventGameState,
          result: data.result,
          numFillers: data.numFillers,
+         hasLiveEscrow: data.hasLiveEscrow,
          fillersBytes: encodeLiveBetFillersBytes(data.fillers, data.numFillers),
       }),
    );
@@ -312,6 +325,7 @@ export const getBetAccountDataDecoder = (): Decoder<BetAccountData> =>
          ['eventGameState', getEventGameStateDecoder()],
          ['result', getBetResultU8Decoder()],
          ['numFillers', getU8Decoder()],
+         ['hasLiveEscrow', getBoolU8Decoder()],
          ['fillersBytes', getBytesDecoder()],
       ]),
       (decoded) => ({
@@ -334,6 +348,7 @@ export const getBetAccountDataDecoder = (): Decoder<BetAccountData> =>
          eventGameState: decoded.eventGameState,
          result: decoded.result,
          numFillers: decoded.numFillers,
+         hasLiveEscrow: decoded.hasLiveEscrow,
          fillers: decodeLiveBetFillersBytes(decoded.fillersBytes, decoded.numFillers),
       }),
    );
@@ -361,6 +376,7 @@ const getNettingCommonHeaderDecoder = (): Decoder<NettingCommonHeader> =>
       ],
       ['period', getU8Decoder()],
       ['eventId', getEventIdDecoder()],
+      ['routeNewToMode1', getU8Decoder()],
       ['eventCancelledPayout', getU64Decoder()],
    ]);
 
@@ -578,14 +594,16 @@ export const getMmEncumbranceAccountDataEncoder = (): Encoder<MmEncumbranceAccou
    getStructEncoder([
       ['discriminator', getU8Encoder()],
       ['bump', getU8Encoder()],
-      ['encumbrance', getU64Encoder()],
+      ['encumbranceMode0', getU64Encoder()],
+      ['encumbranceMode1', getU64Encoder()],
       ['openCashoutTickets', getU32Encoder()],
       ['portfolioMode', getU8Encoder()],
       ['seq', getU64Encoder()],
       ['logHash', getHash32Encoder()],
-      ['openTotalPayout', getU64Encoder()],
+      ['openTotalPayoutMode1', getU64Encoder()],
       ['cumPayoutAdded', getU64Encoder()],
       ['cumPayoutsPaid', getU64Encoder()],
+      ['postSnapUnverifiedLossReleased', getU64Encoder()],
       ['verifiedSeq', getU64Encoder()],
       ['verifiedLogHash', getHash32Encoder()],
       ['lastVerifiedTs', getU64Encoder()],
@@ -594,20 +612,24 @@ export const getMmEncumbranceAccountDataEncoder = (): Encoder<MmEncumbranceAccou
       ['snapCumPayoutAdded', getU64Encoder()],
       ['snapCumPayoutsPaid', getU64Encoder()],
       ['snapTs', getU64Encoder()],
+      ['mmTokenAccount', getAddressEncoder()],
+      ['mmLiabilityAta', getAddressEncoder()],
    ]);
 
 export const getMmEncumbranceAccountDataDecoder = (): Decoder<MmEncumbranceAccountData> =>
    getStructDecoder([
       ['discriminator', getU8Decoder()],
       ['bump', getU8Decoder()],
-      ['encumbrance', getU64Decoder()],
+      ['encumbranceMode0', getU64Decoder()],
+      ['encumbranceMode1', getU64Decoder()],
       ['openCashoutTickets', getU32Decoder()],
       ['portfolioMode', getU8Decoder()],
       ['seq', getU64Decoder()],
       ['logHash', getHash32Decoder()],
-      ['openTotalPayout', getU64Decoder()],
+      ['openTotalPayoutMode1', getU64Decoder()],
       ['cumPayoutAdded', getU64Decoder()],
       ['cumPayoutsPaid', getU64Decoder()],
+      ['postSnapUnverifiedLossReleased', getU64Decoder()],
       ['verifiedSeq', getU64Decoder()],
       ['verifiedLogHash', getHash32Decoder()],
       ['lastVerifiedTs', getU64Decoder()],
@@ -616,18 +638,22 @@ export const getMmEncumbranceAccountDataDecoder = (): Decoder<MmEncumbranceAccou
       ['snapCumPayoutAdded', getU64Decoder()],
       ['snapCumPayoutsPaid', getU64Decoder()],
       ['snapTs', getU64Decoder()],
+      ['mmTokenAccount', getAddressDecoder()],
+      ['mmLiabilityAta', getAddressDecoder()],
    ]);
 
 export const getMmMarketDataAccountDataEncoder = (): Encoder<MmMarketDataAccountData> =>
    getStructEncoder([
       ['discriminator', getU8Encoder()],
       ['bump', getU8Encoder()],
+      ['marketId', getMarketIdEncoder()],
    ]);
 
 export const getMmMarketDataAccountDataDecoder = (): Decoder<MmMarketDataAccountData> =>
    getStructDecoder([
       ['discriminator', getU8Decoder()],
       ['bump', getU8Decoder()],
+      ['marketId', getMarketIdDecoder()],
    ]);
 
 export const getMmAccountConfigEncoder = (): Encoder<MMConfigAccountData> =>
@@ -636,6 +662,7 @@ export const getMmAccountConfigEncoder = (): Encoder<MMConfigAccountData> =>
       ['bump', getU8Encoder()],
       ['admin', getAddressEncoder()],
       ['rfqSigner', getAddressEncoder()],
+      ['allowRfqWithoutPdas', getBoolU8Encoder()],
    ]);
 
 export const getMmAccountConfigDecoder = (): Decoder<MMConfigAccountData> =>
@@ -644,6 +671,7 @@ export const getMmAccountConfigDecoder = (): Decoder<MMConfigAccountData> =>
       ['bump', getU8Decoder()],
       ['admin', getAddressDecoder()],
       ['rfqSigner', getAddressDecoder()],
+      ['allowRfqWithoutPdas', getBoolU8Decoder()],
    ]);
 
 const getMmListAccountDataEncoder = (): Encoder<MmListAccountData> =>
@@ -695,8 +723,11 @@ const getParlayBetAccountHeaderDecoder = (): Decoder<Omit<ParlayBetAccountData, 
       ['fillerAddress', getAddressDecoder()],
       ['result', getBetResultU8Decoder()],
       ['numLegs', getU8Decoder()],
+      ['isNegated', getBoolU8Decoder()],
       ['nettingModeFlags', getU8Decoder()],
       ['nettedGridProfit', getU64Decoder()],
+      ['mode1FillSeq', getU64Decoder()],
+      ['hasLiveEscrow', getBoolU8Decoder()],
    ]);
 
 
@@ -715,6 +746,7 @@ export const getCashoutEscrowEncoder = (): Encoder<CashoutEscrowAccountData> =>
       ['payment', getU64Encoder()],
       ['marketMaker', getAddressEncoder()],
       ['isParlay', getBoolU8Encoder()],
+      ['escrowAta', getAddressEncoder()],
    ]);
 
 export const getCashoutEscrowDecoder = (): Decoder<CashoutEscrowAccountData> =>
@@ -732,6 +764,7 @@ export const getCashoutEscrowDecoder = (): Decoder<CashoutEscrowAccountData> =>
       ['payment', getU64Decoder()],
       ['marketMaker', getAddressDecoder()],
       ['isParlay', getBoolU8Decoder()],
+      ['escrowAta', getAddressDecoder()],
    ]);
 
 export const decodeCashoutEscrowAccountData = (data: ReadonlyUint8Array): CashoutEscrowAccountData => {
@@ -759,6 +792,7 @@ export const getMmInfoDecoder = (): Decoder<MmInfoAccountData> =>
       ['bump', getU8Decoder()],
       ['blacklisted', getBoolU8Decoder()],
       ['openVaults', getU8Decoder()],
+      ['mmProgram', getAddressDecoder()],
       ['lines', getArrayDecoder(getRfqRegisterLineDecoder(), { size: MM_INFO_RFQ_LINES })],
    ]);
 
@@ -789,6 +823,7 @@ const getCashoutAccountHeaderDecoder = (): Decoder<Omit<CashoutAccountData, 'fil
       ['amount', getU64Decoder()],
       ['payout', getU64Decoder()],
       ['timestamp', getU64Decoder()],
+      ['origTimestamp', getU64Decoder()],
       ['rollbackDeadline', getU64Decoder()],
       ['mode0LiveCranked', getBoolU8Decoder()],
       ['origEventStateSequence', getU16Decoder()],
@@ -797,6 +832,7 @@ const getCashoutAccountHeaderDecoder = (): Decoder<Omit<CashoutAccountData, 'fil
       ['cashoutEventGameState', getEventGameStateDecoder()],
       ['result', getBetResultU8Decoder()],
       ['numFillers', getU8Decoder()],
+      ['hasLiveEscrow', getBoolU8Decoder()],
    ]);
 
 export const decodeCashoutAccountDataStrict = (data: ReadonlyUint8Array): CashoutAccountData => {
@@ -865,13 +901,17 @@ const getCashoutParlayHeaderDecoder = (): Decoder<Omit<CashoutParlayAccountData,
       ['amount', getU64Decoder()],
       ['payout', getU64Decoder()],
       ['timestamp', getU64Decoder()],
+      ['origTimestamp', getU64Decoder()],
       ['rollbackDeadline', getU64Decoder()],
       ['lateRolledBackMask', getU64Decoder()],
       ['result', getBetResultU8Decoder()],
       ['originalFillerAddress', getAddressDecoder()],
       ['numLegs', getU8Decoder()],
+      ['isNegated', getBoolU8Decoder()],
       ['nettingModeFlags', getU8Decoder()],
       ['nettedGridProfit', getU64Decoder()],
+      ['mode1FillSeq', getU64Decoder()],
+      ['hasLiveEscrow', getBoolU8Decoder()],
    ]);
 
 export const decodeCashoutParlayAccountDataStrict = (
@@ -982,28 +1022,36 @@ export const decodeEventSeqAccountData = (
    return { discriminator, bump, count, updatedAt, entries };
 };
 
-const getBookRowDecoder = (): Decoder<BookRow> =>
+const getCachedIslandDecoder = (): Decoder<CachedIsland> =>
    transformDecoder(
       getStructDecoder([
-         ['ticketTypeHash', getHash32Decoder()],
-         ['stake', getU64Decoder()],
-         ['reservedProfit', getU64Decoder()],
-         ['modifiedWinMaxProfit', getU64Decoder()],
-         ['legStart', getU32Decoder()],
-         ['numLegs', getU8Decoder()],
+         ['capC', getU64Decoder()],
+         ['opMask', getU32Decoder()],
+         ['liveRows', getU16Decoder()],
          ['flags', getU8Decoder()],
-         ['_pad', fixDecoderSize(getBytesDecoder(), 2)],
+         ['_pad', getU8Decoder()],
+         ['rowsHash', getHash32Decoder()],
       ]),
-      (r) => ({
-         ticketTypeHash: r.ticketTypeHash,
-         stake: r.stake,
-         reservedProfit: r.reservedProfit,
-         modifiedWinMaxProfit: r.modifiedWinMaxProfit,
-         legStart: r.legStart,
-         numLegs: r.numLegs,
-         flags: r.flags,
+      (c) => ({
+         capC: c.capC,
+         opMask: c.opMask,
+         liveRows: c.liveRows,
+         flags: c.flags,
+         rowsHash: c.rowsHash,
       }),
    );
+
+const getBookRowDecoder = (): Decoder<BookRow> =>
+   getStructDecoder([
+      ['ticketTypeHash', getHash32Decoder()],
+      ['stake', getU64Decoder()],
+      ['reservedProfit', getU64Decoder()],
+      ['modifiedWinMaxProfit', getU64Decoder()],
+      ['legStart', getU32Decoder()],
+      ['numLegs', getU8Decoder()],
+      ['flags', getU8Decoder()],
+      ['islandId', getU16Decoder()],
+   ]);
 
 export const decodeActiveBookRowsAccountData = (
    data: ReadonlyUint8Array,
@@ -1019,12 +1067,18 @@ export const decodeActiveBookRowsAccountData = (
       ['bump', getU8Decoder()],
       ['syncedSeq', getU64Decoder()],
       ['syncedLogHash', getHash32Decoder()],
-      ['sessionLocked', getBoolU8Decoder()],
+      ['sessionLocked', getU8Decoder()],
       ['numOperators', getU8Decoder()],
       ['operators', getArrayDecoder(addrDecoder, { size: MAX_BOOK_OPERATORS })],
       ['numRows', getU16Decoder()],
       ['liveRows', getU16Decoder()],
       ['legPoolLen', getU32Decoder()],
+      ['compactReadRow', getU16Decoder()],
+      ['compactWriteRow', getU16Decoder()],
+      ['compactWriteLeg', getU32Decoder()],
+      ['compactNewNumOps', getU8Decoder()],
+      ['compactOpRemap', fixDecoderSize(getBytesDecoder(), MAX_BOOK_OPERATORS)],
+      ['cachedIslands', getArrayDecoder(getCachedIslandDecoder(), { size: 128 })],
    ]);
    const hdr = hdrDec.decode(bytes.subarray(0, ACTIVE_BOOK_HEADER_LEN));
    if (hdr.discriminator !== ACTIVE_BOOK_ROWS_DISCRIMINATOR) {
@@ -1053,6 +1107,12 @@ export const decodeActiveBookRowsAccountData = (
       numRows: hdr.numRows,
       liveRows: hdr.liveRows,
       legPoolLen: hdr.legPoolLen,
+      compactReadRow: hdr.compactReadRow,
+      compactWriteRow: hdr.compactWriteRow,
+      compactWriteLeg: hdr.compactWriteLeg,
+      compactNewNumOps: hdr.compactNewNumOps,
+      compactOpRemap: new Uint8Array(hdr.compactOpRemap),
+      cachedIslands: hdr.cachedIslands,
       rows,
    };
 };
@@ -1138,6 +1198,13 @@ export const decodeProofSessionAccountData = (
       ['islandRows', getArrayDecoder(getU16Decoder(), { size: MAX_ISLAND_ROWS })],
       ['islandWeights', getArrayDecoder(getU16Decoder(), { size: MAX_ISLAND_ROWS })],
       ['stackLen', getU8Decoder()],
+      ['verifiedRowCursor', getU16Decoder()],
+      ['leafEvalActive', getU8Decoder()],
+      ['leafEvalNextCell', getU16Decoder()],
+      ['leafEvalLocalRow', getU16Decoder()],
+      ['leafEvalLegIdx', getU8Decoder()],
+      ['lastIslandCacheable', getBoolU8Decoder()],
+      ['carriedIslandMask', getArrayDecoder(getU64Decoder(), { size: 2 })],
       ['stack', getArrayDecoder(getStackFrameDecoder(), { size: MAX_STACK_DEPTH })],
    ]);
    const raw = dec.decode(bytes);
@@ -1171,9 +1238,141 @@ export const decodeProofSessionAccountData = (
       islandRows: raw.islandRows.slice(0, raw.islandLen),
       islandWeights: raw.islandWeights.slice(0, raw.islandLen),
       stackLen: raw.stackLen,
+      verifiedRowCursor: raw.verifiedRowCursor,
+      leafEvalActive: raw.leafEvalActive,
+      leafEvalNextCell: raw.leafEvalNextCell,
+      leafEvalLocalRow: raw.leafEvalLocalRow,
+      leafEvalLegIdx: raw.leafEvalLegIdx,
+      lastIslandCacheable: raw.lastIslandCacheable,
+      carriedIslandMask: raw.carriedIslandMask,
       stack: raw.stack.slice(0, raw.stackLen),
       coveredBps,
    };
+};
+
+export const decodeDeltaStageAccountData = (
+   data: ReadonlyUint8Array,
+): DeltaStageAccountData => {
+   if (data.length < DELTA_STAGE_HEADER_LEN) {
+      throw new RangeError(`delta stage len ${data.length} < header ${DELTA_STAGE_HEADER_LEN}`);
+   }
+   const bytes = new Uint8Array(data);
+   const dec = getStructDecoder([
+      ['discriminator', getU8Decoder()],
+      ['bump', getU8Decoder()],
+      ['payer', addrDecoder],
+      ['baseSeq', getU64Decoder()],
+      ['baseLogHash', getHash32Decoder()],
+      ['baseNumRows', getU16Decoder()],
+      ['stagedSeq', getU64Decoder()],
+      ['stagedLogHash', getHash32Decoder()],
+      ['stagedNumRows', getU16Decoder()],
+      ['committed', getBoolU8Decoder()],
+      ['applyOff', getU32Decoder()],
+      ['opsLen', getU32Decoder()],
+      ['stagedNumOperators', getU8Decoder()],
+      ['stagedOperators', getArrayDecoder(addrDecoder, { size: MAX_BOOK_OPERATORS })],
+   ]);
+   const hdr = dec.decode(bytes.subarray(0, DELTA_STAGE_HEADER_LEN));
+   if (hdr.discriminator !== DELTA_STAGE_DISCRIMINATOR) {
+      throw new RangeError(
+         `delta stage disc ${hdr.discriminator}; expected ${DELTA_STAGE_DISCRIMINATOR}`,
+      );
+   }
+   const opsEnd = DELTA_STAGE_HEADER_LEN + hdr.opsLen;
+   if (bytes.length < opsEnd) {
+      throw new RangeError(`delta stage len ${bytes.length} < required ${opsEnd}`);
+   }
+   return {
+      discriminator: hdr.discriminator,
+      bump: hdr.bump,
+      payer: hdr.payer,
+      baseSeq: hdr.baseSeq,
+      baseLogHash: hdr.baseLogHash,
+      baseNumRows: hdr.baseNumRows,
+      stagedSeq: hdr.stagedSeq,
+      stagedLogHash: hdr.stagedLogHash,
+      stagedNumRows: hdr.stagedNumRows,
+      committed: hdr.committed,
+      applyOff: hdr.applyOff,
+      opsLen: hdr.opsLen,
+      stagedNumOperators: hdr.stagedNumOperators,
+      stagedOperators: hdr.stagedOperators.slice(0, hdr.stagedNumOperators),
+      opsData: bytes.slice(DELTA_STAGE_HEADER_LEN, opsEnd),
+   };
+};
+
+export const decodeMode1LogBufferHeader = (
+   data: ReadonlyUint8Array,
+): Mode1LogBufferHeader | null => {
+   if (data.length < MM_ENCUMBRANCE_PDA_LEN + MODE1_LOG_BUF_HEADER_LEN) {
+      return null;
+   }
+   const hdrBytes = new Uint8Array(
+      data.subarray(MM_ENCUMBRANCE_PDA_LEN, MM_ENCUMBRANCE_PDA_LEN + MODE1_LOG_BUF_HEADER_LEN),
+   );
+   for (let i = 0; i < MODE1_LOG_BUF_MAGIC.length; i++) {
+      if (hdrBytes[i] !== MODE1_LOG_BUF_MAGIC[i]) {
+         return null;
+      }
+   }
+   const dv = new DataView(hdrBytes.buffer, hdrBytes.byteOffset, hdrBytes.byteLength);
+   return {
+      magic: hdrBytes.slice(0, 4),
+      headOffset: dv.getUint32(4, true),
+      tailOffset: dv.getUint32(8, true),
+      usedBytes: dv.getUint32(12, true),
+      oldestSeq: dv.getBigUint64(16, true),
+      newestSeq: dv.getBigUint64(24, true),
+      capacity: dv.getUint32(32, true),
+   };
+};
+
+export const decodeMode1RingRecords = (
+   data: ReadonlyUint8Array,
+): Mode1RingRecord[] => {
+   const hdr = decodeMode1LogBufferHeader(data);
+   if (hdr === null || hdr.capacity === 0 || hdr.usedBytes === 0) {
+      return [];
+   }
+   const ringStart = MM_ENCUMBRANCE_PDA_LEN + MODE1_LOG_BUF_HEADER_LEN;
+   if (data.length < ringStart + hdr.capacity) {
+      return [];
+   }
+   const ring = new Uint8Array(data.subarray(ringStart, ringStart + hdr.capacity));
+   const dv = new DataView(ring.buffer, ring.byteOffset, ring.byteLength);
+   const records: Mode1RingRecord[] = [];
+   let head = hdr.headOffset;
+   let remaining = hdr.usedBytes;
+   while (remaining > 0) {
+      if (hdr.capacity - head < 2) {
+         const pad = hdr.capacity - head;
+         head = 0;
+         remaining = Math.max(0, remaining - pad);
+         continue;
+      }
+      const recLen = dv.getUint16(head, true);
+      if (recLen === 0) {
+         const pad = hdr.capacity - head;
+         head = 0;
+         remaining = Math.max(0, remaining - pad);
+         continue;
+      }
+      const total = 2 + recLen;
+      if (total > remaining || head + total > hdr.capacity || recLen < 9) {
+         break;
+      }
+      const op = ring[head + 2]!;
+      const seq = dv.getBigUint64(head + 3, true);
+      const payload = ring.slice(head + 2, head + total);
+      records.push({ op, seq, payload });
+      head += total;
+      if (head >= hdr.capacity) {
+         head = 0;
+      }
+      remaining -= total;
+   }
+   return records;
 };
 
 
@@ -1372,10 +1571,12 @@ export const decodeEventStateData = (data: ReadonlyUint8Array): EventStateData =
 };
 
 export const decodeMmEncumbranceAccountData = (data: ReadonlyUint8Array): MmEncumbranceAccountData => {
-   if (data.length !== MM_ENCUMBRANCE_PDA_LEN) {
-      throw new RangeError(`mm encumbrance len ${data.length}`);
+   if (data.length < MM_ENCUMBRANCE_PDA_LEN) {
+      throw new RangeError(`mm encumbrance len ${data.length} < ${MM_ENCUMBRANCE_PDA_LEN}`);
    }
-   return getMmEncumbranceAccountDataDecoder().decode(new Uint8Array(data));
+   return getMmEncumbranceAccountDataDecoder().decode(
+      new Uint8Array(data.subarray(0, MM_ENCUMBRANCE_PDA_LEN)),
+   );
 };
 
 export const decodeMmMarketDataAccountData = (data: ReadonlyUint8Array): MmMarketDataAccountData => {
@@ -1482,6 +1683,8 @@ export const decodeAccountData = (data: ReadonlyUint8Array): DecodedAccountData 
          return { kind: 'activeBookLegsAccount', data: decodeActiveBookLegsAccountData(data) };
       case PROOF_SESSION_DISCRIMINATOR:
          return { kind: 'proofSessionAccount', data: decodeProofSessionAccountData(data) };
+      case DELTA_STAGE_DISCRIMINATOR:
+         return { kind: 'deltaStageAccount', data: decodeDeltaStageAccountData(data) };
       default:
          throw new Error(`Unknown account discriminator: ${disc}`);
    }

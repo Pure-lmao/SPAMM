@@ -7,8 +7,9 @@
 
 import { address, type Address } from '@solana/kit';
 
-import { MAX_RFQ_PARLAY_LEGS } from './constants.js';
-import { RFQ_SIGNATURE_LEN, type EventGameState, type MarketId } from './types.js';
+import { MAX_RFQ_PARLAY_LEGS } from './constants';
+import { RFQ_SIGNATURE_LEN, type EventGameState, type MarketId } from './types';
+import { validateU64 } from './validate';
 
 /** How long the API waits for MM quote replies before responding to POST `/api/rfq`. */
 export const RFQ_COLLECT_TIMEOUT_MS = 2000;
@@ -33,7 +34,6 @@ export type MarketIdJson = {
    player: string;
    mkt: number;
    period: number;
-   isPregame: boolean;
    operator: string;
    mint: string;
 };
@@ -43,6 +43,7 @@ export type RfqHttpRequestJson = {
    user: string;
    betId: string;
    amount: string;
+   isNegated: boolean;
    selections: RfqSelectionJson[];
 };
 
@@ -54,7 +55,7 @@ export type RfqQuoteJson = {
    /** Combined decimal odds × ODDS_SCALE. */
    oddsScaled: string;
    /** Unix seconds; on-chain rejects after this. */
-   offerExpiry: bigint;
+   offerExpiry: number;
    /** Unique salt recorded in the MM RFQ register on fill. */
    makerSalt: string;
    /** Ed25519 signature over the canonical RFQ message (base64, 64 bytes). */
@@ -110,7 +111,7 @@ export type RfqCashoutQuoteJson = {
    /** Full cash payment the MM will pay (≤ payout removed from ticket). */
    maxPayment: string;
    /** Unix seconds; on-chain rejects after this. */
-   offerExpiry: bigint;
+   offerExpiry: number;
    /** Unique salt recorded in the MM RFQ register on fill. */
    makerSalt: string;
    /** Ed25519 signature over the canonical cashout RFQ message (base64, 64 bytes). */
@@ -132,6 +133,7 @@ export type RfqWsRequestMessage = {
    user: string;
    betId: string;
    amount: string;
+   isNegated: boolean;
    selections: RfqSelectionJson[];
 };
 
@@ -156,7 +158,7 @@ export type RfqWsQuoteMessage = {
    mmProgramId: string;
    maxStake: string;
    oddsScaled: string;
-   offerExpiry: bigint;
+   offerExpiry: number;
    makerSalt: string;
    signature: string;
    /** Per-leg odds × ODDS_SCALE; length must match the request selection count. */
@@ -169,7 +171,7 @@ export type RfqWsCashoutQuoteMessage = {
    requestId: string;
    mmProgramId: string;
    maxPayment: string;
-   offerExpiry: bigint;
+   offerExpiry: number;
    makerSalt: string;
    signature: string;
 };
@@ -188,7 +190,7 @@ export type RfqWsHelloMessage = {
    /** Claimed RFQ ed25519 pubkey; must match on-chain `MmAccountConfig.rfqSigner`. */
    rfqSigner: string;
    /** Unix seconds when the MM signed; must be recent ({@link MM_HELLO_AUTH_MAX_AGE_SECS}). */
-   timestamp: bigint;
+   timestamp: number;
    /** Ed25519 signature over {@link encodeMmHelloAuthMessage} (base64, 64 bytes). */
    signature: string;
 };
@@ -217,9 +219,7 @@ export function encodeMmHelloAuthMessage(input: {
    rfqSigner: string;
    timestamp: bigint;
 }): Uint8Array {
-   if (!Number.isInteger(input.timestamp) || input.timestamp < 0) {
-      throw new RangeError('timestamp must be a non-negative integer (unix seconds)');
-   }
+   validateU64(input.timestamp, 'timestamp');
    address(input.mmProgramId);
    address(input.rfqSigner);
    return new TextEncoder().encode(
@@ -269,7 +269,6 @@ export function marketIdToJson(marketId: MarketId): MarketIdJson {
       player: marketId.player.toString(),
       mkt: marketId.mkt,
       period: marketId.period,
-      isPregame: marketId.isPregame,
       operator: marketId.operator,
       mint: marketId.mint,
    };
@@ -285,7 +284,6 @@ export function marketIdFromJson(json: MarketIdJson): MarketId {
       player: BigInt(json.player),
       mkt: json.mkt,
       period: json.period,
-      isPregame: json.isPregame,
       operator: address(json.operator),
       mint: address(json.mint),
    };
@@ -311,6 +309,24 @@ function requireNumber(obj: Record<string, unknown>, key: string): number {
    return v;
 }
 
+function requireUnixSeconds(obj: Record<string, unknown>, key: string): number {
+   const v = obj[key];
+   if (typeof v === 'number') {
+      if (!Number.isSafeInteger(v) || v < 0) {
+         throw new RangeError(`${key} must be a non-negative safe integer (unix seconds)`);
+      }
+      return v;
+   }
+   if (typeof v === 'string' && /^\d+$/.test(v)) {
+      const parsed = Number(v);
+      if (!Number.isSafeInteger(parsed) || parsed < 0) {
+         throw new RangeError(`${key} must be a non-negative safe integer (unix seconds)`);
+      }
+      return parsed;
+   }
+   throw new RangeError(`missing/invalid unix seconds field: ${key}`);
+}
+
 function parseMarketIdJson(raw: unknown, label: string): MarketIdJson {
    if (!isRecord(raw)) {
       throw new RangeError(`${label}: marketId must be an object`);
@@ -328,7 +344,6 @@ function parseMarketIdJson(raw: unknown, label: string): MarketIdJson {
       player: requireString(raw, 'player'),
       mkt: requireNumber(raw, 'mkt'),
       period: requireNumber(raw, 'period'),
-      isPregame: raw.isPregame === true,
       operator: requireString(raw, 'operator'),
       mint: requireString(raw, 'mint'),
    };
@@ -380,10 +395,14 @@ export function parseRfqHttpRequestJson(raw: unknown): RfqHttpRequestJson {
    for (const sel of selections) {
       marketIdFromJson(sel.marketId);
    }
+   if (typeof raw.isNegated !== 'boolean') {
+      throw new RangeError('isNegated must be a boolean');
+   }
    return {
       user: requireString(raw, 'user'),
       betId: requireString(raw, 'betId'),
       amount: requireString(raw, 'amount'),
+      isNegated: raw.isNegated,
       selections,
    };
 }
@@ -399,10 +418,7 @@ export function parseRfqWsQuoteMessage(raw: unknown): RfqWsQuoteMessage {
    BigInt(requireString(raw, 'maxStake'));
    BigInt(requireString(raw, 'oddsScaled'));
    BigInt(requireString(raw, 'makerSalt'));
-   const offerExpiry = requireNumber(raw, 'offerExpiry');
-   if (!Number.isInteger(offerExpiry) || offerExpiry < 0) {
-      throw new RangeError('offerExpiry must be a non-negative integer (unix seconds)');
-   }
+   const offerExpiry = requireUnixSeconds(raw, 'offerExpiry');
    if (!Array.isArray(raw.legOddsScaled) || raw.legOddsScaled.length === 0) {
       throw new RangeError('legOddsScaled must be a non-empty string array');
    }
@@ -419,7 +435,7 @@ export function parseRfqWsQuoteMessage(raw: unknown): RfqWsQuoteMessage {
       mmProgramId,
       maxStake: requireString(raw, 'maxStake'),
       oddsScaled: requireString(raw, 'oddsScaled'),
-      offerExpiry: BigInt(offerExpiry),
+      offerExpiry,
       makerSalt: requireString(raw, 'makerSalt'),
       signature: requireString(raw, 'signature'),
       legOddsScaled,
@@ -434,16 +450,13 @@ export function parseRfqWsHelloMessage(raw: unknown): RfqWsHelloMessage {
    const rfqSigner = requireString(raw, 'rfqSigner');
    address(mmProgramId);
    address(rfqSigner);
-   const timestamp = requireNumber(raw, 'timestamp');
-   if (!Number.isInteger(timestamp) || timestamp < 0) {
-      throw new RangeError('timestamp must be a non-negative integer (unix seconds)');
-   }
+   const timestamp = requireUnixSeconds(raw, 'timestamp');
    decodeRfqSignatureBase64(requireString(raw, 'signature'));
    return {
       type: 'mm.hello',
       mmProgramId,
       rfqSigner,
-      timestamp: BigInt(timestamp),
+      timestamp,
       signature: requireString(raw, 'signature'),
    };
 }
@@ -459,6 +472,7 @@ export function buildRfqWsRequestMessage(
       user: body.user,
       betId: body.betId,
       amount: body.amount,
+      isNegated: body.isNegated,
       selections: body.selections,
    };
 }
@@ -531,16 +545,13 @@ export function parseRfqWsCashoutQuoteMessage(raw: unknown): RfqWsCashoutQuoteMe
    decodeRfqSignatureBase64(requireString(raw, 'signature'));
    BigInt(requireString(raw, 'maxPayment'));
    BigInt(requireString(raw, 'makerSalt'));
-   const offerExpiry = requireNumber(raw, 'offerExpiry');
-   if (!Number.isInteger(offerExpiry) || offerExpiry < 0) {
-      throw new RangeError('offerExpiry must be a non-negative integer (unix seconds)');
-   }
+   const offerExpiry = requireUnixSeconds(raw, 'offerExpiry');
    return {
       type: 'rfq.cashout.quote',
       requestId: requireString(raw, 'requestId'),
       mmProgramId,
       maxPayment: requireString(raw, 'maxPayment'),
-      offerExpiry: BigInt(offerExpiry),
+      offerExpiry,
       makerSalt: requireString(raw, 'makerSalt'),
       signature: requireString(raw, 'signature'),
    };

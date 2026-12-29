@@ -34,14 +34,14 @@ import {
    type PostEventResultIxData,
    type PostEventSeqIxData,
    type PostMarketResultIxData,
-} from '../types.js';
+} from '../types';
 
 
 
 import {
    getEventIdDecoder,
    getEventIdEncoder,
-} from './shared.js';
+} from './shared';
 
 export const getNettingScopeIxPayloadEncoder = (): Encoder<NettingScopeIxData> =>
    getStructEncoder([

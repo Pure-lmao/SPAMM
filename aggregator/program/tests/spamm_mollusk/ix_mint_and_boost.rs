@@ -8,7 +8,9 @@ use solana_pubkey::Pubkey;
 use mollusk_svm_programs_token::token;
 use spl_token_interface::state::Mint;
 
-use spamm_aggregator::constants::{FREEBET_REINSTATE_SECS, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS};
+use spamm_aggregator::constants::{
+   FREEBET_REINSTATE_SECS, MAX_BOOST_BPS, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS,
+};
 use spamm_aggregator::helpers::calc_potential_profit;
 use spamm_aggregator::instructions::{
    BOOSTED_FILL_PARLAY_IX_DISCRIMINATOR, BOOSTED_FILL_RFQ_BET_IX_DISCRIMINATOR,
@@ -121,6 +123,7 @@ fn settle_boosted_instruction(bet: Pubkey, result_pda: Pubkey) -> Instruction {
       AccountMeta::new(issuer_ata(), false),
       AccountMeta::new(boost_pda(), false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
@@ -224,6 +227,7 @@ fn parlay_rejects_mixed_mints() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -337,7 +341,7 @@ fn boosted_win_empty_issuer_ata_fails() {
    let rpda = post_result_for_market(&mut env, &mid, 0, BetResult::Won);
    let pre_u = read_token_balance(&env, &user_collateral_ata());
    let r = env.run_ix(settle_boosted_instruction(bet, rpda));
-   assert!(r.program_result.is_err(), "empty issuer must fail settle");
+   assert_program_err(&r, ProgramError::Custom(1));
    assert_eq!(read_token_balance(&env, &user_collateral_ata()), pre_u);
    assert_eq!(read_token_balance(&env, &issuer_ata()), 0);
 }
@@ -355,7 +359,10 @@ fn boosted_win_empty_issuer_ata_admin_escape_hatch() {
    let profit = calc_potential_profit(bd.fillers[0].amount, bd.fillers[0].odds_scaled).unwrap();
 
    // Normal signer fails on empty issuer ATA.
-   assert!(env.run_ix(settle_boosted_instruction(bet, rpda)).program_result.is_err());
+   assert_program_err(
+      &env.run_ix(settle_boosted_instruction(bet, rpda)),
+      ProgramError::Custom(1),
+   );
 
    // Config authority escape hatch settles user stake + MM profit without boost and unwinds encumbrance.
    let mut admin_ix = settle_boosted_instruction(bet, rpda);
@@ -402,6 +409,7 @@ fn settle_boosted_parlay_instruction(bet: Pubkey) -> Instruction {
       AccountMeta::new(issuer_ata(), false),
       AccountMeta::new(boost_pda(), false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
@@ -459,6 +467,7 @@ fn boosted_fill_parlay_success() {
    let l1 = parlay_leg(m2, 0, 1, gs);
    let amount = 5_000_000u64;
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       min_odds_scaled: 15_000,
@@ -566,6 +575,7 @@ fn boosted_fill_rfq_parlay_success() {
    let bet = parlay_bet_pda_for(&user(), bet_id);
    env.upsert(bet, system_owned_empty());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       max_stake,
@@ -617,6 +627,7 @@ fn settle_boosted_parlay_won_success() {
    let l0 = parlay_leg(m1, 0, 1, gs);
    let l1 = parlay_leg(m2, 0, 1, gs);
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -637,4 +648,204 @@ fn settle_boosted_parlay_won_success() {
    assert_account_closed_or_system_empty(&env, &bet);
    assert!(read_token_balance(&env, &user_collateral_ata()) > pre_u);
    assert!(read_token_balance(&env, &issuer_ata()) < pre_i);
+}
+
+#[test]
+fn settle_boosted_negated_parlay_won_success() {
+   let mut env = Env::new();
+   let m1 = market_spread_pregame(event_id_soccer());
+   let m2 = market_spread_pregame(event_id_soccer_b());
+   let b1 = oracle_body_two_outcome(20_000, 20_000);
+   let b2 = oracle_body_two_outcome(20_000, 20_000);
+   let _ = env.bootstrap_mm_with_markets(&[(m1, b1.as_slice()), (m2, b2.as_slice())]);
+   bootstrap_boost(&mut env, USER_COLLATERAL_TOKENS);
+   let bet_id = 8931u64;
+   let bet = parlay_bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let gs = EventGameState::zeroed();
+   let payload = FillParlayIxData {
+      is_negated: true,
+      bet_id,
+      amount: 5_000_000,
+      min_odds_scaled: 10_100,
+      num_legs: 2,
+      legs: parlay_legs_fill(&[
+         parlay_leg(m1, 0, 1, gs),
+         parlay_leg(m2, 0, 1, gs),
+      ]),
+   };
+   let r = env.run_ix(boosted_parlay_instruction(&payload, bet, &[m1, m2]));
+   assert!(r.program_result.is_ok(), "boosted negated parlay fill {:?}", r);
+   // Negated parlay wins when at least one leg loses.
+   grade_parlay_via_results(
+      &mut env,
+      bet,
+      &[(m1, 0, BetResult::Lost), (m2, 0, BetResult::Won)],
+   );
+   let pre_u = read_token_balance(&env, &user_collateral_ata());
+   let pre_i = read_token_balance(&env, &issuer_ata());
+   let r = env.run_ix(settle_boosted_parlay_instruction(bet));
+   assert_ok_record_cu("settle_boosted_parlay/negated_win", &r);
+   assert_account_closed_or_system_empty(&env, &bet);
+   assert!(read_token_balance(&env, &user_collateral_ata()) > pre_u);
+   assert!(read_token_balance(&env, &issuer_ata()) < pre_i);
+}
+
+fn issue_boost_custom_instruction(
+   boost_bps: u32,
+   allowed_mms_slice: &[pinocchio::Address],
+) -> Instruction {
+   let mut allowed_mms = [pinocchio::Address::default(); MAX_PROMO_ALLOWED_MMS];
+   for (i, mm) in allowed_mms_slice.iter().enumerate() {
+      allowed_mms[i] = *mm;
+   }
+   let parsed = IssueBoostIxData {
+      boost_id: BOOST_ID,
+      expiry: FREEBET_EXPIRY,
+      max_stake: STAKE,
+      min_odds_scaled: 10_000,
+      max_odds_scaled: 50_000,
+      boost_bps,
+      min_legs: 1,
+      num_mms: allowed_mms_slice.len() as u8,
+      num_operators: 0,
+      allowed_mms,
+      allowed_operators: [pinocchio::Address::default(); MAX_PROMO_ALLOWED_OPERATORS],
+   };
+   let mut body = vec![0u8; ISSUE_BOOST_IX_HEADER_LEN + allowed_mms_slice.len() * 32];
+   parsed.write_wire(&mut body).expect("issue boost custom wire");
+   let mut buf = vec![ISSUE_BOOST_IX_DISCRIMINATOR];
+   buf.extend_from_slice(&body);
+   let sys = mollusk_svm::program::keyed_account_for_system_program().0;
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &buf,
+      vec![
+         AccountMeta::new(issuer_auth(), true),
+         AccountMeta::new(issuer_pda(), false),
+         AccountMeta::new_readonly(user(), false),
+         AccountMeta::new(boost_pda(), false),
+         AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
+         AccountMeta::new_readonly(sys, false),
+         AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      ],
+   )
+}
+
+#[test]
+fn issue_boost_enforces_max_boost_bps() {
+   let mut env = Env::new();
+   env.bootstrap_agg_only();
+   env.upsert(issuer_auth(), rich_signer_account());
+   env.upsert(issuer_pda(), system_owned_empty());
+   env.upsert(boost_pda(), system_owned_empty());
+   env.set_clock_unix_timestamp(1);
+   assert!(env.run_ix(init_freebet_issuer_instruction()).program_result.is_ok());
+
+   let r_over = env.run_ix(issue_boost_custom_instruction(MAX_BOOST_BPS + 1, &[]));
+   assert_program_err(&r_over, ProgramError::InvalidInstructionData);
+
+   let r_ok = env.run_ix(issue_boost_custom_instruction(MAX_BOOST_BPS, &[]));
+   assert!(r_ok.program_result.is_ok(), "MAX_BOOST_BPS should be accepted: {:?}", r_ok);
+   assert_eq!(decode_boost(&env).boost_bps, MAX_BOOST_BPS);
+}
+
+#[test]
+fn boosted_half_lost_reinstates_with_half_stake() {
+   let mut env = Env::new();
+   let mut mid = market_spread_pregame(event_id_soccer());
+   mid.mkt = 399; // quarter-ball AH -0.25 (draw is HalfLost for side 0)
+   let body = oracle_body_two_outcome(20_000, 20_000);
+   env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
+   bootstrap_boost(&mut env, USER_COLLATERAL_TOKENS);
+
+   let bet_id = 8940u64;
+   let bet = bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let data = FillBetIxData {
+      bet_id,
+      market_id: mid,
+      side: 0,
+      amount: STAKE,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 1,
+      event_game_state: EventGameState::zeroed(),
+   };
+   assert!(env.run_ix(boosted_fill_instruction(&data, bet, &mid)).program_result.is_ok());
+
+   env.set_clock_unix_timestamp(1_000);
+   let rpda = post_result_for_market(&mut env, &mid, 0, BetResult::HalfLost);
+   let pre_i = read_token_balance(&env, &issuer_ata());
+   let r = env.run_ix(settle_boosted_instruction(bet, rpda));
+   assert!(r.program_result.is_ok(), "settle HalfLost {:?}", r);
+   assert_eq!(read_token_balance(&env, &issuer_ata()), pre_i);
+   let boost = decode_boost(&env);
+   assert_eq!(boost.state, PromoState::Available);
+   assert_eq!(boost.max_stake, STAKE / 2);
+}
+
+#[test]
+fn boosted_fill_bet_skips_disallowed_mm_and_fills_remaining() {
+   let mut env = Env::new();
+   let mid = market_spread_pregame(event_id_soccer());
+   let mm1 = MmKeys::default_mm();
+   let mm2 = MmKeys::extra(1);
+   let body1 = oracle_body_two_outcome(22_000, 18_000); // better odds, but disallowed
+   let body2 = oracle_body_two_outcome(20_000, 20_000); // allowed
+   env.bootstrap_mm_with_markets(&[(mid, body1.as_slice())]);
+   env.bootstrap_extra_mm(&mm2, &[(mid, body2.as_slice())]);
+
+   env.upsert(issuer_auth(), rich_signer_account());
+   env.upsert(issuer_pda(), system_owned_empty());
+   env.upsert(issuer_ata(), system_owned_empty());
+   env.upsert(boost_pda(), system_owned_empty());
+   env.set_clock_unix_timestamp(1);
+   assert!(env.run_ix(init_freebet_issuer_instruction()).program_result.is_ok());
+   assert!(env.run_ix(create_promo_issuer_ata_instruction()).program_result.is_ok());
+   let mm2_addr = pinocchio::Address::new_from_array(*mm2.program_id.as_array());
+   assert!(env
+      .run_ix(issue_boost_custom_instruction(10_000, &[mm2_addr]))
+      .program_result
+      .is_ok());
+
+   let bet_id = 8950u64;
+   let bet = bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let data = FillBetIxData {
+      bet_id,
+      market_id: mid,
+      side: 0,
+      amount: STAKE,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 1,
+      event_game_state: EventGameState::zeroed(),
+   };
+   let mut base_ix = crate::common::fill_bet_instruction_mms(
+      &data,
+      bet,
+      &[
+         (&mm1, fill_bet_netting_placeholder()),
+         (&mm2, fill_bet_netting_placeholder()),
+      ],
+      &mid,
+   );
+   let mut buf = vec![spamm_aggregator::instructions::BOOSTED_FILL_BET_IX_DISCRIMINATOR];
+   buf.extend_from_slice(&BOOST_ID.to_le_bytes());
+   buf.extend_from_slice(&base_ix.data[1..]);
+   base_ix.data = buf;
+   base_ix.accounts.splice(
+      4..4,
+      [
+         AccountMeta::new_readonly(issuer_pda(), false),
+         AccountMeta::new_readonly(issuer_ata(), false),
+         AccountMeta::new(boost_pda(), false),
+      ],
+   );
+   let r = env.run_ix(base_ix);
+   assert!(r.program_result.is_ok(), "boosted_fill_bet should skip disallowed mm1: {:?}", r);
+   let bd = decode_bet(&env, &bet);
+   assert_eq!(bd.header.num_fillers, 1);
+   assert_eq!(bd.fillers[0].mm_address.as_ref(), mm2.program_id.as_ref());
+   assert_eq!(decode_boost(&env).state, PromoState::Used);
 }

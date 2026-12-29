@@ -21,7 +21,7 @@ import {
    transformEncoder,
 } from '@solana/kit';
 
-import { Sport, type EventId, type MarketId } from './types.js';
+import { Sport, type EventId, type MarketId } from './types';
 
 const getBoolU8Encoder = (): Encoder<boolean> =>
    transformEncoder(getU8Encoder(), (v: boolean) => (v ? 1 : 0));
@@ -44,6 +44,11 @@ function sportToWire(s: Sport): number {
       case Sport.Basketball:
       case Sport.IceHockey:
       case Sport.Tennis:
+      case Sport.Golf:
+      case Sport.Motorsports:
+      case Sport.Cricket:
+      case Sport.Mma:
+      case Sport.Boxing:
       case Sport.Cs2:
       case Sport.Dota:
       case Sport.Lol:
@@ -79,7 +84,6 @@ export const getMarketIdEncoder = (): Encoder<MarketId> =>
       ['player', getU64Encoder()],
       ['mkt', getU16Encoder()],
       ['period', getU8Encoder()],
-      ['isPregame', getBoolU8Encoder()],
       ['operator', getAddressEncoder()],
       ['mint', getAddressEncoder()],
    ]);
@@ -90,7 +94,6 @@ export const getMarketIdDecoder = (): Decoder<MarketId> =>
       ['player', getU64Decoder()],
       ['mkt', getU16Decoder()],
       ['period', getU8Decoder()],
-      ['isPregame', getBoolU8Decoder()],
       ['operator', getAddressDecoder()],
       ['mint', getAddressDecoder()],
    ]);

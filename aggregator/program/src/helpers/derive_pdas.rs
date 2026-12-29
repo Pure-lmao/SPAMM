@@ -7,7 +7,8 @@ use crate::{
    state::{
       ACTIVE_BOOK_LEGS_SEED, ACTIVE_BOOK_ROWS_SEED, BET_ACCOUNT_SEED, BOOST_ACCOUNT_SEED,
       CASHOUT_ACCOUNT_SEED, CASHOUT_ESCROW_SEED, CASHOUT_PARLAY_ACCOUNT_SEED, EVENT_RESULT_SEED,
-      EVENT_STATE_SEED, EventId, FREEBET_ACCOUNT_SEED, MARKET_ID_LEN, MARKET_RESULT_SEED,
+      EVENT_SEQ_SEED, EVENT_STATE_SEED, EventId, FREEBET_ACCOUNT_SEED, MARKET_ID_LEN,
+      MARKET_RESULT_SEED,
       MM_ACCOUNT_CONFIG_SEED, MM_INFO_SEED, NETTING_PDA_SEED, PARLAY_BET_ACCOUNT_SEED,
       PROMO_ISSUER_SEED, PROOF_SESSION_SEED, DELTA_STAGE_SEED, market_id_pda_seed_parts,
       MM_ENCUMBRANCE_PDA_SEED, MM_MARKET_DATA_PDA_SEED,
@@ -131,7 +132,12 @@ pub fn find_cashout_escrow_pda(
 }
 
 #[inline(always)]
-pub fn derive_freebet_pda(auth: &Address, mint: &Address, freebet_id: u32, bump: u8) -> Address {
+pub fn derive_freebet_pda(
+   auth: &Address,
+   mint: &Address,
+   freebet_id: u32,
+   bump: u8,
+) -> Address {
    let id = freebet_id.to_le_bytes();
    Address::derive_address(
       &[FREEBET_ACCOUNT_SEED, auth.as_ref(), mint.as_ref(), id.as_slice()],
@@ -141,7 +147,12 @@ pub fn derive_freebet_pda(auth: &Address, mint: &Address, freebet_id: u32, bump:
 }
 
 #[inline(always)]
-pub fn derive_boost_pda(auth: &Address, mint: &Address, boost_id: u32, bump: u8) -> Address {
+pub fn derive_boost_pda(
+   auth: &Address,
+   mint: &Address,
+   boost_id: u32,
+   bump: u8,
+) -> Address {
    let id = boost_id.to_le_bytes();
    Address::derive_address(
       &[BOOST_ACCOUNT_SEED, auth.as_ref(), mint.as_ref(), id.as_slice()],
@@ -274,6 +285,18 @@ pub fn derive_mm_market_data_pda(
 }
 
 #[inline(always)]
+pub fn find_mm_market_data_pda(
+   mm_program: &Address,
+   market_id: &[u8; MARKET_ID_LEN],
+) -> (Address, u8) {
+   let (body, operator, mint) = market_id_pda_seed_parts(market_id);
+   Address::find_program_address(
+      &[MM_MARKET_DATA_PDA_SEED, body, operator, mint],
+      mm_program,
+   )
+}
+
+#[inline(always)]
 pub fn derive_event_state_pda(
    mm_program: &Address,
    event_id: &[u8; EventId::WIRE_SIZE],
@@ -282,6 +305,17 @@ pub fn derive_event_state_pda(
    Address::derive_address(
       &[EVENT_STATE_SEED, event_id.as_slice()],
       Some(bump),
+      mm_program,
+   )
+}
+
+#[inline(always)]
+pub fn find_event_state_pda(
+   mm_program: &Address,
+   event_id: &[u8; EventId::WIRE_SIZE],
+) -> (Address, u8) {
+   Address::find_program_address(
+      &[EVENT_STATE_SEED, event_id.as_slice()],
       mm_program,
    )
 }
@@ -341,7 +375,7 @@ pub fn derive_event_seq_pda(
 ) -> Address {
    Address::derive_address(
       &[
-         crate::state::EVENT_SEQ_SEED,
+         EVENT_SEQ_SEED,
          operator.as_ref(),
          event_id_wire.as_slice(),
       ],
@@ -357,7 +391,7 @@ pub fn find_event_seq_pda(
 ) -> (Address, u8) {
    Address::find_program_address(
       &[
-         crate::state::EVENT_SEQ_SEED,
+         EVENT_SEQ_SEED,
          operator.as_ref(),
          event_id_wire.as_slice(),
       ],

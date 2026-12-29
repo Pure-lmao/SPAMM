@@ -138,6 +138,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       bump: info_bump,
       blacklisted: 1,
       open_vaults: 0,
+      mm_program: *mm_program.address(),
       lines: [RfqRegisterLine::empty(); MM_INFO_RFQ_LINES],
    };
    {

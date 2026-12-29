@@ -13,6 +13,7 @@ pub struct GetCashoutQuoteParlayIxHeaderPayload {
    pub payout: u64,
    /// Floor on the payment; return 0 if it cannot be met.
    pub min_payout: u64,
+   pub is_negated: bool,
    pub num_legs: u8,
 }
 
@@ -28,8 +29,8 @@ impl GetCashoutQuoteParlayIxHeaderPayload {
       if data.len() != GET_CASHOUT_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      // SAFETY: length matches fixed wire size.
-      let get_cashout_quote_parlay_view = unsafe { Self::view_unchecked(data) };
+      let get_cashout_quote_parlay_view =
+         Self::view(data).map_err(|_| ProgramError::InvalidInstructionData)?;
       Ok(Self::own(get_cashout_quote_parlay_view))
    }
 }

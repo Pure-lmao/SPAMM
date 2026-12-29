@@ -43,9 +43,10 @@ use crate::{
    instructions::settle::settle_bet::unwind_encumbrance,
    state::{
       BET_ACCOUNT_DISCRIMINATOR, BetAccountData, BetFiller, CASHOUT_ACCOUNT_DISCRIMINATOR,
-      CashoutAccountData, PORTFOLIO_MODE_STREAMING,
-      account_bet::BetResult,
+      CashoutAccountData,
+      account_bet::{BetResult, NETTING_ROUTE_MODE0_NETTED},
       account_netting::apply_expire_live_single_netting,
+      is_mode0_enabled,
    },
 };
 
@@ -83,21 +84,45 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    };
 
    let mut fillers_buf = [const { MaybeUninit::<BetFiller>::uninit() }; MAX_NUMBER_OF_MMS];
-   let (market_id, side, num_fillers, old_deadline, already_cranked, result) = if is_cashout {
-      let h = CashoutAccountData::decode_header(acc_data)?;
-      verify_cashout_pda_address(&ticket_addr, &h.mm, h.cashout_id, h.bump)?;
-      let n = h.num_fillers as usize;
-      CashoutAccountData::decode_fillers_into(acc_data, n, &mut fillers_buf)?;
-      (h.market_id, h.side, n, h.rollback_deadline, h.mode0_live_cranked, h.result)
-   } else {
-      let h = BetAccountData::decode_header(acc_data)?;
-      verify_bet_pda_address(&ticket_addr, &h.owner, h.bet_id, h.bump)?;
-      let n = h.num_fillers as usize;
-      BetAccountData::decode_fillers_into(acc_data, n, &mut fillers_buf)?;
-      (h.market_id, h.side, n, h.rollback_deadline, h.mode0_live_cranked, h.result)
-   };
+   let (market_id, side, num_fillers, old_deadline, already_cranked, result, orig_seq, has_live_escrow) =
+      if is_cashout {
+         let h = CashoutAccountData::decode_header(acc_data)?;
+         verify_cashout_pda_address(&ticket_addr, &h.mm, h.cashout_id, h.bump)?;
+         let n = h.num_fillers as usize;
+         CashoutAccountData::decode_fillers_into(acc_data, n, &mut fillers_buf)?;
+         (
+            h.market_id,
+            h.side,
+            n,
+            h.rollback_deadline,
+            h.mode0_live_cranked,
+            h.result,
+            h.orig_event_state_sequence,
+            h.has_live_escrow,
+         )
+      } else {
+         let h = BetAccountData::decode_header(acc_data)?;
+         verify_bet_pda_address(&ticket_addr, &h.owner, h.bet_id, h.bump)?;
+         let n = h.num_fillers as usize;
+         BetAccountData::decode_fillers_into(acc_data, n, &mut fillers_buf)?;
+         (
+            h.market_id,
+            h.side,
+            n,
+            h.rollback_deadline,
+            h.mode0_live_cranked,
+            h.result,
+            h.event_state_sequence,
+            h.has_live_escrow,
+         )
+      };
 
-   if unlikely(market_id.is_pregame) {
+   if unlikely(has_live_escrow) {
+      log!("crank_live_netting: live cashout escrow exists");
+      return Err(SpammError::InvalidCashout.into());
+   }
+
+   if unlikely(orig_seq < 2) {
       log!("crank_live_netting: pregame bet has no live rollback reserve");
       return Err(ProgramError::InvalidInstructionData);
    }
@@ -119,7 +144,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    };
    let mut eligible_count = 0usize;
    for f in fillers {
-      if f.is_potentially_netted && f.amount > 0 {
+      if f.netting_route == NETTING_ROUTE_MODE0_NETTED && f.amount > 0 {
          eligible_count += 1;
       }
    }
@@ -135,7 +160,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let event_id_wire = market_id.event_id.as_wire_bytes();
    let mut t_idx = 0usize;
    for f in fillers {
-      if !f.is_potentially_netted || f.amount == 0 {
+      if f.netting_route != NETTING_ROUTE_MODE0_NETTED || f.amount == 0 {
          continue;
       }
       let base = t_idx * FILLER_TRIPLE_LEN;
@@ -154,7 +179,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       if verify_mm_encumbrance_pda(mm_enc, mm_prog, &market_id.mint).is_none() {
          return Err(ProgramError::InvalidAccountOwner);
       }
-      if unlikely(get_portfolio_mode(mm_enc)? == PORTFOLIO_MODE_STREAMING) {
+      if unlikely(!is_mode0_enabled(get_portfolio_mode(mm_enc)?)) {
          log!("crank_live_netting: Mode 1 vault cannot be cranked");
          return Err(SpammError::PortfolioModeMismatch.into());
       }

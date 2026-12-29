@@ -32,7 +32,7 @@ import {
 import {
    ADDRESS_LEN,
    U32_LEN,
-} from '../constants.js';
+} from '../constants';
 
 import {
    BetResult,
@@ -40,7 +40,7 @@ import {
    type EventGameState,
    type EventId,
    type MarketId,
-} from '../types.js';
+} from '../types';
 
 
 
@@ -176,7 +176,6 @@ export const getMarketIdEncoder = (): Encoder<MarketId> =>
       ['player', getU64Encoder()],
       ['mkt', getU16Encoder()],
       ['period', getU8Encoder()],
-      ['isPregame', getBoolU8Encoder()],
       ['operator', getAddressEncoder()],
       ['mint', getAddressEncoder()],
    ]);
@@ -187,7 +186,6 @@ export const getMarketIdDecoder = (): Decoder<MarketId> =>
       ['player', getU64Decoder()],
       ['mkt', getU16Decoder()],
       ['period', getU8Decoder()],
-      ['isPregame', getBoolU8Decoder()],
       ['operator', getAddressDecoder()],
       ['mint', getAddressDecoder()],
    ]);

@@ -5,7 +5,7 @@ import {
    MM_GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR,
    MM_GET_QUOTE_IX_DISCRIMINATOR,
    MM_GET_QUOTE_PARLAY_IX_DISCRIMINATOR,
-} from '../constants.js';
+} from '../constants';
 import {
    type Address,
    AccountRole,
@@ -15,7 +15,7 @@ import {
    SPL_TOKEN_PROGRAM_ID,
    SYSTEM_PROGRAM_ID,
    CLOCK_ID,
-} from '../constants.js';
+} from '../constants';
 import {
    encodeGetCashoutQuoteIxData,
    encodeFillCashoutQuoteIxData,
@@ -23,14 +23,15 @@ import {
    encodeFillCashoutParlayQuoteIxData,
    encodeGetQuoteIxData,
    encodeGetQuoteParlayIxData,
-} from '../codex/index.js';
+} from '../codex/index';
+import type { NetworkOrProgramId } from '../network';
 import {
    getAta,
    getEventStatePda,
    getMmConfigPda,
    getMmMarketDataPda,
    getMmInfoPda,
-} from '../helpers/index.js';
+} from '../helpers/index';
 import {
    type FillCashoutQuoteIxData,
    type FillCashoutParlayQuoteIxData,
@@ -38,7 +39,7 @@ import {
    type MmGetQuoteParlay,
    type MmGetCashoutQuote,
    type MmGetCashoutQuoteParlay,
-} from '../types.js';
+} from '../types';
 import {
    validateFillCashoutQuoteIxData,
    validateFillCashoutParlayQuoteIxData,
@@ -46,7 +47,7 @@ import {
    validateGetCashoutQuoteParlayIxData,
    validateMmGetCashoutQuote,
    validateMmGetQuote,
-} from '../validate.js';
+} from '../validate';
 
 import {
    frontendMeta,
@@ -54,7 +55,7 @@ import {
    rs,
    rw,
    type FrontendAccount,
-} from './shared.js';
+} from './shared';
 
 
 export async function getMmGetQuoteParlayIx(
@@ -68,6 +69,7 @@ export async function getMmGetQuoteParlayIx(
       {
          amount: quote.amount,
          oddsScaled: quote.minOddsScaled,
+         isNegated: quote.isNegated,
          numLegs,
          legs: quote.legs,
       },
@@ -77,6 +79,7 @@ export async function getMmGetQuoteParlayIx(
       instructionDiscriminator: MM_GET_QUOTE_PARLAY_IX_DISCRIMINATOR,
       amount: quote.amount,
       oddsScaled: quote.minOddsScaled,
+      isNegated: quote.isNegated,
       numLegs,
       legs: quote.legs,
    });
@@ -206,6 +209,7 @@ export async function getMmFillCashoutQuoteIx(
    mmProgram: Address,
    user: Address,
    paymentDest: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    const full: FillCashoutQuoteIxData = {
       instructionDiscriminator: MM_FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR,
@@ -218,7 +222,7 @@ export async function getMmFillCashoutQuoteIx(
    const [marketDataPda] = await getMmMarketDataPda(mmProgram, params.marketId);
    const [eventStatePda] = await getEventStatePda(mmProgram, params.marketId.eventId);
    const mmTokenAta = await getAta(mmConfigPda, mint);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, networkOrProgramId);
    return {
       programAddress: mmProgram,
       accounts: [
@@ -254,6 +258,7 @@ export async function getMmGetCashoutQuoteParlayIx(
          amount: quote.amount,
          payout: quote.payout,
          minPayout: quote.minPayout,
+         isNegated: quote.isNegated,
          numLegs,
          legs: quote.legs,
       },
@@ -264,6 +269,7 @@ export async function getMmGetCashoutQuoteParlayIx(
       amount: quote.amount,
       payout: quote.payout,
       minPayout: quote.minPayout,
+      isNegated: quote.isNegated,
       numLegs,
       legs: quote.legs,
    });
@@ -298,6 +304,7 @@ export async function getMmFillCashoutParlayQuoteIx(
    user: Address,
    paymentDest: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    const full: FillCashoutParlayQuoteIxData = {
       instructionDiscriminator: MM_FILL_CASHOUT_PARLAY_QUOTE_IX_DISCRIMINATOR,
@@ -307,7 +314,7 @@ export async function getMmFillCashoutParlayQuoteIx(
    const ixData = encodeFillCashoutParlayQuoteIxData(full);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const mmTokenAta = await getAta(mmConfigPda, mint);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, networkOrProgramId);
    return {
       programAddress: mmProgram,
       accounts: [

@@ -166,7 +166,6 @@ async function main() {
       eventId,
       mkt,
       period: 0,
-      isPregame: true,
       player: 0n,
       operator: marketOperator.address,
       mint: DEVNET_USDC_MINT,

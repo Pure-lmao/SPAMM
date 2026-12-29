@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use spamm_aggregator::{
    constants::ODDS_SCALE,
    state::{
-      BOOK_ROW_FLAG_IS_MULTI_EVENT, BOOK_ROW_FLAG_IS_PARLAY, BookLeg, BookRow, EventId,
+      BOOK_ROW_FLAG_IS_MULTI_EVENT, BOOK_ROW_FLAG_IS_NEGATED, BOOK_ROW_FLAG_IS_PARLAY, BookLeg, BookRow, EventId,
       FIXED_GRID_CELLS, GridLegSpec, MAX_1D_CELLS, MAX_1D_CUTS, MAX_2D_CELLS, MAX_2D_MARGIN_CUTS,
       MAX_2D_TOTAL_CUTS, MAX_FIGHT_GRID_CELLS, StackFrame,
       account_bet::BetResult,
@@ -16,7 +16,7 @@ use spamm_aggregator::{
          evaluate_score_market,
       },
       band_bounds, build_split_children, compute_book_row_mod_max_profit, dyn2d_apply_sgp,
-      dyn2d_apply_single, dyn2d_insert_margin_cut, dyn2d_insert_total_cut, eval_leaf_event_grid,
+      dyn2d_apply_single, dyn2d_insert_margin_cut, dyn2d_insert_total_cut, eval_leaf_cliques, eval_leaf_event_grid,
       eval_leaf_event_staircase, eval_leaf_fight_grid, eval_leaf_sum, evaluate_margin_total_market,
       fight_grid_apply_sgp, fight_grid_apply_single, fight_grid_cell_count,
       fight_grid_cell_for_outcome, fight_grid_market_eligible, fight_grid_max_rounds,
@@ -30,11 +30,11 @@ use spamm_aggregator::{
 
 const BASKETBALL: u8 = 4;
 /// Bucketed live rollback deadline used for every fuzzed live leg.
-const LIVE_DEADLINE: u32 = 1_000;
+const LIVE_DEADLINE: u64 = 1_000;
 /// Proof session timestamp inside the live rollback window.
-const SESSION_IN_WINDOW: u32 = 0;
+const SESSION_IN_WINDOW: u64 = 0;
 /// Proof session timestamp after every bucketed deadline has passed.
-const SESSION_EXPIRED: u32 = 2_000;
+const SESSION_EXPIRED: u64 = 2_000;
 
 /// Total payout of a single bet for a graded result (Option B pooling).
 fn single_payout(res: BetResult, stake: u64, profit: u64) -> u64 {
@@ -561,7 +561,7 @@ struct FuzzTicket {
    stake: u64,
    reserved_profit: u64,
    legs: Vec<BookLeg>,
-   /// Set once an Option 2 late rollback was accepted: legs re-keyed to `u32::MAX` are RolledBack.
+   /// Set once an Option 2 late rollback was accepted: legs re-keyed to `u64::MAX` are RolledBack.
    late_rolled_back: bool,
 }
 
@@ -575,7 +575,7 @@ impl core::fmt::Debug for FuzzTicket {
    }
 }
 
-fn leg_rollbackable(leg: &BookLeg, session_ts: u32) -> bool {
+fn leg_rollbackable(leg: &BookLeg, session_ts: u64) -> bool {
    leg.rollback_deadline != 0 && session_ts <= leg.rollback_deadline
 }
 
@@ -586,7 +586,12 @@ fn build_rows(tickets: &[FuzzTicket]) -> (Vec<BookRow>, Vec<BookLeg>) {
       let leg_start = all_legs.len() as u32;
       all_legs.extend_from_slice(&t.legs);
       let (mod_max, is_multi_event) =
-         compute_book_row_mod_max_profit(t.stake, t.reserved_profit, &t.legs).unwrap();
+         compute_book_row_mod_max_profit(
+            t.stake,
+            t.reserved_profit,
+            false,
+            &t.legs,
+         ).unwrap();
       let mut flags = 0u8;
       if t.legs.len() > 1 {
          flags |= BOOK_ROW_FLAG_IS_PARLAY;
@@ -602,7 +607,7 @@ fn build_rows(tickets: &[FuzzTicket]) -> (Vec<BookRow>, Vec<BookLeg>) {
          leg_start,
          num_legs: t.legs.len() as u8,
          flags,
-         _pad: [0u8; 2],
+         island_id: u16::MAX,
       });
    }
    (rows, all_legs)
@@ -624,7 +629,7 @@ fn compute_verifier_dfs_cap(
    frame: &StackFrame,
    split_targets: &[usize],
    depth: usize,
-   session_ts: u32,
+   session_ts: u64,
 ) -> u64 {
    if depth == split_targets.len() {
       return eval_leaf_sum(frame, rows.len(), session_ts, |li| Ok(rows[li]), |i| Ok(legs[i as usize]))
@@ -673,7 +678,7 @@ fn eval_world_ticket_payout(
    ticket: &FuzzTicket,
    outcomes: &[Option<u8>],
    rb_mask: u8,
-   session_ts: u32,
+   session_ts: u64,
 ) -> u64 {
    let mut prod: u128 = ODDS_SCALE;
    let mut any_non_void = false;
@@ -683,7 +688,7 @@ fn eval_world_ticket_payout(
 
    for leg in &ticket.legs {
       let ev = leg.event_id.event as usize;
-      let is_rb = if ticket.late_rolled_back && leg.rollback_deadline == u32::MAX {
+      let is_rb = if ticket.late_rolled_back && leg.rollback_deadline == u64::MAX {
          true
       } else {
          leg_rollbackable(leg, session_ts) && ((rb_mask >> ev) & 1) == 1
@@ -794,7 +799,7 @@ const EV0_OPTS: [Option<u8>; 3] = [None, Some(0), Some(1)];
 const EV12_OPTS: [Option<u8>; 4] = [None, Some(0), Some(1), Some(2)];
 
 /// Worst total payout over every world outcome and every live-rollback mask.
-fn brute_force_worst(tickets: &[FuzzTicket], session_ts: u32) -> u64 {
+fn brute_force_worst(tickets: &[FuzzTicket], session_ts: u64) -> u64 {
    let mut worst = 0u64;
    for &o0 in &EV0_OPTS {
       for &o1 in &EV12_OPTS {
@@ -815,10 +820,15 @@ fn brute_force_worst(tickets: &[FuzzTicket], session_ts: u32) -> u64 {
 /// parlays bump by stake when every leg is rolled back, else by `stake + mod_max` (or the full payout
 /// when `mod_max == 0`) computed on the re-keyed legs.
 fn late_rollback_bump(t: &FuzzTicket, rekeyed: &[BookLeg]) -> u64 {
-   if t.legs.len() == 1 || rekeyed.iter().all(|l| l.rollback_deadline == u32::MAX) {
+   if t.legs.len() == 1 || rekeyed.iter().all(|l| l.rollback_deadline == u64::MAX) {
       return t.stake;
    }
-   let (mod_max, _) = compute_book_row_mod_max_profit(t.stake, t.reserved_profit, rekeyed).unwrap();
+   let (mod_max, _) = compute_book_row_mod_max_profit(
+      t.stake,
+      t.reserved_profit,
+      false,
+      rekeyed,
+   ).unwrap();
    if mod_max > 0 { t.stake + mod_max } else { t.stake + t.reserved_profit }
 }
 
@@ -886,7 +896,7 @@ fn bball_tickets(
 
 /// Worst basketball payout over FT scores (live singles may be rolled back while rollbackable)
 /// and the event-cancel world.
-fn bball_brute_force_worst(tickets: &[FuzzTicket], session_ts: u32) -> u64 {
+fn bball_brute_force_worst(tickets: &[FuzzTicket], session_ts: u64) -> u64 {
    let mut worst: u64 = tickets.iter().map(|t| t.stake).sum();
    for h in 0u16..=45 {
       for a in 0u16..=45 {
@@ -972,7 +982,7 @@ proptest! {
             leg_start,
             num_legs: 1,
             flags: 0,
-            _pad: [0u8; 2],
+            island_id: u16::MAX,
          });
       }
       let root = root_frame(rows.len());
@@ -1137,8 +1147,9 @@ proptest! {
    }
 
    /// Option 2 late rollback: after bucketed expiry the proof drops rollback reserves; a late
-   /// rollback is accepted only when `liability >= enc + bump` (else `LateRollbackInsufficientBuffer`),
-   /// re-keys the legs to `u32::MAX`, and settlement stays solvent against an adversarial MM.
+   /// rollback always executes (recording a temporary deficit when `liability < enc + bump`
+   /// until collateral shortfall is pulled), re-keys the legs to `u64::MAX`, and settlement stays
+   /// solvent once the shortfall is funded.
    #[test]
    fn fuzz_mode1_option2_late_rollback_solvency(
       tickets in fuzz_book_strategy(),
@@ -1156,6 +1167,7 @@ proptest! {
 
       let mut enc = c_exp;
       let mut vault_bal = c_exp + buffer;
+      let mut deficit_recorded = false;
       let mut accepted = 0usize;
       for (i, t) in tickets.iter_mut().enumerate() {
          if (lr_mask >> i) & 1 == 0 || !t.legs.iter().any(|l| l.rollback_deadline == LIVE_DEADLINE) {
@@ -1164,13 +1176,14 @@ proptest! {
          let mut rekeyed = t.legs.clone();
          for l in rekeyed.iter_mut() {
             if l.rollback_deadline == LIVE_DEADLINE {
-               l.rollback_deadline = u32::MAX;
+               l.rollback_deadline = u64::MAX;
             }
          }
          let bump = late_rollback_bump(t, &rekeyed);
          let new_enc = enc + bump;
          if vault_bal < new_enc {
-            continue; // LateRollbackInsufficientBuffer: state unchanged.
+            // Deferred shortfall pull: rollback proceeds, recording a temporary deficit.
+            deficit_recorded = true;
          }
          enc = new_enc;
          t.legs = rekeyed;
@@ -1184,6 +1197,11 @@ proptest! {
          let c_next = compute_verifier_dfs_cap(&rows2, &legs2, &root_frame(rows2.len()), &split_targets_for(&legs2), 0, SESSION_EXPIRED);
          let actual_now: u64 = tickets.iter().map(|t| eval_world_ticket_payout(t, &outcomes, 0, SESSION_EXPIRED)).sum();
          prop_assert!(c_next >= actual_now, "post-rollback proof underfunded: {} < {}", c_next, actual_now);
+      }
+
+      // If a temporary deficit occurred, the next proof finalize pulls the shortfall from collateral.
+      if deficit_recorded {
+         vault_bal = vault_bal.max(enc);
       }
 
       let mut payouts: Vec<(u64, u64)> = tickets
@@ -1466,7 +1484,7 @@ proptest! {
             leg_start,
             num_legs: 1,
             flags: 0,
-            _pad: [0u8; 2],
+            island_id: u16::MAX,
          });
       }
 
@@ -1561,11 +1579,21 @@ fn mode1_zero_odds_quarter_ball_half_lost_mod_max_profit_solvency() {
       },
    ];
 
-   let (mod_a, multi_a) = compute_book_row_mod_max_profit(100, 900, &sgp_a_legs).unwrap();
+   let (mod_a, multi_a) = compute_book_row_mod_max_profit(
+      100,
+      900,
+      false,
+      &sgp_a_legs,
+   ).unwrap();
    assert!(!multi_a);
    assert_eq!(mod_a, 400);
 
-   let (mod_b, multi_b) = compute_book_row_mod_max_profit(100, 910, &sgp_b_legs).unwrap();
+   let (mod_b, multi_b) = compute_book_row_mod_max_profit(
+      100,
+      910,
+      false,
+      &sgp_b_legs,
+   ).unwrap();
    assert!(!multi_b);
    assert_eq!(mod_b, 900);
 
@@ -1578,7 +1606,7 @@ fn mode1_zero_odds_quarter_ball_half_lost_mod_max_profit_solvency() {
          leg_start: 0,
          num_legs: 3,
          flags: 1,
-         _pad: [0u8; 2],
+         island_id: u16::MAX,
       },
       BookRow {
          ticket_type_hash: [1u8; 32],
@@ -1588,7 +1616,7 @@ fn mode1_zero_odds_quarter_ball_half_lost_mod_max_profit_solvency() {
          leg_start: 3,
          num_legs: 2,
          flags: 1,
-         _pad: [0u8; 2],
+         island_id: u16::MAX,
       },
    ];
    let mut all_legs = Vec::new();
@@ -1659,7 +1687,12 @@ fn mode1_zero_odds_quarter_ball_half_lost_mod_max_profit_solvency() {
          odds_scaled: 40_000,
       },
    ];
-   let (mod_c, multi_c) = compute_book_row_mod_max_profit(100, 1_100, &cross_legs).unwrap();
+   let (mod_c, multi_c) = compute_book_row_mod_max_profit(
+      100,
+      1_100,
+      false,
+      &cross_legs,
+   ).unwrap();
    assert!(multi_c);
    assert_eq!(mod_c, 500);
 
@@ -1671,7 +1704,7 @@ fn mode1_zero_odds_quarter_ball_half_lost_mod_max_profit_solvency() {
       leg_start: 0,
       num_legs: 3,
       flags: 3,
-      _pad: [0u8; 2],
+      island_id: u16::MAX,
    }];
    let root_c = root_frame(1);
    let n_c = build_split_children(
@@ -1687,10 +1720,11 @@ fn mode1_zero_odds_quarter_ball_half_lost_mod_max_profit_solvency() {
    )
    .unwrap();
    assert_eq!(n_c, 4);
-   // children[0] = cancel_frame (Game 1 cancelled -> Game 2 4x => 400);
-   // children[1] = half_frame (AH -0.25 @0 HalfLost -> 12x / 2 = 6x => 600).
+   // LIFO stack order: [side 1, side 0, half_frame, cancel_frame]
+   // children[3] = cancel_frame (Game 1 cancelled -> Game 2 4x => 400);
+   // children[2] = half_frame (AH -0.25 @0 HalfLost -> 12x / 2 = 6x => 600).
    let cancel_sum = eval_leaf_sum(
-      &children[0],
+      &children[3],
       1,
       0,
       |li| Ok(cross_rows[li]),
@@ -1698,7 +1732,7 @@ fn mode1_zero_odds_quarter_ball_half_lost_mod_max_profit_solvency() {
    )
    .unwrap();
    let half_sum = eval_leaf_sum(
-      &children[1],
+      &children[2],
       1,
       0,
       |li| Ok(cross_rows[li]),
@@ -1736,7 +1770,7 @@ fn mode1_single_half_grade_uses_div_ceil() {
          leg_start: i,
          num_legs: 1,
          flags: 0,
-         _pad: [0u8; 2],
+         island_id: u16::MAX,
       });
    }
    let root = root_frame(rows.len());
@@ -1752,4 +1786,654 @@ fn mode1_single_half_grade_uses_div_ceil() {
    )
    .unwrap();
    assert!(cap >= 200);
+}
+
+// ============================================================================
+// Mode 2 Bidirectional Migration + #2A + In-Flight Snapshot Solvency Fuzz
+// ============================================================================
+
+#[derive(Clone, Debug)]
+struct MigTicket {
+   /// Binary outcome bit (0..3) on which this ticket wins.
+   win_outcome: u8,
+   payout: u64,
+   /// `0` = Mode 0, `1` = Mode 1.
+   mode: u8,
+   /// Mode 1 fill sequence (`0` if Mode 0).
+   fill_seq: u64,
+   open: bool,
+}
+
+fn worst_case_payout(tickets: &[MigTicket], mode: u8) -> u64 {
+   let mut best = 0u64;
+   for outcome in 0..4u8 {
+      let sum: u64 = tickets
+         .iter()
+         .filter(|t| t.open && t.mode == mode && t.win_outcome == outcome)
+         .map(|t| t.payout)
+         .sum();
+      best = best.max(sum);
+   }
+   best
+}
+
+#[derive(Clone, Debug)]
+enum MigOp {
+   FillM0(u8, u64),
+   FillM1(u8, u64),
+   Snapshot,
+   Finalize,
+   Migrate0To1(usize),
+   Migrate1To0(usize),
+   Settle(usize),
+}
+
+fn mig_op_strategy() -> impl Strategy<Value = MigOp> {
+   prop_oneof![
+      (0..4u8, 1..1_000u64).prop_map(|(o, p)| MigOp::FillM0(o, p)),
+      (0..4u8, 1..1_000u64).prop_map(|(o, p)| MigOp::FillM1(o, p)),
+      Just(MigOp::Snapshot),
+      Just(MigOp::Finalize),
+      (0..16usize).prop_map(MigOp::Migrate0To1),
+      (0..16usize).prop_map(MigOp::Migrate1To0),
+      (0..16usize).prop_map(MigOp::Settle),
+   ]
+}
+
+proptest! {
+   #![proptest_config(ProptestConfig::with_cases(500))]
+   #[test]
+   fn fuzz_mode2_migration_solvency(
+      realized_outcome in 0..4u8,
+      ops in prop::collection::vec(mig_op_strategy(), 1..60),
+   ) {
+      let mut tickets: Vec<MigTicket> = Vec::new();
+      let mut enc_m0: u64 = 0;
+      let mut enc_m1: u64 = 0;
+      let mut open_m1: u64 = 0;
+      let mut seq: u64 = 0;
+      let mut verified_seq: u64 = 0;
+      let mut snap_seq: u64 = 0;
+      let mut cum_added: u64 = 0;
+      let mut cum_paid: u64 = 0;
+      let mut snap_cum_added: u64 = 0;
+      let mut snap_cum_paid: u64 = 0;
+      let mut post_snap_rel: u64 = 0;
+      let mut snap_active = false;
+      let mut snap_m1_c: u64 = 0;
+
+      for op in ops {
+         match op {
+            MigOp::FillM0(o, p) => {
+               let old_w = worst_case_payout(&tickets, 0);
+               tickets.push(MigTicket { win_outcome: o, payout: p, mode: 0, fill_seq: 0, open: true });
+               let new_w = worst_case_payout(&tickets, 0);
+               enc_m0 += new_w.saturating_sub(old_w);
+            }
+            MigOp::FillM1(o, p) => {
+               seq += 1;
+               tickets.push(MigTicket { win_outcome: o, payout: p, mode: 1, fill_seq: seq, open: true });
+               open_m1 += p;
+               enc_m1 += p;
+               cum_added += p;
+            }
+            MigOp::Snapshot => {
+               snap_seq = seq;
+               snap_cum_added = cum_added;
+               snap_cum_paid = cum_paid;
+               post_snap_rel = 0;
+               snap_m1_c = worst_case_payout(&tickets, 1);
+               snap_active = true;
+            }
+            MigOp::Finalize => {
+               if snap_active {
+                  let added_since = cum_added.wrapping_sub(snap_cum_added);
+                  let paid_since = cum_paid.wrapping_sub(snap_cum_paid);
+                  let candidate = snap_m1_c
+                     .saturating_add(added_since)
+                     .saturating_sub(paid_since)
+                     .saturating_sub(post_snap_rel);
+                  enc_m1 = enc_m1.min(candidate).min(open_m1);
+                  post_snap_rel = 0;
+                  if snap_seq > verified_seq {
+                     verified_seq = snap_seq;
+                  }
+                  snap_active = false;
+               }
+            }
+            MigOp::Migrate0To1(idx) => {
+               if let Some(t) = tickets.get(idx) {
+                  if t.open && t.mode == 0 {
+                     let p = t.payout;
+                     let old_w = worst_case_payout(&tickets, 0);
+                     tickets[idx].mode = 1;
+                     let new_w = worst_case_payout(&tickets, 0);
+                     let drop = old_w.saturating_sub(new_w);
+                     enc_m0 = enc_m0.saturating_sub(drop);
+                     seq += 1;
+                     tickets[idx].fill_seq = seq;
+                     open_m1 += p;
+                     enc_m1 += p;
+                     cum_added += p;
+                  }
+               }
+            }
+            MigOp::Migrate1To0(idx) => {
+               if let Some(t) = tickets.get(idx) {
+                  if t.open && t.mode == 1 {
+                     let p = t.payout;
+                     let fseq = t.fill_seq;
+                     let old_w = worst_case_payout(&tickets, 0);
+                     tickets[idx].mode = 0;
+                     tickets[idx].fill_seq = 0;
+                     let new_w = worst_case_payout(&tickets, 0);
+                     enc_m0 += new_w.saturating_sub(old_w);
+                     // record_mode1_settle(..., actual_payout_paid_out = 0, fseq)
+                     open_m1 -= p;
+                     let drop = if fseq != 0 && fseq > verified_seq { p } else { 0 };
+                     if fseq != 0 && fseq > snap_seq {
+                        post_snap_rel += p;
+                     }
+                     if open_m1 == 0 {
+                        enc_m1 = 0;
+                        post_snap_rel = 0;
+                        verified_seq = seq + 1;
+                     } else {
+                        enc_m1 = enc_m1.saturating_sub(drop).min(open_m1);
+                     }
+                     seq += 1;
+                  }
+               }
+            }
+            MigOp::Settle(idx) => {
+               if let Some(t) = tickets.get(idx) {
+                  if t.open {
+                     let p = t.payout;
+                     let mode = t.mode;
+                     let fseq = t.fill_seq;
+                     let won = t.win_outcome == realized_outcome;
+                     let paid = if won { p } else { 0 };
+                     if mode == 0 {
+                        let old_w = worst_case_payout(&tickets, 0);
+                        tickets[idx].open = false;
+                        let new_w = worst_case_payout(&tickets, 0);
+                        let drop = old_w.saturating_sub(new_w);
+                        enc_m0 = enc_m0.saturating_sub(drop);
+                     } else {
+                        tickets[idx].open = false;
+                        open_m1 -= p;
+                        cum_paid += paid;
+                        let drop = if fseq != 0 && fseq > verified_seq { p } else { paid };
+                        if fseq != 0 && fseq > snap_seq {
+                           post_snap_rel += p.saturating_sub(paid);
+                        }
+                        if open_m1 == 0 {
+                           enc_m1 = 0;
+                           post_snap_rel = 0;
+                           verified_seq = seq + 1;
+                        } else {
+                           enc_m1 = enc_m1.saturating_sub(drop).min(open_m1);
+                        }
+                        seq += 1;
+                     }
+                  }
+               }
+            }
+         }
+
+         let owed_m0: u64 = tickets
+            .iter()
+            .filter(|t| t.open && t.mode == 0 && t.win_outcome == realized_outcome)
+            .map(|t| t.payout)
+            .sum();
+         let owed_m1: u64 = tickets
+            .iter()
+            .filter(|t| t.open && t.mode == 1 && t.win_outcome == realized_outcome)
+            .map(|t| t.payout)
+            .sum();
+         prop_assert!(enc_m0 >= owed_m0, "Mode 0 under-collateralized: enc_m0={} < owed_m0={}", enc_m0, owed_m0);
+         prop_assert!(enc_m1 >= owed_m1, "Mode 1 under-collateralized: enc_m1={} < owed_m1={}", enc_m1, owed_m1);
+         prop_assert!(enc_m0 + enc_m1 >= owed_m0 + owed_m1);
+         prop_assert!(enc_m1 <= open_m1, "Mode 1 over open: enc_m1={} > open_m1={}", enc_m1, open_m1);
+         if open_m1 == 0 {
+            prop_assert_eq!(enc_m1, 0);
+            prop_assert_eq!(post_snap_rel, 0);
+         }
+      }
+   }
+}
+
+// ============================================================================
+// 5. Negated Parlay ("NO" / Lay) Solvency Fuzzing (Precedence 2)
+// ============================================================================
+
+fn eval_world_negated_parlay_payout(
+   stake: u64,
+   reserved_profit: u64,
+   legs: &[BookLeg],
+   outcomes: &[Option<u8>],
+   rb_mask: u8,
+   session_ts: u64,
+) -> u64 {
+   let mut any_void = false;
+   let mut any_lost = false;
+   for leg in legs {
+      let ev = leg.event_id.event as usize;
+      let is_rb = leg_rollbackable(leg, session_ts) && ((rb_mask >> ev) & 1) == 1;
+      let res = if is_rb {
+         BetResult::RolledBack
+      } else {
+         match outcomes[ev] {
+            None => BetResult::Cancelled,
+            Some(2) => {
+               if leg.mkt == 401 {
+                  if leg.side == 0 { BetResult::HalfWon } else { BetResult::HalfLost }
+               } else {
+                  BetResult::Push
+               }
+            }
+            Some(win_side) => {
+               if leg.side == win_side { BetResult::Won } else { BetResult::Lost }
+            }
+         }
+      };
+      match res {
+         BetResult::Push
+         | BetResult::Cancelled
+         | BetResult::HalfWon
+         | BetResult::HalfLost
+         | BetResult::RolledBack => any_void = true,
+         BetResult::Lost => any_lost = true,
+         BetResult::Won => {}
+         _ => {}
+      }
+   }
+   if any_void {
+      stake
+   } else if any_lost {
+      stake + reserved_profit
+   } else {
+      0
+   }
+}
+
+fn build_rows_with_neg(tickets: &[(FuzzTicket, bool)]) -> (Vec<BookRow>, Vec<BookLeg>) {
+   let mut rows = Vec::with_capacity(tickets.len());
+   let mut all_legs = Vec::new();
+   for (t, is_neg) in tickets {
+      let leg_start = all_legs.len() as u32;
+      all_legs.extend_from_slice(&t.legs);
+      let (mod_max, is_multi_event) =
+         compute_book_row_mod_max_profit(
+            t.stake,
+            t.reserved_profit,
+            *is_neg,
+            &t.legs,
+         ).unwrap();
+      if *is_neg {
+         assert_eq!(mod_max, 0);
+      }
+      let mut flags = 0u8;
+      if t.legs.len() > 1 {
+         flags |= BOOK_ROW_FLAG_IS_PARLAY;
+      }
+      if *is_neg {
+         flags |= BOOK_ROW_FLAG_IS_NEGATED;
+      }
+      if is_multi_event {
+         flags |= BOOK_ROW_FLAG_IS_MULTI_EVENT;
+      }
+      rows.push(BookRow {
+         ticket_type_hash: [0u8; 32],
+         stake: t.stake,
+         reserved_profit: t.reserved_profit,
+         modified_win_max_profit: mod_max,
+         leg_start,
+         num_legs: t.legs.len() as u8,
+         flags,
+         island_id: u16::MAX,
+      });
+   }
+   (rows, all_legs)
+}
+
+fn make_neg_book_leg(ev: u64, side: u8, is_live: bool, odds_scaled: u32) -> BookLeg {
+   let mkt = match ev {
+      0 => 201u16,
+      1 => 200u16,
+      _ => 401u16,
+   };
+   BookLeg {
+      event_id: EventId { event: ev, league: 1, sport: SOCCER },
+      mkt,
+      period: 1,
+      player: 0,
+      operator_idx: 0,
+      side,
+      rollback_deadline: if is_live { LIVE_DEADLINE } else { 0 },
+      odds_scaled,
+   }
+}
+
+proptest! {
+   #![proptest_config(ProptestConfig::with_cases(400))]
+
+   #[test]
+   fn negated_parlay_split_market_soundness(
+      use_expired in any::<bool>(),
+      single_sides in prop::collection::vec((0u64..=2u64, 0u8..=1u8, 100u64..=500u64, 50u64..=500u64, any::<bool>()), 1..=3),
+      neg_stake in 100u64..=500u64,
+      neg_profit in 50u64..=500u64,
+      neg_leg_specs in prop::collection::vec((0u64..=2u64, 0u8..=1u8, any::<bool>()), 2..=3),
+   ) {
+      let session_ts = if use_expired { SESSION_EXPIRED } else { SESSION_IN_WINDOW };
+      let mut tickets: Vec<(FuzzTicket, bool)> = Vec::new();
+      for (ev, side, stake, profit, is_live) in single_sides {
+         tickets.push((
+            FuzzTicket {
+               stake,
+               reserved_profit: profit,
+               legs: vec![make_neg_book_leg(ev, side, is_live, 0)],
+               late_rolled_back: false,
+            },
+            false,
+         ));
+      }
+      let neg_legs: Vec<BookLeg> = neg_leg_specs
+         .into_iter()
+         .map(|(ev, side, is_live)| make_neg_book_leg(ev, side, is_live, 0))
+         .collect();
+      let neg_ticket = FuzzTicket {
+         stake: neg_stake,
+         reserved_profit: neg_profit,
+         legs: neg_legs,
+         late_rolled_back: false,
+      };
+      tickets.push((neg_ticket, true));
+
+      let (rows, legs) = build_rows_with_neg(&tickets);
+      let targets = split_targets_for(&legs);
+      let cap = compute_verifier_dfs_cap(&rows, &legs, &root_frame(rows.len()), &targets, 0, session_ts);
+
+      let ev_opts: [Option<u8>; 4] = [None, Some(0), Some(1), Some(2)];
+      for o0 in ev_opts {
+         for o1 in ev_opts {
+            for o2 in ev_opts {
+               let outcomes = [o0, o1, o2];
+               for rb_mask in 0u8..8u8 {
+                  let mut world_pay = 0u64;
+                  for (t, is_neg) in &tickets {
+                     world_pay += if *is_neg {
+                        eval_world_negated_parlay_payout(
+                           t.stake,
+                           t.reserved_profit,
+                           &t.legs,
+                           &outcomes,
+                           rb_mask,
+                           session_ts,
+                        )
+                     } else {
+                        eval_world_ticket_payout(t, &outcomes, rb_mask, session_ts)
+                     };
+                  }
+                  prop_assert!(
+                     cap >= world_pay,
+                     "Negated SplitMarket underfunded: cap={} < world_pay={} outcomes={:?} rb={}",
+                     cap,
+                     world_pay,
+                     outcomes,
+                     rb_mask,
+                  );
+               }
+            }
+         }
+      }
+   }
+
+   #[test]
+   fn negated_parlay_leaf_cliques_yes_superset_vs_no_subset(
+      y_stake in 100u64..=500u64,
+      y_profit in 50u64..=500u64,
+      n_stake in 100u64..=500u64,
+      n_profit in 50u64..=500u64,
+      side0 in 0u8..=1u8,
+      side1 in 0u8..=1u8,
+      side2 in 0u8..=1u8,
+      extra_leg in any::<bool>(),
+   ) {
+      let mut y_legs = vec![
+         make_neg_book_leg(0, side0, false, 20_000),
+         make_neg_book_leg(1, side1, false, 20_000),
+      ];
+      if extra_leg {
+         y_legs.push(make_neg_book_leg(2, side2, false, 20_000));
+      }
+      let n_legs = vec![
+         make_neg_book_leg(0, side0, false, 0),
+         make_neg_book_leg(1, side1, false, 0),
+      ];
+      let tickets = vec![
+         (FuzzTicket { stake: y_stake, reserved_profit: y_profit, legs: y_legs, late_rolled_back: false }, false),
+         (FuzzTicket { stake: n_stake, reserved_profit: n_profit, legs: n_legs, late_rolled_back: false }, true),
+      ];
+      let (rows, legs) = build_rows_with_neg(&tickets);
+      let mut groups = [[0u64; spamm_aggregator::state::ISLAND_MASK_WORDS]; spamm_aggregator::state::MAX_CLIQUE_GROUPS];
+      mask_set(&mut groups[0], 0);
+      mask_set(&mut groups[0], 1);
+      let cap = eval_leaf_cliques(
+         &root_frame(2),
+         2,
+         1,
+         &groups,
+         SESSION_IN_WINDOW,
+         |li| Ok(rows[li]),
+         |i| Ok(legs[i as usize]),
+         |_| Ok(true),
+      )
+      .unwrap();
+
+      let ev_opts: [Option<u8>; 4] = [None, Some(0), Some(1), Some(2)];
+      for o0 in ev_opts {
+         for o1 in ev_opts {
+            for o2 in ev_opts {
+               let outcomes = [o0, o1, o2];
+               let y_pay = eval_world_ticket_payout(&tickets[0].0, &outcomes, 0, SESSION_IN_WINDOW);
+               let n_pay = eval_world_negated_parlay_payout(
+                  tickets[1].0.stake,
+                  tickets[1].0.reserved_profit,
+                  &tickets[1].0.legs,
+                  &outcomes,
+                  0,
+                  SESSION_IN_WINDOW,
+               );
+               prop_assert!(
+                  cap >= y_pay + n_pay,
+                  "Negated LeafCliques underfunded: cap={} < {} ({}+{}) outcomes={:?}",
+                  cap,
+                  y_pay + n_pay,
+                  y_pay,
+                  n_pay,
+                  outcomes,
+               );
+            }
+         }
+      }
+   }
+}
+
+#[test]
+fn negated_parlay_drop_cap_saturation_17_legs_is_safe_and_solvent() {
+   let legs: Vec<BookLeg> = (0u64..17u64)
+      .map(|ev| BookLeg {
+         event_id: EventId { event: ev, league: 1, sport: SOCCER },
+         mkt: 201,
+         period: 1,
+         player: 0,
+         operator_idx: 0,
+         side: 0,
+         rollback_deadline: 0,
+         odds_scaled: 0,
+      })
+      .collect();
+   let ticket = FuzzTicket {
+      stake: 1_000,
+      reserved_profit: 500,
+      legs,
+      late_rolled_back: false,
+   };
+   let (rows, all_legs) = build_rows_with_neg(&[(ticket, true)]);
+   let mut cur = root_frame(1);
+   let mut children = [StackFrame::default(); 12];
+   // Walk the Cancel branch through all 17 splits: drop #17 hits MAX_FRAME_DROPS=16 and must no-op safely.
+   for i in 0..17usize {
+      let target_leg = all_legs[i];
+      let info = split_market_info(target_leg.event_id.sport, target_leg.player, target_leg.mkt)
+         .expect("splittable target");
+      let n = build_split_children(
+         &cur,
+         rows.len(),
+         &target_leg,
+         i as u32,
+         info,
+         SESSION_IN_WINDOW,
+         |li| Ok(rows[li]),
+         |idx| Ok(all_legs[idx as usize]),
+         &mut children,
+      )
+      .expect("build_split_children must not panic or overflow past MAX_FRAME_DROPS");
+      assert!(n >= 2);
+      // LIFO order puts the cancel branch last (`children[n - 1]`), moving row 0 to `stake_only_mask`
+      // on the first split while pushing `DROP_KIND_EVENT_CANCEL` until `MAX_FRAME_DROPS = 16`.
+      let cancel_child = &children[n - 1];
+      assert!(
+         spamm_aggregator::state::mask_get(&cancel_child.full_mask, 0)
+            || spamm_aggregator::state::mask_get(&cancel_child.stake_only_mask, 0),
+         "row 0 must remain covered on cancel branch"
+      );
+      cur = *cancel_child;
+   }
+   let cap = eval_leaf_sum(
+      &cur,
+      rows.len(),
+      SESSION_IN_WINDOW,
+      |li| Ok(rows[li]),
+      |idx| Ok(all_legs[idx as usize]),
+   )
+   .unwrap();
+   assert!(cap >= 1_000, "stake must always remain covered after drop-cap saturation");
+}
+
+#[test]
+fn negated_sgp_grid_staircase_fight_gross_fallback() {
+   let soccer_ev = EventId { event: 10, league: 1, sport: SOCCER };
+   let bball_ev = EventId { event: 11, league: 1, sport: BASKETBALL };
+   let mma_ev = EventId { event: 12, league: 1, sport: MMA };
+   let neg_cases = [
+      (soccer_ev, 1u16, 1u8, 0u8),
+      (bball_ev, 200u16, 1u8, 1u8),
+      (mma_ev, 50u16, 0u8, 2u8),
+   ];
+   for (ev, mkt, period, kind) in neg_cases {
+      let legs = [
+         BookLeg {
+            event_id: ev,
+            mkt,
+            period,
+            player: 0,
+            operator_idx: 0,
+            side: 0,
+            rollback_deadline: 0,
+            odds_scaled: 0,
+         },
+         BookLeg {
+            event_id: ev,
+            mkt: mkt + 1,
+            period,
+            player: 0,
+            operator_idx: 0,
+            side: 0,
+            rollback_deadline: 0,
+            odds_scaled: 0,
+         },
+      ];
+      let row = BookRow {
+         ticket_type_hash: [0u8; 32],
+         stake: 1_000,
+         reserved_profit: 750,
+         modified_win_max_profit: 0,
+         leg_start: 0,
+         num_legs: 2,
+         flags: BOOK_ROW_FLAG_IS_PARLAY | BOOK_ROW_FLAG_IS_NEGATED,
+         island_id: u16::MAX,
+      };
+      let root = root_frame(1);
+      let cap = match kind {
+         0 => eval_leaf_event_grid(&root, 1, 0, &ev, period, SESSION_IN_WINDOW, |_| Ok(row), |i| Ok(legs[i as usize])).unwrap(),
+         1 => eval_leaf_event_staircase(&root, 1, 0, &ev, period, SESSION_IN_WINDOW, |_| Ok(row), |i| Ok(legs[i as usize])).unwrap(),
+         _ => eval_leaf_fight_grid(&root, 1, 0, &ev, period, SESSION_IN_WINDOW, |_| Ok(row), |i| Ok(legs[i as usize])).unwrap(),
+      };
+      assert_eq!(cap, 1_750, "negated SGP row must reserve full gross payout in kind {}", kind);
+   }
+}
+
+/// Mirror of `account_netting::single_contrib_2x` and `ceil_half_atoms`.
+fn mirror_single_contrib_2x(
+   res: BetResult,
+   stake: u64,
+   profit: u64,
+   is_live: bool,
+) -> u64 {
+   let stake_2x = stake.saturating_mul(2);
+   let pay_2x = match res {
+      BetResult::Won => stake.saturating_add(profit).saturating_mul(2),
+      BetResult::HalfWon => stake_2x.saturating_add(profit),
+      BetResult::HalfLost => stake,
+      BetResult::Lost => 0,
+      _ => stake_2x,
+   };
+   if is_live { pay_2x.max(stake_2x) } else { pay_2x }
+}
+
+fn mirror_ceil_half_atoms(v_2x: u64) -> u64 {
+   (v_2x / 2).saturating_add(v_2x & 1)
+}
+
+proptest! {
+   #![proptest_config(ProptestConfig::with_cases(2000))]
+
+   #[test]
+   fn fuzz_mode0_2x_half_atom_ceiling_solvency(
+      singles in prop::collection::vec(
+         (fixed_grid_mkt_side_strategy(), 1u64..=10_001u64, 1u64..=10_001u64, any::<bool>()),
+         1..=20,
+      ),
+      h in 0u16..=10u16,
+      a in 0u16..=10u16,
+   ) {
+      let mut cell_2x = 0u64;
+      let mut cancel_1x = 0u64;
+      let mut actual_floored_sum = 0u64;
+      for &((mkt, side), stake, profit, is_live) in &singles {
+         let res = evaluate_score_market(mkt, side, h, a).unwrap();
+         cell_2x = cell_2x.checked_add(mirror_single_contrib_2x(res, stake, profit, is_live)).unwrap();
+         cancel_1x = cancel_1x.checked_add(stake).unwrap();
+         actual_floored_sum = actual_floored_sum.checked_add(single_payout_worst(res, stake, profit, is_live)).unwrap();
+      }
+      let peak_1x = mirror_ceil_half_atoms(cell_2x).max(cancel_1x);
+      prop_assert!(
+         peak_1x >= actual_floored_sum,
+         "2x half-atom ceiling underfunded: peak_1x={peak_1x} < actual={actual_floored_sum}"
+      );
+      prop_assert!(
+         peak_1x >= cancel_1x,
+         "2x cancel floor violated: peak_1x={peak_1x} < cancel={cancel_1x}"
+      );
+      // Unwind returns to zero cleanly.
+      let mut unwind = cell_2x;
+      for &((mkt, side), stake, profit, is_live) in singles.iter().rev() {
+         let res = evaluate_score_market(mkt, side, h, a).unwrap();
+         unwind = unwind.checked_sub(mirror_single_contrib_2x(res, stake, profit, is_live)).unwrap();
+      }
+      prop_assert_eq!(unwind, 0);
+   }
 }

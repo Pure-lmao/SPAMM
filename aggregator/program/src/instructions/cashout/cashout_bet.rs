@@ -1,8 +1,8 @@
 //! Auction cashout of a single bet: CPI `get_cashout_quote` across MMs, fill best payment, novate the slice.
 //!
-//! Accounts: **16** then **8 × N** (`N` ≤ 5).
+//! Accounts: **17** then **9 × N** (`N` ≤ 5).
 //!
-//! **Fixed (16)**
+//! **Fixed (17)**
 //! 0. `feepayer` (writable signer)
 //! 1. `frontend` (readonly; any account)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
@@ -13,12 +13,13 @@
 //! 7. `escrow_pda` (writable) — unused pregame (may be system program)
 //! 8. `escrow_ata` (writable) — unused pregame (may be system program)
 //! 9. `config_pda` (readonly)
-//! 10. `mint` (readonly)
-//! 11. `token_program` (readonly)
-//! 12. `associated_token_program` (readonly)
-//! 13. `rent_sysvar` (readonly)
-//! 14. `system_program` (readonly)
-//! 15. `clock_sysvar` (readonly)
+//! 10. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 11. `mint` (readonly)
+//! 12. `token_program` (readonly)
+//! 13. `associated_token_program` (readonly)
+//! 14. `rent_sysvar` (readonly)
+//! 15. `system_program` (readonly)
+//! 16. `clock_sysvar` (readonly)
 //!
 //! **Per MM (9)**
 //! 0. `mm_program` (readonly)
@@ -28,7 +29,7 @@
 //! 4. `mm_encumbrance_pda` (writable)
 //! 5. `mm_liability_token_account` (writable)
 //! 6. `mm_token_account` (writable)
-//! 7. `mm_info_pda` (writable) — checked `!blacklisted`, signs fill CPI, tracks `open_cashout_tickets`
+//! 7. `mm_info_pda` (writable) — checked `!blacklisted`, signs fill CPI (`open_cashout_tickets` lives on `mm_encumbrance_pda`)
 //! 8. `mm_netting_pda` (writable) — Mode 0 netting PDA if netted self-fill, else system program
 
 use core::mem::MaybeUninit;
@@ -39,15 +40,14 @@ use pinocchio::{
    instruction::{InstructionAccount, InstructionView},
 };
 use pinocchio_log::log;
-use pinocchio_token::instructions::Transfer;
 
 use crate::{
-   ID, constants::MAX_NUMBER_OF_MMS, errors::SpammError, helpers::{frontend_cpi_account, 
-      clock_unix_timestamp_u64, close_pda_return_rent, get_token_account_balance,
-      require_exact_token_increase, reject_duplicate_mm_programs, safe_close_ata, verify_bet_pda,
+   constants::MAX_NUMBER_OF_MMS, errors::SpammError, helpers::{frontend_cpi_account, 
+      clock_unix_timestamp_u64, get_token_account_balance,
+      require_exact_token_increase, reject_duplicate_mm_programs, verify_bet_pda,
       verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_info_pda,
-      verify_mm_market_data_pda, verify_mm_program_executable,
-      verify_token_account,
+      verify_mm_market_data_pda, verify_mm_program_executable, verify_self_program,
+      verify_vault_mm_token_account,
       cashout_helpers::{
          accept_cashout_payment, cashout_payment_dest, cashout_requires_delay,
          compute_cashout_payment_split, find_self_fill_filler, finish_cashout_single,
@@ -59,7 +59,7 @@ use crate::{
          verify_ticket_feepayer,
       }, freebet_helpers::require_not_promo,
    }, state::{
-      BetAccountData, CASHOUT_ESCROW_SEED, CashoutEscrow, EventGameState,
+      BetAccountData, CashoutEscrow, EventGameState,
       FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR, FillCashoutIxData, FillCashoutQuoteIxData,
       GET_CASHOUT_QUOTE_IX_DISCRIMINATOR, GetCashoutQuoteIxData, MM_INFO_SEED, MarketId,
       account_bet::{BetFiller, BetResult}, event_id_wire_from_market_wire,
@@ -91,6 +91,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       escrow_pda,
       escrow_ata,
       config_pda,
+      aggregator_program,
       mint,
       token_program,
       associated_token_program,
@@ -102,6 +103,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       log!("fill_cashout: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
+   verify_self_program(aggregator_program)?;
 
    reject_duplicate_mm_programs(mm_accounts, MM_ACCOUNTS_PER_MM)?;
    let number_of_mms = mm_accounts.len() / MM_ACCOUNTS_PER_MM;
@@ -145,7 +147,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       log!("fill_cashout: orig_bet_id mismatch");
       return Err(ProgramError::InvalidInstructionData);
    }
-   if unlikely(orig.result != BetResult::Pending) {
+   if unlikely(orig.result != BetResult::Pending || orig.has_live_escrow) {
       return Err(SpammError::InvalidCashout.into());
    }
    validate_cashout_size(orig.amount, parsed.amount)?;
@@ -223,9 +225,6 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       if !verify_event_state(mm_event_state_pda, mm_program_account, event_id_wire, &event_game_state, event_state_sequence) {
          continue;
       }
-      if !verify_token_account(false, mm_token_account, mm_config_pda, mint, token_program, true)? {
-         continue;
-      }
       let Some(encumbrance_pda_bump) = verify_cashout_mm_encumbrance(
          mm_encumbrance_pda,
          mm_liability_token_account,
@@ -235,6 +234,16 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       )? else {
          continue;
       };
+      if !verify_vault_mm_token_account(
+         false,
+         mm_token_account,
+         mm_config_pda,
+         mm_encumbrance_pda,
+         mint,
+         token_program,
+      )? {
+         continue;
+      }
 
       let metas = [
          InstructionAccount::new(user.address(), false, false),
@@ -242,7 +251,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          InstructionAccount::new(clock_sysvar.address(), false, false),
          InstructionAccount::new(mm_market_data_pda.address(), false, false),
          InstructionAccount::new(mm_event_state_pda.address(), false, false),
-         InstructionAccount::new(mm_config_pda.address(), false, false),
+         InstructionAccount::new(mm_config_pda.address(), true, false),
       ];
       let view = InstructionView {
          program_id: mm_program_account.address(),
@@ -297,7 +306,6 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    }
 
    let delay = cashout_requires_delay(
-      market_id.is_pregame(),
       orig.event_state_sequence,
       event_state_sequence,
    );
@@ -307,30 +315,10 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       require_no_live_cashout_escrow(escrow_pda, user.address(), orig.bet_id, false)?;
    }
 
+   let mut escrow_opened = false;
    for q in 0..valid {
       let winner = valid_quotes[q];
       let base = winner.mm_idx * MM_ACCOUNTS_PER_MM;
-      if delay {
-         maybe_open_live_cashout_escrow(&mut OpenLiveCashoutEscrow {
-            delay,
-            feepayer,
-            user,
-            escrow_pda,
-            escrow_ata,
-            mint,
-            token_program,
-            rent_sysvar,
-            system_program,
-            orig_bet_id: orig.bet_id,
-            cashout_id: parsed.cashout_id,
-            timestamp,
-            amount: parsed.amount,
-            payout_removed,
-            payment: winner.max_payment,
-            market_maker: &winner.mm_address,
-            is_parlay: false,
-         })?;
-      }
 
       let self_fill_idx = if !delay {
          find_self_fill_filler(cashed, &winner.mm_address)
@@ -344,6 +332,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
             &winner.mm_address,
             &market_id,
             side,
+            orig.rollback_deadline,
             orig.mode0_live_cranked,
             &cashed[idx],
          )?,
@@ -356,51 +345,78 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          winner.max_payment,
       )?;
 
-      let mut payment_before = 0u64;
-      let attempt_ok = (|| {
-         let payment_dest: &AccountView = cashout_payment_dest(delay, escrow_ata, user_ata);
-         let before = get_token_account_balance(payment_dest).ok()?;
-         payment_before = before;
-         invoke_fill_cashout_quote(
-            &winner,
-            &mm_accounts[base..base + MM_ACCOUNTS_PER_MM],
-            user,
-            payment_dest,
-            mint,
-            token_program,
-            parsed.amount,
-            amount_to_send,
-            &market_id,
-            side,
-            &event_game_state,
-            event_state_sequence,
-         )
-         .ok()?;
-         require_exact_token_increase(payment_dest, payment_before, amount_to_send).ok()?;
-         Some(())
-      })()
-      .is_some();
+      // Skip before CPI if the MM's hot token account cannot cover `amount_to_send`.
+      if amount_to_send > 0 {
+         let Ok(mm_tok_bal) = get_token_account_balance(&mm_accounts[base + 6]) else {
+            continue;
+         };
+         if mm_tok_bal < amount_to_send {
+            continue;
+         }
+      }
 
-      if !attempt_ok {
-         abandon_failed_cashout_mm(
-            delay,
-            payment_before,
-            user,
-            feepayer,
-            user_ata,
-            escrow_pda,
-            escrow_ata,
-            &mm_accounts[base + 5],
-            orig.bet_id,
-         )?;
+      if delay {
+         if !escrow_opened {
+            maybe_open_live_cashout_escrow(&mut OpenLiveCashoutEscrow {
+               delay,
+               feepayer,
+               user,
+               escrow_pda,
+               escrow_ata,
+               mint,
+               token_program,
+               rent_sysvar,
+               system_program,
+               orig_bet_id: orig.bet_id,
+               cashout_id: parsed.cashout_id,
+               timestamp,
+               amount: parsed.amount,
+               payout_removed,
+               payment: winner.max_payment,
+               market_maker: &winner.mm_address,
+               is_parlay: false,
+            })?;
+            escrow_opened = true;
+         } else {
+            let mut raw = escrow_pda.try_borrow_mut()?;
+            let mut escrow = CashoutEscrow::decode(raw.as_ref())?;
+            escrow.payment = winner.max_payment;
+            escrow.market_maker = winner.mm_address;
+            zeropod::write(&escrow, raw.as_mut())?;
+         }
+      }
+
+      let payment_dest: &AccountView = cashout_payment_dest(delay, escrow_ata, user_ata);
+      let payment_before = get_token_account_balance(payment_dest)?;
+      if invoke_fill_cashout_quote(
+         &winner,
+         &mm_accounts[base..base + MM_ACCOUNTS_PER_MM],
+         user,
+         payment_dest,
+         mint,
+         token_program,
+         parsed.amount,
+         amount_to_send,
+         &market_id,
+         side,
+         &event_game_state,
+         event_state_sequence,
+      )
+      .is_err()
+      {
          continue;
       }
+      if amount_to_send > 0 && get_token_account_balance(payment_dest)? == payment_before {
+         continue;
+      }
+      require_exact_token_increase(payment_dest, payment_before, amount_to_send)?;
 
       if let Some(idx) = self_fill_idx {
          let (_, tail) = mm_accounts.split_at_mut(base + 4);
          let (enc_slice, rest) = tail.split_at_mut(1);
          let net_slice = &mut rest[3..4]; // base + 8
          unwind_single_self_fill(
+            config_pda,
             &mut enc_slice[0],
             &mut net_slice[0],
             &winner.mm_address,
@@ -454,57 +470,6 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    Err(SpammError::InsufficientMmLiquidity.into())
 }
 
-/// Refund payment-dest delta to the MM liability ATA; when live, close escrow so another MM can retry.
-#[inline(never)]
-fn abandon_failed_cashout_mm(
-   delay: bool,
-   payment_before: u64,
-   user: &AccountView,
-   feepayer: &mut AccountView,
-   user_ata: &mut AccountView,
-   escrow_pda: &mut AccountView,
-   escrow_ata: &mut AccountView,
-   mm_liability_token_account: &AccountView,
-   orig_bet_id: u64,
-) -> ProgramResult {
-   if delay {
-      if !escrow_pda.owned_by(&ID) {
-         return Ok(());
-      }
-      let bump = {
-         let raw = escrow_pda.try_borrow()?;
-         CashoutEscrow::decode(raw.as_ref())?.bump
-      };
-      let after = get_token_account_balance(escrow_ata).unwrap_or(payment_before);
-      let extra = after.saturating_sub(payment_before);
-      let orig_id_bytes = orig_bet_id.to_le_bytes();
-      let is_parlay_seed = [0u8];
-      let bump_bytes = [bump];
-      let seeds = [
-         Seed::from(CASHOUT_ESCROW_SEED),
-         Seed::from(user.address().as_ref()),
-         Seed::from(&orig_id_bytes),
-         Seed::from(is_parlay_seed.as_slice()),
-         Seed::from(&bump_bytes),
-      ];
-      let signers = [Signer::from(&seeds)];
-      if extra > 0 {
-         Transfer::new(escrow_ata, mm_liability_token_account, escrow_pda, extra)
-            .invoke_signed(&signers)?;
-      }
-      safe_close_ata(escrow_ata, feepayer, user_ata, escrow_pda, &signers)?;
-      close_pda_return_rent(escrow_pda, feepayer)?;
-      Ok(())
-   } else {
-      let after = get_token_account_balance(user_ata).unwrap_or(payment_before);
-      let extra = after.saturating_sub(payment_before);
-      if extra > 0 {
-         Transfer::new(user_ata, mm_liability_token_account, user, extra).invoke()?;
-      }
-      Ok(())
-   }
-}
-
 #[inline(never)]
 fn invoke_fill_cashout_quote(
    winner: &CashoutQuote,
@@ -541,7 +506,7 @@ fn invoke_fill_cashout_quote(
       InstructionAccount::new(mm_info_pda.address(), false, true),
       InstructionAccount::new(mm_market_data_pda.address(), true, false),
       InstructionAccount::new(mm_event_state_pda.address(), true, false),
-      InstructionAccount::new(mm_config_pda.address(), false, false),
+      InstructionAccount::new(mm_config_pda.address(), true, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
       InstructionAccount::new(payment_dest.address(), true, false),
       InstructionAccount::new(mint.address(), false, false),

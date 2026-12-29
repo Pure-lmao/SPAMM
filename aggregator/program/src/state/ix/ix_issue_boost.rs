@@ -4,7 +4,7 @@ use zeropod::{Layout, ZeroPod};
 
 use crate::{
    assert_wire_fields,
-   constants::{ADDRESS_LEN, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS},
+   constants::{ADDRESS_LEN, MAX_BOOST_BPS, MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS},
    readers::read_address_ref_unchecked,
 };
 
@@ -75,6 +75,7 @@ impl IssueBoostIxData {
          header.max_stake == 0
             || header.boost_id == 0
             || header.boost_bps == 0
+            || header.boost_bps > MAX_BOOST_BPS
             || header.max_odds_scaled < header.min_odds_scaled
             || header.min_odds_scaled == 0
       ) {
@@ -145,10 +146,7 @@ mod tests {
    use pinocchio::Address;
 
    use super::*;
-   use crate::{
-      constants::{MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS},
-      state::BOOST_BPS_SCALE,
-   };
+   use crate::constants::{MAX_PROMO_ALLOWED_MMS, MAX_PROMO_ALLOWED_OPERATORS};
 
    fn sample(boost_bps: u32) -> IssueBoostIxData {
       IssueBoostIxData {
@@ -167,14 +165,14 @@ mod tests {
    }
 
    #[test]
-   fn boost_bps_has_no_upper_bound() {
-      let mut over_hundred = [0u8; ISSUE_BOOST_IX_HEADER_LEN];
-      sample(BOOST_BPS_SCALE + 1).write_wire(&mut over_hundred).unwrap();
-      assert_eq!(IssueBoostIxData::decode(&over_hundred).unwrap().boost_bps, BOOST_BPS_SCALE + 1);
+   fn boost_bps_enforces_max_bound() {
+      let mut at_max = [0u8; ISSUE_BOOST_IX_HEADER_LEN];
+      sample(MAX_BOOST_BPS).write_wire(&mut at_max).unwrap();
+      assert_eq!(IssueBoostIxData::decode(&at_max).unwrap().boost_bps, MAX_BOOST_BPS);
 
-      let mut max = [0u8; ISSUE_BOOST_IX_HEADER_LEN];
-      sample(u32::MAX).write_wire(&mut max).unwrap();
-      assert_eq!(IssueBoostIxData::decode(&max).unwrap().boost_bps, u32::MAX);
+      let mut over_max = [0u8; ISSUE_BOOST_IX_HEADER_LEN];
+      sample(MAX_BOOST_BPS + 1).write_wire(&mut over_max).unwrap();
+      assert!(IssueBoostIxData::decode(&over_max).is_err());
 
       let mut zero = [0u8; ISSUE_BOOST_IX_HEADER_LEN];
       sample(0).write_wire(&mut zero).unwrap();

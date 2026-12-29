@@ -22,7 +22,7 @@ import {
    MM_FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR,
    MM_GET_CASHOUT_QUOTE_IX_DISCRIMINATOR,
    MM_GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR,
-} from '../constants.js';
+} from '../constants';
 
 import {
    FILL_BET_QUOTE_IX_WIRE_LEN,
@@ -53,7 +53,7 @@ import {
    type ProxyMarketMmQuotes,
    type ProxyParlayQuoteData,
    type ProxyQuoteData,
-} from '../types.js';
+} from '../types';
 
 
 import {
@@ -66,12 +66,12 @@ import {
    getU32BigintDecoder,
    getU32BigintEncoder,
    oddsDecoder,
-} from './shared.js';
+} from './shared';
 
 import {
    decodeLiveParlayLegSelsBytes,
    encodeLiveParlayLegSelsBytes,
-} from './fill.js';
+} from './fill';
 
 export const getMmReturnDataDecoder = (): Decoder<MmReturnData> =>
    getStructDecoder([
@@ -451,8 +451,9 @@ export function encodeGetCashoutQuoteParlayIxData(ix: GetCashoutQuoteParlayIxDat
    dv.setBigUint64(1, ix.amount, true);
    dv.setBigUint64(9, ix.payout, true);
    dv.setBigUint64(17, ix.minPayout, true);
-   out[25] = ix.numLegs & 0xff;
-   out.set(encodeLiveParlayLegSelsBytes(ix.legs, ix.numLegs), 26);
+   out[25] = ix.isNegated ? 1 : 0;
+   out[26] = ix.numLegs & 0xff;
+   out.set(encodeLiveParlayLegSelsBytes(ix.legs, ix.numLegs), 27);
    return out;
 }
 
@@ -468,7 +469,12 @@ export function decodeGetCashoutQuoteParlayIxData(data: ReadonlyUint8Array): Get
    const amount = dv.getBigUint64(1, true);
    const payout = dv.getBigUint64(9, true);
    const minPayout = dv.getBigUint64(17, true);
-   const numLegs = u8[25]!;
+   const isNegatedByte = u8[25]!;
+   if (isNegatedByte !== 0 && isNegatedByte !== 1) {
+      throw new RangeError(`get_cashout_quote_parlay isNegated invalid: ${isNegatedByte}`);
+   }
+   const isNegated = isNegatedByte === 1;
+   const numLegs = u8[26]!;
    const expected = getCashoutQuoteParlayIxWireLen(numLegs);
    if (data.length !== expected) {
       throw new RangeError(`get_cashout_quote_parlay wire len ${data.length}; expected ${expected} for ${numLegs} legs`);
@@ -476,8 +482,8 @@ export function decodeGetCashoutQuoteParlayIxData(data: ReadonlyUint8Array): Get
    if (numLegs < 2 || numLegs > MAX_PARLAY_LEGS) {
       throw new RangeError(`get_cashout_quote_parlay numLegs invalid: ${numLegs}`);
    }
-   const legs = decodeLiveParlayLegSelsBytes(u8.subarray(26), numLegs);
-   return { instructionDiscriminator, amount, payout, minPayout, numLegs, legs };
+   const legs = decodeLiveParlayLegSelsBytes(u8.subarray(27), numLegs);
+   return { instructionDiscriminator, amount, payout, minPayout, isNegated, numLegs, legs };
 }
 
 /** Full CPI payload to MM `fill_cashout_parlay_quote` (`MM_FILL_CASHOUT_PARLAY_QUOTE_IX_DISCRIMINATOR` = 143). */

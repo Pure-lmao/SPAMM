@@ -1,19 +1,20 @@
 //! Signed-quote RFQ fill for a single bet (one MM).
 //!
-//! Accounts: **11** fixed + **9** MM.
+//! Accounts: **12** fixed + **9** MM.
 //!
-//! **Fixed (11)**
+//! **Fixed (12)**
 //! 0. `feepayer` (writable signer)
 //! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable)
 //! 4. `bet_pda` (writable)
 //! 5. `config_pda` (readonly)
-//! 6. `mint` (readonly)
-//! 7. `token_program` (readonly)
-//! 8. `rent_sysvar` (readonly)
-//! 9. `system_program` (readonly)
-//! 10. `clock_sysvar` (readonly)
+//! 6. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 7. `mint` (readonly)
+//! 8. `token_program` (readonly)
+//! 9. `rent_sysvar` (readonly)
+//! 10. `system_program` (readonly)
+//! 11. `clock_sysvar` (readonly)
 //!
 //! **MM (9)**
 //! 0. `mm_program` (readonly)
@@ -47,24 +48,34 @@ use crate::{
          odds_in_freebet_range, require_freebet_mm_allowed, require_freebet_operator_allowed,
          transfer_stake, verify_freebet_for_fill,
       },
-      get_encumbrance, get_live_rollback_bucket_secs, get_portfolio_mode,
+      get_encumbrance, get_encumbrance_mode0, get_encumbrance_mode1, get_live_rollback_bucket_secs,
+      get_portfolio_mode,
       get_token_account_balance, min_amount_for_decimals, require_positive_reserved_profit,
-      verify_clock_sysvar, verify_config_pda, verify_event_state, verify_mint, verify_mm_config_pda,
+      verify_clock_sysvar, verify_config_pda, verify_event_state,
+      verify_event_state_or_placeholder, verify_mint, verify_mm_config_pda,
       verify_mm_encumbrance_pda, verify_mm_info_pda, verify_mm_market_data_pda,
+      verify_mm_market_data_pda_or_placeholder,
       verify_mm_program_executable, verify_netting_pda_or_placeholder, verify_rent_sysvar,
-      frontend_cpi_account, verify_signer, verify_system_program, verify_token_account,
-      verify_token_program,
+      verify_self_program, frontend_cpi_account, verify_signer, verify_system_program,
+      verify_token_account, verify_token_program, verify_vault_liability_ata,
+      verify_vault_mm_token_account,
    },
    instructions::fill::fill_bet::FillBetStake,
    rfq_verify::verify_rfq_ed25519_signature,
    state::{
       BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, BetFiller, ConfigPdaData,
       FILL_BET_RFQ_IX_DISCRIMINATOR, FillRfqBetIxData, FillRfqIxData, MM_INFO_SEED,
-      MmAccountConfig, MmEncumbrancePdaData, PORTFOLIO_MODE_GRIDS, PORTFOLIO_MODE_STREAMING,
-      PromoType, account_bet::BetResult, account_mm_info::consume_rfq_maker_salt,
-      account_netting::{apply_fill_single_netting, preview_single_netting},
+      MmAccountConfig, MmEncumbrancePdaData,
+      PromoType,
+      account_bet::{
+         BetResult, NETTING_ROUTE_GROSS_ONLY, NETTING_ROUTE_MODE0_NETTED,
+         NETTING_ROUTE_MODE1_STREAMING,
+      },
+      account_mm_info::consume_rfq_maker_salt,
+      account_netting::try_apply_fill_single_netting,
       account_portfolio::record_mode1_fill_single,
-      build_rfq_bet_message, rfq_message::RFQ_BET_MESSAGE_LEN, validate_amount_over_min,
+      build_rfq_bet_message, is_mode0_enabled, is_mode1_enabled,
+      rfq_message::RFQ_BET_MESSAGE_LEN, validate_amount_over_min,
    },
 };
 
@@ -77,8 +88,9 @@ fn verify_rfq_bet_ed25519(
    mm_config_pda: &AccountView,
    parsed: &FillRfqBetIxData,
    signature: &[u8; 64],
-) -> Result<(), ProgramError> {
-   let rfq_signer = MmAccountConfig::read_rfq_signer(mm_config_pda.try_borrow()?.as_ref())?;
+) -> Result<bool, ProgramError> {
+   let (rfq_signer, allow_rfq_without_pdas) =
+      MmAccountConfig::read_rfq_config(mm_config_pda.try_borrow()?.as_ref())?;
    let mut message = [0u8; RFQ_BET_MESSAGE_LEN];
    build_rfq_bet_message(
       &mut message,
@@ -94,7 +106,8 @@ fn verify_rfq_bet_ed25519(
       parsed.maker_salt,
       mm_program,
    )?;
-   verify_rfq_ed25519_signature(&rfq_signer, signature, &message)
+   verify_rfq_ed25519_signature(&rfq_signer, signature, &message)?;
+   Ok(allow_rfq_without_pdas)
 }
 
 #[inline(never)]
@@ -106,6 +119,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       user_ata,
       bet_pda,
       config_pda,
+      aggregator_program,
       mint,
       token_program,
       rent_sysvar,
@@ -116,6 +130,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       log!("fill_rfq_bet: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
+   verify_self_program(aggregator_program)?;
    let (parsed, signature) = FillRfqBetIxData::decode_with_signature(data)?;
    run_fill_rfq_bet(
       feepayer,
@@ -138,6 +153,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          promo_type: PromoType::None,
          promo_account: Address::default(),
          freebet: None,
+         boost: None,
       },
    )
 }
@@ -201,7 +217,7 @@ pub(crate) fn run_fill_rfq_bet(
       log!("fill_rfq_bet: quote expired");
       return Err(SpammError::QuoteExpired.into());
    }
-   let rollback_deadline = if market_id.is_pregame {
+   let rollback_deadline = if event_state_sequence < 2 {
       0
    } else {
       let bucket_secs = get_live_rollback_bucket_secs(config_pda)?;
@@ -226,7 +242,7 @@ pub(crate) fn run_fill_rfq_bet(
    }
    let mm_info_bump = verify_mm_info_pda(mm_info_pda, mm_program_account, true)?;
 
-   verify_rfq_bet_ed25519(
+   let allow_rfq_without_pdas = verify_rfq_bet_ed25519(
       user.address(),
       mm_program_account.address(),
       mm_config_pda,
@@ -240,28 +256,41 @@ pub(crate) fn run_fill_rfq_bet(
       parsed.maker_salt,
    )?;
 
-   if unlikely(!verify_mm_market_data_pda(
-      mm_market_data_pda, 
-      mm_program_account, 
-      &market_id.as_bytes()
-   )) {
+   let market_valid = if allow_rfq_without_pdas {
+      verify_mm_market_data_pda_or_placeholder(
+         mm_market_data_pda,
+         mm_program_account,
+         &market_id.as_bytes(),
+      )
+   } else {
+      verify_mm_market_data_pda(
+         mm_market_data_pda,
+         mm_program_account,
+         &market_id.as_bytes(),
+      )
+   };
+   if unlikely(!market_valid) {
       log!("fill_rfq_bet: invalid market data pda");
       return Err(ProgramError::InvalidAccountData);
    }
 
-   if unlikely(!verify_event_state(
-      mm_event_state_pda,
-      mm_program_account,
-      &market_id.event_id.as_wire_bytes(),
-      &event_game_state,
-      event_state_sequence,
-   )) {
+   let event_valid = if allow_rfq_without_pdas {
+      verify_event_state_or_placeholder(
+         mm_event_state_pda,
+         mm_program_account,
+         &market_id.event_id.as_wire_bytes(),
+      )
+   } else {
+      verify_event_state(
+         mm_event_state_pda,
+         mm_program_account,
+         &market_id.event_id.as_wire_bytes(),
+         &event_game_state,
+         event_state_sequence,
+      )
+   };
+   if unlikely(!event_valid) {
       log!("fill_rfq_bet: invalid event state");
-      return Err(ProgramError::InvalidAccountData);
-   }
-
-   if unlikely(!verify_token_account(false, mm_token_account, mm_config_pda, mint, token_program, true)?) {
-      log!("fill_rfq_bet: invalid mm token account");
       return Err(ProgramError::InvalidAccountData);
    }
 
@@ -270,20 +299,31 @@ pub(crate) fn run_fill_rfq_bet(
       return Err(ProgramError::InvalidAccountData);
    }
 
-   if unlikely(!verify_token_account(
+   if unlikely(!verify_vault_mm_token_account(
+      false,
+      mm_token_account,
+      mm_config_pda,
+      mm_encumbrance_pda,
+      mint,
+      token_program,
+   )?) {
+      log!("fill_rfq_bet: invalid mm token account");
+      return Err(ProgramError::InvalidAccountData);
+   }
+
+   if unlikely(!verify_vault_liability_ata(
       false,
       mm_liability_token_account,
       mm_encumbrance_pda,
       mint,
       token_program,
-      true,
    )?) {
       log!("fill_rfq_bet: invalid mm liability token account");
       return Err(ProgramError::InvalidAccountData);
    }
 
    let portfolio_mode = get_portfolio_mode(mm_encumbrance_pda)?;
-   if portfolio_mode != PORTFOLIO_MODE_GRIDS
+   if !is_mode0_enabled(portfolio_mode)
       && !address_eq(mm_netting_pda.address(), &SYSTEM_ID)
    {
       log!("fill_rfq_bet: Mode 1 vault cannot use Mode 0 netting pda");
@@ -312,34 +352,42 @@ pub(crate) fn run_fill_rfq_bet(
       return Err(ProgramError::InvalidAccountData);
    };
 
-   let Ok(gross_margin_u64) = calc_potential_profit(amount, odds_scaled) else {
+   let Ok(gross_margin) = calc_potential_profit(amount, odds_scaled) else {
       log!("fill_rfq_bet: failed to calc potential profit");
       return Err(ProgramError::InvalidInstructionData);
    };
-   require_positive_reserved_profit(amount, gross_margin_u64)?;
+   require_positive_reserved_profit(amount, gross_margin)?;
 
    let gross_payout_u64 = amount
-      .checked_add(gross_margin_u64)
+      .checked_add(gross_margin)
       .ok_or(ProgramError::ArithmeticOverflow)?;
    let netting_delta: Option<u64> = if !address_eq(mm_netting_pda.address(), &SYSTEM_ID) {
-      preview_single_netting(
+      try_apply_fill_single_netting(
          mm_netting_pda,
          &market_id,
          side,
          amount,
-         gross_margin_u64,
+         gross_margin,
          rollback_deadline != 0,
-      )
+         feepayer,
+         rent_sysvar,
+      )?
    } else {
       None
    };
-   let is_potentially_netted = netting_delta.is_some();
+   let netting_route = if netting_delta.is_some() {
+      NETTING_ROUTE_MODE0_NETTED
+   } else if is_mode1_enabled(portfolio_mode) {
+      NETTING_ROUTE_MODE1_STREAMING
+   } else {
+      NETTING_ROUTE_GROSS_ONLY
+   };
    let delta = netting_delta.unwrap_or(gross_payout_u64);
 
    let effective_liab_bal = mm_liability_account_balance_before
       .checked_add(amount)
       .ok_or(ProgramError::ArithmeticOverflow)?;
-   let (amount_to_send, new_outstanding_liability) = compute_liability_shortfall(
+   let (amount_to_send, _new_total_enc) = compute_liability_shortfall(
       effective_liab_bal,
       outstanding_liability,
       delta,
@@ -352,12 +400,22 @@ pub(crate) fn run_fill_rfq_bet(
    let mut fill_ix_buf = [0u8; FillRfqIxData::WIRE_LEN];
    fill_ix_data.write_wire(&mut fill_ix_buf)?;
 
+   let market_writable = if allow_rfq_without_pdas {
+      !address_eq(mm_market_data_pda.address(), &SYSTEM_ID) && mm_market_data_pda.is_writable()
+   } else {
+      true
+   };
+   let event_writable = if allow_rfq_without_pdas {
+      !address_eq(mm_event_state_pda.address(), &SYSTEM_ID) && mm_event_state_pda.is_writable()
+   } else {
+      true
+   };
    let fill_rfq_ix_account_metas = [
       InstructionAccount::new(user.address(), false, false),
       InstructionAccount::new(frontend_cpi.address(), false, false),
       InstructionAccount::new(mm_info_pda.address(), false, true),
-      InstructionAccount::new(mm_market_data_pda.address(), true, false),
-      InstructionAccount::new(mm_event_state_pda.address(), true, false),
+      InstructionAccount::new(mm_market_data_pda.address(), market_writable, false),
+      InstructionAccount::new(mm_event_state_pda.address(), event_writable, false),
       InstructionAccount::new(mm_config_pda.address(), true, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
       InstructionAccount::new(mm_liability_token_account.address(), true, false),
@@ -406,42 +464,38 @@ pub(crate) fn run_fill_rfq_bet(
       stake.issuer_sign,
    )?;
 
-   if is_potentially_netted {
-      apply_fill_single_netting(
-         mm_netting_pda,
-         &market_id,
-         side,
-         amount,
-         gross_margin_u64,
-         rollback_deadline != 0,
-         feepayer,
-         rent_sysvar,
-      )?;
-   }
-
-   if portfolio_mode == PORTFOLIO_MODE_STREAMING {
+   let mode1_fill_seq = if netting_route == NETTING_ROUTE_MODE1_STREAMING {
+      let next_enc_mode1 = get_encumbrance_mode1(mm_encumbrance_pda)?
+         .checked_add(delta)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
       record_mode1_fill_single(
+         config_pda,
          mm_encumbrance_pda,
-         new_outstanding_liability,
+         next_enc_mode1,
          &market_id,
          side,
          rollback_deadline,
          amount,
-         gross_margin_u64,
-      )?;
+         gross_margin,
+      )?
    } else {
+      let next_enc_mode0 = get_encumbrance_mode0(mm_encumbrance_pda)?
+         .checked_add(delta)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
       let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
-      MmEncumbrancePdaData::write_encumbrance(enc_data.as_mut(), new_outstanding_liability)?;
-   }
+      MmEncumbrancePdaData::write_encumbrance_mode0(enc_data.as_mut(), next_enc_mode0)?;
+      0
+   };
 
    let filled_payout = calc_potential_payout(amount, odds_scaled)?;
 
    let filler = BetFiller {
       mm_address,
       amount,
-      reserved_profit: gross_margin_u64,
+      reserved_profit: gross_margin,
       odds_scaled,
-      is_potentially_netted,
+      netting_route,
+      mode1_fill_seq,
    };
    let header = BetAccountHeader {
       discriminator: BET_ACCOUNT_DISCRIMINATOR,
@@ -463,6 +517,7 @@ pub(crate) fn run_fill_rfq_bet(
       num_fillers: 1,
       rollback_deadline,
       mode0_live_cranked: false,
+      has_live_escrow: false,
    };
    create_single_bet_account(
       feepayer,

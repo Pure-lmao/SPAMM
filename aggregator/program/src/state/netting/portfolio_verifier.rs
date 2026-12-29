@@ -8,14 +8,14 @@ use crate::{
    errors::SpammError,
    state::{
       grading::account_result::{
-         evaluate_fight_market, evaluate_score_market, market_uses_event_result_parts,
+         FightOutcome, evaluate_fight_market, evaluate_score_market, market_uses_event_result_parts,
       },
       ids::{EventId, SOCCER, SportFamily, sport_family},
       netting::{
          account_portfolio::{
-            BookLeg, BookRow, DROP_KIND_EVENT_CANCEL, DROP_KIND_LIVE_ROLLBACK,
-            DROP_KIND_MARKET_HALF_LOST, DROP_KIND_MARKET_PUSH, ISLAND_MASK_WORDS,
-            MAX_CLIQUE_GROUPS, MAX_FRAME_DROPS,
+            BOOK_ROW_FLAG_IS_NEGATED, BookLeg, BookRow, DROP_KIND_EVENT_CANCEL,
+            DROP_KIND_LIVE_ROLLBACK, DROP_KIND_MARKET_HALF_LOST, DROP_KIND_MARKET_PUSH,
+            DROP_KIND_MARKET_WIN, ISLAND_MASK_WORDS, MAX_CLIQUE_GROUPS, MAX_FRAME_DROPS,
             MAX_ISLAND_ROWS, StackFrame, leg_is_rollbackable, pack_drop_meta, unpack_drop_kind,
             unpack_drop_win_side,
          },
@@ -30,10 +30,26 @@ use crate::{
    },
 };
 
-/// Max cutpoints per axis in Mode 1 `LeafEventStaircase` (13 x 13 = 169 stack cells).
-pub const MAX_LEAF_STAIRCASE_CUTS: usize = 12;
-pub const MAX_LEAF_STAIRCASE_CELLS: usize =
-   (MAX_LEAF_STAIRCASE_CUTS + 1) * (MAX_LEAF_STAIRCASE_CUTS + 1);
+/// Max cutpoints per axis in Mode 1 `LeafEventStaircase` (17 x 17 = 289 stack cells).
+pub const MAX_LEAF_STAIRCASE_CUTS: usize = 16;
+pub const MAX_LEAF_STAIRCASE_BANDS: usize = MAX_LEAF_STAIRCASE_CUTS + 1;
+pub const MAX_LEAF_STAIRCASE_CELLS: usize = MAX_LEAF_STAIRCASE_BANDS * MAX_LEAF_STAIRCASE_BANDS;
+/// Max cells evaluated in a single `LeafGridChunk` op (keeps stack buffer at 512 bytes).
+pub const MAX_LEAF_CHUNK_CELLS: usize = 64;
+
+const STAIRCASE_AXIS_BOTH: u8 = 0;
+const STAIRCASE_AXIS_MARGIN: u8 = 1;
+const STAIRCASE_AXIS_TOTAL: u8 = 2;
+
+/// Which `(margin, total)` axis a staircase-eligible market outcome depends on.
+#[inline(always)]
+fn staircase_market_axis(mkt: u16) -> u8 {
+   match mkt {
+      0 | 1 | 5 | 100..=499 => STAIRCASE_AXIS_MARGIN,
+      51..=99 | 1000..=1999 => STAIRCASE_AXIS_TOTAL,
+      _ => STAIRCASE_AXIS_BOTH,
+   }
+}
 
 /// Outcome classification for `SplitMarket`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -219,7 +235,7 @@ pub fn legs_strictly_conflict(a: &BookLeg, b: &BookLeg, session_ts: u64) -> bool
       return true;
    }
    // 4. Different sides on same cleanly-splittable, non-pushable, non-quarter-ball market.
-   // 2-sided `MarketResultPda` markets can grade `HalfWin` (both sides pay), so exclude them.
+   // Require `uses_event` for 2-sided markets (conservatively exclude 2-sided `MarketResultPda` markets).
    if a.player == b.player && a.mkt == b.mkt && a.side != b.side {
       if let Some(info) = split_market_info(a.event_id.sport, a.player, a.mkt) {
          let uses_event = market_uses_event_result_parts(
@@ -245,8 +261,22 @@ pub fn legs_strictly_conflict(a: &BookLeg, b: &BookLeg, session_ts: u64) -> bool
 pub fn compute_book_row_mod_max_profit(
    stake: u64,
    reserved_profit: u64,
+   is_negated: bool,
    legs: &[BookLeg],
 ) -> Result<(u64, bool), ProgramError> {
+   if is_negated {
+      let mut is_multi_event = false;
+      if legs.len() > 1 {
+         let first_event = legs[0].event_id;
+         for leg in &legs[1..] {
+            if !leg.event_id.eq(&first_event) {
+               is_multi_event = true;
+               break;
+            }
+         }
+      }
+      return Ok((0, is_multi_event));
+   }
    if legs.len() <= 1 || reserved_profit == 0 {
       return Ok((0, false));
    }
@@ -303,7 +333,7 @@ pub fn compute_book_row_mod_max_profit(
             continue;
          }
          let num = full_acc
-            .checked_mul(leg.odds_scaled as u128)
+            .checked_mul(core::cmp::max(leg.odds_scaled as u128, ODDS_SCALE))
             .ok_or(ProgramError::ArithmeticOverflow)?;
          full_acc = num
             .checked_add(ODDS_SCALE - 1)
@@ -332,7 +362,7 @@ pub fn compute_book_row_mod_max_profit(
          continue;
       }
       let num = acc
-         .checked_mul(leg.odds_scaled as u128)
+         .checked_mul(core::cmp::max(leg.odds_scaled as u128, ODDS_SCALE))
          .ok_or(ProgramError::ArithmeticOverflow)?;
       acc = num
          .checked_add(ODDS_SCALE - 1)
@@ -520,6 +550,127 @@ pub fn leg_loses_on_split(leg: &BookLeg, target: &BookLeg, win_side: u8) -> bool
    false
 }
 
+/// True if `leg` strictly evaluates to `Won` for every integer margin in `[m_lo, m_hi]`.
+#[inline(always)]
+fn leg_wins_on_margin_bounds(leg: &BookLeg, m_lo: Option<i32>, m_hi: Option<i32>) -> bool {
+   if leg.player != 0 {
+      return false;
+   }
+   match leg.mkt {
+      0 if leg.event_id.sport != SOCCER => match leg.side {
+         0 => m_lo.is_some_and(|l| l >= 1),
+         1 => m_hi.is_some_and(|h| h <= -1),
+         _ => false,
+      },
+      1 => match leg.side {
+         0 => m_lo.is_some_and(|l| l >= 1),
+         1 => m_hi.is_some_and(|h| h <= -1),
+         2 => m_lo == Some(0) && m_hi == Some(0),
+         _ => false,
+      },
+      5 => match leg.side {
+         0 => m_hi.is_some_and(|h| h <= 0),
+         1 => m_lo.is_some_and(|l| l >= 0),
+         2 => m_lo.is_some_and(|l| l >= 1) || m_hi.is_some_and(|h| h <= -1),
+         _ => false,
+      },
+      100..=299 => {
+         let leg_lh = (leg.mkt as i32) - 200;
+         match leg.side {
+            0 => m_lo.is_some_and(|l| 2 * l + leg_lh > 0),
+            1 => m_hi.is_some_and(|h| 2 * h + leg_lh < 0),
+            _ => false,
+         }
+      }
+      _ => false,
+   }
+}
+
+/// True if `leg` strictly evaluates to `Won` for every integer total in `[t_lo, t_hi]`.
+#[inline(always)]
+fn leg_wins_on_total_bounds(leg: &BookLeg, t_lo: Option<i32>, t_hi: Option<i32>) -> bool {
+   if leg.player != 0 || !(1000..=1999).contains(&leg.mkt) {
+      return false;
+   }
+   let leg_lh = (leg.mkt - 1000) as i32;
+   match leg.side {
+      0 => t_lo.is_some_and(|l| 2 * l > leg_lh),
+      1 => t_hi.is_some_and(|h| 2 * h < leg_lh),
+      _ => false,
+   }
+}
+
+#[inline(always)]
+pub fn leg_wins_on_split(leg: &BookLeg, target: &BookLeg, win_side: u8) -> bool {
+   if same_market_key(leg, target) {
+      return leg.side == win_side;
+   }
+   if leg.operator_idx != target.operator_idx
+      || !leg.event_id.eq(&target.event_id)
+      || leg.period != target.period
+   {
+      return false;
+   }
+   if !matches!(
+      sport_family(target.event_id.sport, target.period),
+      SportFamily::ScorelineLow | SportFamily::ScorelineHigh
+   ) {
+      return false;
+   }
+   if let Some((m_lo, m_hi)) = target_margin_bounds(target, win_side) {
+      if leg_wins_on_margin_bounds(leg, m_lo, m_hi) {
+         return true;
+      }
+   }
+   if let Some((t_lo, t_hi)) = target_total_bounds(target, win_side) {
+      if leg_wins_on_total_bounds(leg, t_lo, t_hi) {
+         return true;
+      }
+   }
+   false
+}
+
+/// Check if `leg` is already strictly won by an ancestor `DROP_KIND_MARKET_WIN` entry in `cur`.
+#[inline(always)]
+fn leg_won_in_drops(
+   cur: &StackFrame,
+   win_drop_legs: &[BookLeg; MAX_FRAME_DROPS],
+   win_drop_sides: &[u8; MAX_FRAME_DROPS],
+   win_count: usize,
+   leg: &BookLeg,
+) -> bool {
+   let _ = cur;
+   for d in 0..win_count {
+      if leg_wins_on_split(leg, &win_drop_legs[d], win_drop_sides[d]) {
+         return true;
+      }
+   }
+   false
+}
+
+#[inline(always)]
+fn load_frame_win_drops<FL>(
+   cur: &StackFrame,
+   get_leg: &mut FL,
+   win_drop_legs: &mut [BookLeg; MAX_FRAME_DROPS],
+   win_drop_sides: &mut [u8; MAX_FRAME_DROPS],
+) -> Result<usize, ProgramError>
+where
+   FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
+{
+   let n_drops = cur.num_drops as usize;
+   let mut wc = 0usize;
+   for d in 0..n_drops {
+      let meta = cur.drop_meta[d];
+      if unpack_drop_kind(meta) == DROP_KIND_MARKET_WIN {
+         win_drop_legs[wc] = get_leg(cur.drop_legs[d])?;
+         win_drop_sides[wc] = unpack_drop_win_side(meta);
+         wc += 1;
+      }
+   }
+   Ok(wc)
+}
+
 #[inline(always)]
 fn push_frame_drop(frame: &mut StackFrame, leg_idx: u32, kind: u8, win_side: u8) {
    let meta = pack_drop_meta(kind, win_side);
@@ -586,7 +737,7 @@ where
       if !is_dropped {
          surviving_priced += 1;
          let num = acc
-            .checked_mul(leg.odds_scaled as u128)
+            .checked_mul(core::cmp::max(leg.odds_scaled as u128, ODDS_SCALE))
             .ok_or(ProgramError::ArithmeticOverflow)?;
          acc = num
             .checked_add(ODDS_SCALE - 1)
@@ -622,33 +773,45 @@ where
    FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
 {
    let mut sum = 0u64;
-   for li in 0..island_len {
-      let in_full = mask_get(&cur.full_mask, li);
-      let in_mod = mask_get(&cur.mod_mask, li);
-      let in_stake_only = mask_get(&cur.stake_only_mask, li);
-      if !in_full && !in_mod && !in_stake_only {
-         continue;
+   for w in 0..ISLAND_MASK_WORDS {
+      let base = w << 6;
+      if base >= island_len {
+         break;
       }
-      let row = get_row(li)?;
-      let add = if in_full {
-         row.stake
-            .checked_add(row.reserved_profit)
-            .ok_or(ProgramError::ArithmeticOverflow)?
-      } else if in_mod {
-         let mod_p = eval_mod_row_profit(cur, &row, session_ts, &mut get_leg)?;
-         row.stake
-            .checked_add(mod_p)
-            .ok_or(ProgramError::ArithmeticOverflow)?
-      } else {
-         row.stake
-      };
-      sum = sum.checked_add(add).ok_or(ProgramError::ArithmeticOverflow)?;
+      let full_w = cur.full_mask[w];
+      let mod_w = cur.mod_mask[w];
+      let stake_w = cur.stake_only_mask[w];
+      let mut bits = full_w | mod_w | stake_w;
+      while bits != 0 {
+         let tz = bits.trailing_zeros() as usize;
+         bits &= bits - 1;
+         let li = base + tz;
+         if li >= island_len {
+            break;
+         }
+         let bit = 1u64 << tz;
+         let row = get_row(li)?;
+         let add = if (full_w & bit) != 0 {
+            row.stake
+               .checked_add(row.reserved_profit)
+               .ok_or(ProgramError::ArithmeticOverflow)?
+         } else if (mod_w & bit) != 0 {
+            let mod_p = eval_mod_row_profit(cur, &row, session_ts, &mut get_leg)?;
+            row.stake
+               .checked_add(mod_p)
+               .ok_or(ProgramError::ArithmeticOverflow)?
+         } else {
+            row.stake
+         };
+         sum = sum.checked_add(add).ok_or(ProgramError::ArithmeticOverflow)?;
+      }
    }
    Ok(sum)
 }
 
 /// Evaluate `SplitMarket` children for `cur` on `target`, pushing onto `out_children[..*out_len]`
 /// in LIFO stack order (extra children pushed first so side `0` pops first).
+/// Single-pass over `(row, leg)` updates all outcome, half, push, and cancel child frames in place.
 pub fn build_split_children<FR, FL>(
    cur: &StackFrame,
    island_len: usize,
@@ -664,207 +827,338 @@ where
    FR: FnMut(usize) -> Result<BookRow, ProgramError>,
    FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
 {
-   let mut out_len = 0usize;
+   let num_sides = info.num_sides as usize;
+   let has_half = info.quarter_half_win_side.is_some();
+   let half_slot = num_sides;
+   let push_slot = half_slot + usize::from(has_half);
+   let cancel_slot = push_slot + usize::from(info.has_push);
 
-   let mut touching_result_rows = 0usize;
-   let mut has_other_market_on_result = false;
-   for local_i in 0..island_len {
-      if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
-         continue;
-      }
-      let row = get_row(local_i)?;
-      let mut touches_result = false;
-      for l in 0..(row.num_legs as u32) {
-         let leg = get_leg(row.leg_start + l)?;
-         if leg_shares_result_pda(&leg, target) {
-            touches_result = true;
-            if !same_market_key(&leg, target) {
-               has_other_market_on_result = true;
-            }
-         }
-      }
-      if touches_result {
-         touching_result_rows += 1;
-      }
+   for slot in 0..=cancel_slot {
+      out_children[slot] = *cur;
    }
 
-   // 1. Push outcome children FIRST in reverse `(num_sides - 1)..=0` so they sit at the lowest
-   //    stack offsets (`depth + 0`, `depth + 1`, ...), while small Half/Push/Cancel frames sit on
-   //    top, pop first, and close immediately in a single LeafSum op.
-   for s in (0..info.num_sides).rev() {
-      let mut child = *cur;
-      let mut any_live_downgraded = false;
-      for local_i in 0..island_len {
-         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
-            continue;
+   let target_is_scoreline = matches!(
+      sport_family(target.event_id.sport, target.period),
+      SportFamily::ScorelineLow | SportFamily::ScorelineHigh
+   );
+   let all_sides_mask = (1u16 << num_sides) - 1;
+   let mut any_live_downgraded = [false; 9];
+   let mut any_neg_progressed = [false; 9];
+   let mut touching_result_rows = 0usize;
+   let mut has_other_market_on_result = false;
+   let mut win_drop_legs = [BookLeg::ZERO; MAX_FRAME_DROPS];
+   let mut win_drop_sides = [0u8; MAX_FRAME_DROPS];
+   let mut win_drops_loaded = false;
+   let mut win_drop_count = 0usize;
+
+   for w in 0..ISLAND_MASK_WORDS {
+      let base = w << 6;
+      if base >= island_len {
+         break;
+      }
+      let mut bits = cur.full_mask[w] | cur.mod_mask[w];
+      while bits != 0 {
+         let tz = bits.trailing_zeros() as usize;
+         bits &= bits - 1;
+         let local_i = base + tz;
+         if local_i >= island_len {
+            break;
          }
          let row = get_row(local_i)?;
-         let mut killed_firm = false;
-         let mut killed_rollbackable = false;
+      if (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0 {
+         if !mask_get(&cur.full_mask, local_i) {
+            continue;
+         }
+         if !win_drops_loaded {
+            win_drop_count = load_frame_win_drops(
+               cur,
+               &mut get_leg,
+               &mut win_drop_legs,
+               &mut win_drop_sides,
+            )?;
+            win_drops_loaded = true;
+         }
+         let mut neg_touches_result = false;
+         let mut neg_touches_mkt = false;
+         let mut neg_loses_mask = 0u16;
+         let mut neg_wins_mask = 0u16;
+         let mut row_any_rb = false;
+
          for l in 0..(row.num_legs as u32) {
             let leg = get_leg(row.leg_start + l)?;
-            if leg_loses_on_split(&leg, target, s) {
-               if !leg_is_rollbackable(&leg, session_ts) {
-                  killed_firm = true;
-                  break;
+            if leg_is_rollbackable(&leg, session_ts) {
+               row_any_rb = true;
+            }
+            if leg.operator_idx != target.operator_idx
+               || !leg.event_id.eq(&target.event_id)
+               || leg.period != target.period
+            {
+               continue;
+            }
+            let same_mkt = leg.player == target.player && leg.mkt == target.mkt;
+            if leg_shares_result_pda(&leg, target) {
+               neg_touches_result = true;
+               if !same_mkt {
+                  has_other_market_on_result = true;
+               }
+            }
+            if same_mkt {
+               neg_touches_mkt = true;
+               let win_bit = if (leg.side as usize) < num_sides {
+                  1u16 << (leg.side as usize)
                } else {
-                  killed_rollbackable = true;
+                  0
+               };
+               neg_wins_mask |= win_bit;
+               neg_loses_mask |= all_sides_mask & !win_bit;
+            } else if target_is_scoreline {
+               for s in 0..num_sides {
+                  let bit = 1u16 << s;
+                  if leg_loses_on_split(&leg, target, s as u8) {
+                     neg_loses_mask |= bit;
+                  } else if leg_wins_on_split(&leg, target, s as u8) {
+                     neg_wins_mask |= bit;
+                  }
                }
             }
          }
-         if killed_firm {
-            mask_clear(&mut child.full_mask, local_i);
-            mask_clear(&mut child.mod_mask, local_i);
-            mask_clear(&mut child.stake_only_mask, local_i);
-         } else if killed_rollbackable {
-            if row.num_legs <= 1 || row.modified_win_max_profit == 0 {
-               mask_clear(&mut child.full_mask, local_i);
-               mask_clear(&mut child.mod_mask, local_i);
-               mask_set(&mut child.stake_only_mask, local_i);
+
+         if neg_touches_result {
+            touching_result_rows += 1;
+            mask_clear(&mut out_children[cancel_slot].full_mask, local_i);
+            mask_clear(&mut out_children[cancel_slot].mod_mask, local_i);
+            mask_set(&mut out_children[cancel_slot].stake_only_mask, local_i);
+         }
+         if has_half && neg_touches_mkt {
+            mask_clear(&mut out_children[half_slot].full_mask, local_i);
+            mask_clear(&mut out_children[half_slot].mod_mask, local_i);
+            mask_set(&mut out_children[half_slot].stake_only_mask, local_i);
+         }
+         if info.has_push && neg_touches_mkt {
+            mask_clear(&mut out_children[push_slot].full_mask, local_i);
+            mask_clear(&mut out_children[push_slot].mod_mask, local_i);
+            mask_set(&mut out_children[push_slot].stake_only_mask, local_i);
+         }
+
+         for s in 0..num_sides {
+            let bit = 1u16 << s;
+            let slot = num_sides - 1 - s;
+            if (neg_loses_mask & bit) != 0 {
+               // At least one leg lost on side s => negated parlay wins (stays in full_mask).
+               continue;
+            }
+            if (neg_wins_mask & bit) != 0 {
+               let mut all_legs_won = true;
+               for l in 0..(row.num_legs as u32) {
+                  let leg = get_leg(row.leg_start + l)?;
+                  if !leg_wins_on_split(&leg, target, s as u8)
+                     && !leg_won_in_drops(cur, &win_drop_legs, &win_drop_sides, win_drop_count, &leg)
+                  {
+                     all_legs_won = false;
+                     break;
+                  }
+               }
+               if all_legs_won {
+                  if !row_any_rb {
+                     mask_clear(&mut out_children[slot].full_mask, local_i);
+                     mask_clear(&mut out_children[slot].mod_mask, local_i);
+                     mask_clear(&mut out_children[slot].stake_only_mask, local_i);
+                  } else {
+                     mask_clear(&mut out_children[slot].full_mask, local_i);
+                     mask_clear(&mut out_children[slot].mod_mask, local_i);
+                     mask_set(&mut out_children[slot].stake_only_mask, local_i);
+                  }
+               } else {
+                  any_neg_progressed[s] = true;
+               }
+            }
+         }
+         continue;
+      }
+      let mut killed_firm_mask = 0u16;
+      let mut killed_rb_mask = 0u16;
+      let mut touches_result = false;
+      let mut all_legs_share_result = true;
+      let mut touches_mkt = false;
+      let mut has_hl_side = false;
+
+      for l in 0..(row.num_legs as u32) {
+         let leg = get_leg(row.leg_start + l)?;
+         if leg.operator_idx != target.operator_idx
+            || !leg.event_id.eq(&target.event_id)
+            || leg.period != target.period
+         {
+            all_legs_share_result = false;
+            continue;
+         }
+
+         let same_mkt = leg.player == target.player && leg.mkt == target.mkt;
+         if leg_shares_result_pda(&leg, target) {
+            touches_result = true;
+            if !same_mkt {
+               has_other_market_on_result = true;
+            }
+         } else {
+            all_legs_share_result = false;
+         }
+
+         if same_mkt {
+            touches_mkt = true;
+            if let Some(hw_side) = info.quarter_half_win_side {
+               if leg.side != hw_side {
+                  has_hl_side = true;
+               }
+            }
+            let lose_mask = if (leg.side as usize) < num_sides {
+               all_sides_mask & !(1u16 << (leg.side as usize))
             } else {
-               mask_clear(&mut child.full_mask, local_i);
-               mask_set(&mut child.mod_mask, local_i);
-               mask_clear(&mut child.stake_only_mask, local_i);
-               any_live_downgraded = true;
+               all_sides_mask
+            };
+            if !leg_is_rollbackable(&leg, session_ts) {
+               killed_firm_mask |= lose_mask;
+            } else {
+               killed_rb_mask |= lose_mask;
+            }
+         } else if target_is_scoreline {
+            let is_rb = leg_is_rollbackable(&leg, session_ts);
+            for s in 0..num_sides {
+               let bit = 1u16 << s;
+               if (killed_firm_mask & bit) != 0 {
+                  continue;
+               }
+               if leg_loses_on_split(&leg, target, s as u8) {
+                  if !is_rb {
+                     killed_firm_mask |= bit;
+                  } else {
+                     killed_rb_mask |= bit;
+                  }
+               }
             }
          }
       }
-      if any_live_downgraded {
-         push_frame_drop(
-            &mut child,
-            target_global_leg_idx,
-            DROP_KIND_LIVE_ROLLBACK,
-            s,
-         );
+
+      if touches_result {
+         touching_result_rows += 1;
       }
-      out_children[out_len] = child;
-      out_len += 1;
+
+      let downgrade_to_stake_only = row.num_legs <= 1 || row.modified_win_max_profit == 0;
+      for s in 0..num_sides {
+         let bit = 1u16 << s;
+         let slot = num_sides - 1 - s;
+         if (killed_firm_mask & bit) != 0 {
+            mask_clear(&mut out_children[slot].full_mask, local_i);
+            mask_clear(&mut out_children[slot].mod_mask, local_i);
+            mask_clear(&mut out_children[slot].stake_only_mask, local_i);
+         } else if (killed_rb_mask & bit) != 0 {
+            if downgrade_to_stake_only {
+               mask_clear(&mut out_children[slot].full_mask, local_i);
+               mask_clear(&mut out_children[slot].mod_mask, local_i);
+               mask_set(&mut out_children[slot].stake_only_mask, local_i);
+            } else {
+               mask_clear(&mut out_children[slot].full_mask, local_i);
+               mask_set(&mut out_children[slot].mod_mask, local_i);
+               mask_clear(&mut out_children[slot].stake_only_mask, local_i);
+               any_live_downgraded[s] = true;
+            }
+         }
+      }
+
+      if has_hl_side {
+         if downgrade_to_stake_only {
+            mask_clear(&mut out_children[half_slot].full_mask, local_i);
+            mask_clear(&mut out_children[half_slot].mod_mask, local_i);
+            mask_set(&mut out_children[half_slot].stake_only_mask, local_i);
+         } else {
+            mask_clear(&mut out_children[half_slot].full_mask, local_i);
+            mask_set(&mut out_children[half_slot].mod_mask, local_i);
+            mask_clear(&mut out_children[half_slot].stake_only_mask, local_i);
+         }
+      }
+
+      if info.has_push && touches_mkt {
+         if downgrade_to_stake_only {
+            mask_clear(&mut out_children[push_slot].full_mask, local_i);
+            mask_clear(&mut out_children[push_slot].mod_mask, local_i);
+            mask_set(&mut out_children[push_slot].stake_only_mask, local_i);
+         } else {
+            mask_clear(&mut out_children[push_slot].full_mask, local_i);
+            mask_set(&mut out_children[push_slot].mod_mask, local_i);
+            mask_clear(&mut out_children[push_slot].stake_only_mask, local_i);
+         }
+      }
+
+         if touches_result {
+            if all_legs_share_result || row.modified_win_max_profit == 0 {
+               mask_clear(&mut out_children[cancel_slot].full_mask, local_i);
+               mask_clear(&mut out_children[cancel_slot].mod_mask, local_i);
+               mask_set(&mut out_children[cancel_slot].stake_only_mask, local_i);
+            } else {
+               mask_clear(&mut out_children[cancel_slot].full_mask, local_i);
+               mask_set(&mut out_children[cancel_slot].mod_mask, local_i);
+               mask_clear(&mut out_children[cancel_slot].stake_only_mask, local_i);
+            }
+         }
+      }
    }
 
-   // 2. Push Half child for `.25` / `.75` quarter-ball lines.
-   if let Some(hw_side) = info.quarter_half_win_side {
-      let mut half_frame = *cur;
-      for local_i in 0..island_len {
-         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
-            continue;
-         }
-         let row = get_row(local_i)?;
-         let mut has_hl_side = false;
-         for l in 0..(row.num_legs as u32) {
-            let leg = get_leg(row.leg_start + l)?;
-            if same_market_key(&leg, target) && leg.side != hw_side {
-               has_hl_side = true;
-               break;
-            }
-         }
-         if !has_hl_side {
-            continue;
-         }
-         if row.num_legs <= 1 || row.modified_win_max_profit == 0 {
-            mask_clear(&mut half_frame.full_mask, local_i);
-            mask_clear(&mut half_frame.mod_mask, local_i);
-            mask_set(&mut half_frame.stake_only_mask, local_i);
-         } else {
-            mask_clear(&mut half_frame.full_mask, local_i);
-            mask_set(&mut half_frame.mod_mask, local_i);
-            mask_clear(&mut half_frame.stake_only_mask, local_i);
-         }
+   for s in 0..num_sides {
+      if any_live_downgraded[s] {
+         push_frame_drop(
+            &mut out_children[num_sides - 1 - s],
+            target_global_leg_idx,
+            DROP_KIND_LIVE_ROLLBACK,
+            s as u8,
+         );
       }
+      if any_neg_progressed[s] {
+         push_frame_drop(
+            &mut out_children[num_sides - 1 - s],
+            target_global_leg_idx,
+            DROP_KIND_MARKET_WIN,
+            s as u8,
+         );
+      }
+   }
+
+   let mut out_len = num_sides;
+   if let Some(hw_side) = info.quarter_half_win_side {
       push_frame_drop(
-         &mut half_frame,
+         &mut out_children[half_slot],
          target_global_leg_idx,
          DROP_KIND_MARKET_HALF_LOST,
          hw_side,
       );
-      out_children[out_len] = half_frame;
       out_len += 1;
    }
 
-   // 3. Push Push child if target market can Push and isn't already identical to Cancel.
    let emitted_cancel = touching_result_rows >= 1;
    if info.has_push && !(emitted_cancel && !has_other_market_on_result) {
-      let mut push_frame = *cur;
-      for local_i in 0..island_len {
-         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
-            continue;
-         }
-         let row = get_row(local_i)?;
-         let mut touches_mkt = false;
-         for l in 0..(row.num_legs as u32) {
-            let leg = get_leg(row.leg_start + l)?;
-            if same_market_key(&leg, target) {
-               touches_mkt = true;
-               break;
-            }
-         }
-         if !touches_mkt {
-            continue;
-         }
-         if row.num_legs <= 1 || row.modified_win_max_profit == 0 {
-            mask_clear(&mut push_frame.full_mask, local_i);
-            mask_clear(&mut push_frame.mod_mask, local_i);
-            mask_set(&mut push_frame.stake_only_mask, local_i);
-         } else {
-            mask_clear(&mut push_frame.full_mask, local_i);
-            mask_set(&mut push_frame.mod_mask, local_i);
-            mask_clear(&mut push_frame.stake_only_mask, local_i);
-         }
-      }
       push_frame_drop(
-         &mut push_frame,
+         &mut out_children[push_slot],
          target_global_leg_idx,
          DROP_KIND_MARKET_PUSH,
          0,
       );
-      out_children[out_len] = push_frame;
       out_len += 1;
    }
 
-   // 4. Push Result-PDA-scoped Cancel child LAST (pops FIRST) if any alive row shares `target`'s Result PDA.
    if emitted_cancel {
-      let mut cancel_frame = *cur;
-      for local_i in 0..island_len {
-         if !mask_get(&cur.full_mask, local_i) && !mask_get(&cur.mod_mask, local_i) {
-            continue;
-         }
-         let row = get_row(local_i)?;
-         let mut touches_result = false;
-         let mut all_legs_share_result = true;
-         for l in 0..(row.num_legs as u32) {
-            let leg = get_leg(row.leg_start + l)?;
-            if leg_shares_result_pda(&leg, target) {
-               touches_result = true;
-            } else {
-               all_legs_share_result = false;
-            }
-         }
-         if !touches_result {
-            continue;
-         }
-         if all_legs_share_result || row.modified_win_max_profit == 0 {
-            mask_clear(&mut cancel_frame.full_mask, local_i);
-            mask_clear(&mut cancel_frame.mod_mask, local_i);
-            mask_set(&mut cancel_frame.stake_only_mask, local_i);
-         } else {
-            mask_clear(&mut cancel_frame.full_mask, local_i);
-            mask_set(&mut cancel_frame.mod_mask, local_i);
-            mask_clear(&mut cancel_frame.stake_only_mask, local_i);
-         }
+      if cancel_slot != out_len {
+         out_children[out_len] = out_children[cancel_slot];
       }
       push_frame_drop(
-         &mut cancel_frame,
+         &mut out_children[out_len],
          target_global_leg_idx,
          DROP_KIND_EVENT_CANCEL,
          0,
       );
-      out_children[out_len] = cancel_frame;
       out_len += 1;
    }
 
    Ok(out_len)
 }
 
-#[inline(always)]
+#[inline(never)]
 fn non_full_row_payout<FL>(
    cur: &StackFrame,
    row: &BookRow,
@@ -895,40 +1189,76 @@ fn row_cancel_contrib(row: &BookRow, all_legs_share_target_pda: bool) -> Result<
    }
 }
 
-/// Evaluate `LeafEventGrid` on a stack-local 83-cell `FixedScorelineGrid` for `(operator_idx, event_id, period)`.
-/// Returns `max(grid_peak, cancel_total) + other_extra` under total-payout semantics.
+/// Shared `LeafEventGrid` evaluator over `[cell_start..cell_end)` using a stack buffer of `BUF` cells.
 #[inline(never)]
-pub fn eval_leaf_event_grid<FR, FL>(
+fn eval_leaf_event_grid_range<const BUF: usize, FR, FL>(
    cur: &StackFrame,
    island_len: usize,
    target_op_idx: u8,
    target_event: &EventId,
    target_period: u8,
    session_ts: u64,
+   cell_start: usize,
+   cell_end: usize,
    mut get_row: FR,
    mut get_leg: FL,
-) -> Result<u64, ProgramError>
+) -> Result<(u64, u16), ProgramError>
 where
    FR: FnMut(usize) -> Result<BookRow, ProgramError>,
    FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
 {
-   let mut cells = [0u64; FIXED_GRID_CELLS];
+   let total_cells = FIXED_GRID_CELLS;
+   if unlikely(
+      cell_start >= cell_end
+         || cell_end > total_cells
+         || (cell_end - cell_start) > BUF,
+   ) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   let chunk_len = cell_end - cell_start;
+   let mut rep_scores = [(0u16, 0u16); BUF];
+   for offset in 0..chunk_len {
+      rep_scores[offset] = fixed_grid_rep_score(cell_start + offset);
+   }
+   let mut cells = [0u64; BUF];
    let mut cancel_total = 0u64;
    let mut other_extra = 0u64;
    let mut elig_legs = [(0u16, 0u8); MAX_RFQ_PARLAY_LEGS];
 
-   for local_i in 0..island_len {
-      let in_full = mask_get(&cur.full_mask, local_i);
-      let in_mod = mask_get(&cur.mod_mask, local_i);
-      let in_stake_only = mask_get(&cur.stake_only_mask, local_i);
-      if !in_full && !in_mod && !in_stake_only {
-         continue;
+   for w in 0..ISLAND_MASK_WORDS {
+      let base = w << 6;
+      if base >= island_len {
+         break;
       }
-      let row = get_row(local_i)?;
+      let full_w = cur.full_mask[w];
+      let mod_w = cur.mod_mask[w];
+      let stake_w = cur.stake_only_mask[w];
+      let mut bits = full_w | mod_w | stake_w;
+      while bits != 0 {
+         let tz = bits.trailing_zeros() as usize;
+         bits &= bits - 1;
+         let local_i = base + tz;
+         if local_i >= island_len {
+            break;
+         }
+         let bit = 1u64 << tz;
+         let in_full = (full_w & bit) != 0;
+         let in_stake_only = (stake_w & bit) != 0;
+         let row = get_row(local_i)?;
       if !in_full {
          let payout = non_full_row_payout(cur, &row, in_stake_only, session_ts, &mut get_leg)?;
          other_extra = other_extra
             .checked_add(payout)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         continue;
+      }
+      if (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0 {
+         let gross = row
+            .stake
+            .checked_add(row.reserved_profit)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         other_extra = other_extra
+            .checked_add(gross)
             .ok_or(ProgramError::ArithmeticOverflow)?;
          continue;
       }
@@ -957,7 +1287,8 @@ where
                elig_legs[n_elig] = (leg.mkt, leg.side);
                n_elig += 1;
             }
-            if !market_uses_event_result_parts(leg.event_id.sport, leg.period, leg.player, leg.mkt)
+            if cell_start == 0
+               && !market_uses_event_result_parts(leg.event_id.sport, leg.period, leg.player, leg.mkt)
             {
                all_legs_share_target_pda = false;
             }
@@ -978,25 +1309,27 @@ where
          continue;
       }
 
-      let cancel_contrib = row_cancel_contrib(&row, all_legs_share_target_pda)?;
-      cancel_total = cancel_total
-         .checked_add(cancel_contrib)
-         .ok_or(ProgramError::ArithmeticOverflow)?;
+      if cell_start == 0 {
+         let cancel_contrib = row_cancel_contrib(&row, all_legs_share_target_pda)?;
+         cancel_total = cancel_total
+            .checked_add(cancel_contrib)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+      }
 
       if n_legs == 1 {
          let (leg_mkt, leg_side) = elig_legs[0];
-         for idx in 0..FIXED_GRID_CELLS {
-            let (h, a) = fixed_grid_rep_score(idx);
+         for offset in 0..chunk_len {
+            let (h, a) = rep_scores[offset];
             let res = evaluate_score_market(leg_mkt, leg_side, h, a)?;
             let contrib =
                single_payout_for_result_ceil(res, row.stake, row.reserved_profit, single_is_rb);
-            cells[idx] = cells[idx]
+            cells[offset] = cells[offset]
                .checked_add(contrib)
                .ok_or(ProgramError::ArithmeticOverflow)?;
          }
       } else {
-         for idx in 0..FIXED_GRID_CELLS {
-            let (h, a) = fixed_grid_rep_score(idx);
+         for offset in 0..chunk_len {
+            let (h, a) = rep_scores[offset];
             let mut alive = true;
             for &(leg_mkt, leg_side) in &elig_legs[..n_elig] {
                if evaluate_score_market(leg_mkt, leg_side, h, a)? == BetResult::Lost {
@@ -1005,23 +1338,59 @@ where
                }
             }
             if alive {
-               cells[idx] = cells[idx]
+               cells[offset] = cells[offset]
                   .checked_add(gross)
                   .ok_or(ProgramError::ArithmeticOverflow)?;
             }
          }
       }
+      }
    }
 
-   let mut peak = cancel_total;
-   for &v in &cells {
+   let mut peak = if cell_start == 0 { cancel_total } else { 0 };
+   for &v in &cells[..chunk_len] {
       if v > peak {
          peak = v;
       }
    }
-   peak
-      .checked_add(other_extra)
-      .ok_or(ProgramError::ArithmeticOverflow)
+   Ok((
+      peak
+         .checked_add(other_extra)
+         .ok_or(ProgramError::ArithmeticOverflow)?,
+      total_cells as u16,
+   ))
+}
+
+/// Evaluate `LeafEventGrid` on a stack-local 83-cell `FixedScorelineGrid` for `(operator_idx, event_id, period)`.
+/// Returns `max(grid_peak, cancel_total) + other_extra` under total-payout semantics.
+#[inline(always)]
+pub fn eval_leaf_event_grid<FR, FL>(
+   cur: &StackFrame,
+   island_len: usize,
+   target_op_idx: u8,
+   target_event: &EventId,
+   target_period: u8,
+   session_ts: u64,
+   get_row: FR,
+   get_leg: FL,
+) -> Result<u64, ProgramError>
+where
+   FR: FnMut(usize) -> Result<BookRow, ProgramError>,
+   FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
+{
+   let (peak, _) = eval_leaf_event_grid_range::<FIXED_GRID_CELLS, _, _>(
+      cur,
+      island_len,
+      target_op_idx,
+      target_event,
+      target_period,
+      session_ts,
+      0,
+      FIXED_GRID_CELLS,
+      get_row,
+      get_leg,
+   )?;
+   Ok(peak)
 }
 
 #[inline(always)]
@@ -1044,19 +1413,29 @@ fn try_insert_cut(cuts: &mut [i16; MAX_LEAF_STAIRCASE_CUTS], len: &mut usize, cu
    }
 }
 
-/// Evaluate `LeafEventStaircase` on a stack-local 2D Margin x Total staircase (up to 12x12 cuts = 169 cells)
-/// for `(operator_idx, event_id, period)`. Nets spreads, ML, 1X2, totals, and SGPs across lines in 1 op.
+/// Evaluate `LeafEventStaircase` on a stack-local 2D Margin x Total staircase (up to 16x16 cuts = 289 cells)
+/// for `(operator_idx, event_id, period)`. Precomputes 1D axis representatives and valid-box bitmask once
+/// before the row loop.
 #[inline(never)]
-pub fn eval_leaf_event_staircase<FR, FL>(
+fn collect_staircase_cuts<FR, FL>(
    cur: &StackFrame,
    island_len: usize,
    target_op_idx: u8,
    target_event: &EventId,
    target_period: u8,
    session_ts: u64,
-   mut get_row: FR,
-   mut get_leg: FL,
-) -> Result<u64, ProgramError>
+   get_row: &mut FR,
+   get_leg: &mut FL,
+) -> Result<
+   (
+      [i16; MAX_LEAF_STAIRCASE_CUTS],
+      usize,
+      [i16; MAX_LEAF_STAIRCASE_CUTS],
+      usize,
+      bool,
+   ),
+   ProgramError,
+>
 where
    FR: FnMut(usize) -> Result<BookRow, ProgramError>,
    FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
@@ -1065,16 +1444,16 @@ where
    let mut m_len = 0usize;
    let mut t_cuts = [0i16; MAX_LEAF_STAIRCASE_CUTS];
    let mut t_len = 0usize;
-   // Compact (mkt, side) of the row's staircase-eligible legs on the target event: keeps this
-   // frame under the SBF 4 KB cap, and only these legs are evaluated per cell.
-   let mut elig_legs = [(0u16, 0u8); MAX_RFQ_PARLAY_LEGS];
+   let mut complete_no_overflow = true;
 
-   // Pass 1: collect unique sorted margin & total cutpoints for eligible `full_mask` rows.
    for local_i in 0..island_len {
       if !mask_get(&cur.full_mask, local_i) {
          continue;
       }
       let row = get_row(local_i)?;
+      if (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0 {
+         continue;
+      }
       let n_legs = row.num_legs as usize;
       if unlikely(n_legs == 0 || n_legs > MAX_RFQ_PARLAY_LEGS) {
          return Err(ProgramError::InvalidAccountData);
@@ -1113,16 +1492,73 @@ where
             }
          }
       }
-      if any_eligible && !has_live_multi_risk && fits {
-         m_cuts = tmp_m;
-         m_len = tmp_m_len;
-         t_cuts = tmp_t;
-         t_len = tmp_t_len;
+      if any_eligible && !has_live_multi_risk {
+         if fits {
+            m_cuts = tmp_m;
+            m_len = tmp_m_len;
+            t_cuts = tmp_t;
+            t_len = tmp_t_len;
+            if m_len == MAX_LEAF_STAIRCASE_CUTS && t_len == MAX_LEAF_STAIRCASE_CUTS {
+               complete_no_overflow = false;
+               break;
+            }
+         } else {
+            complete_no_overflow = false;
+         }
       }
    }
 
+   Ok((m_cuts, m_len, t_cuts, t_len, complete_no_overflow))
+}
+
+#[inline(never)]
+pub fn eval_leaf_event_staircase<FR, FL>(
+   cur: &StackFrame,
+   island_len: usize,
+   target_op_idx: u8,
+   target_event: &EventId,
+   target_period: u8,
+   session_ts: u64,
+   mut get_row: FR,
+   mut get_leg: FL,
+) -> Result<u64, ProgramError>
+where
+   FR: FnMut(usize) -> Result<BookRow, ProgramError>,
+   FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
+{
+   let (m_cuts, m_len, t_cuts, t_len, _complete_no_overflow) = collect_staircase_cuts(
+      cur,
+      island_len,
+      target_op_idx,
+      target_event,
+      target_period,
+      session_ts,
+      &mut get_row,
+      &mut get_leg,
+   )?;
+   let mut elig_legs = [(0u16, 0u8); MAX_RFQ_PARLAY_LEGS];
+
    let m_bands = m_len + 1;
    let t_bands = t_len + 1;
+   let mut m_reps = [0i32; MAX_LEAF_STAIRCASE_BANDS];
+   let mut t_reps = [0i32; MAX_LEAF_STAIRCASE_BANDS];
+   let mut cell_valid = [0u64; 5]; // 5 * 64 = 320 >= 289 cells
+   for ti in 0..t_bands {
+      let (t_lo, t_hi) = band_bounds(&t_cuts, t_len, ti, true);
+      t_reps[ti] = band_rep(t_lo, t_hi);
+   }
+   for mi in 0..m_bands {
+      let (m_lo, m_hi) = band_bounds(&m_cuts, m_len, mi, false);
+      m_reps[mi] = band_rep(m_lo, m_hi);
+      for ti in 0..t_bands {
+         let (t_lo, t_hi) = band_bounds(&t_cuts, t_len, ti, true);
+         if !is_impossible_2d_box(m_lo, m_hi, t_lo, t_hi) {
+            let c_idx = mi * t_bands + ti;
+            cell_valid[c_idx >> 6] |= 1u64 << (c_idx & 63);
+         }
+      }
+   }
+
    let mut cells = [0u64; MAX_LEAF_STAIRCASE_CELLS];
    let mut cancel_total = 0u64;
    let mut other_extra = 0u64;
@@ -1140,6 +1576,16 @@ where
          let payout = non_full_row_payout(cur, &row, in_stake_only, session_ts, &mut get_leg)?;
          other_extra = other_extra
             .checked_add(payout)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         continue;
+      }
+      if (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0 {
+         let gross = row
+            .stake
+            .checked_add(row.reserved_profit)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         other_extra = other_extra
+            .checked_add(gross)
             .ok_or(ProgramError::ArithmeticOverflow)?;
          continue;
       }
@@ -1163,10 +1609,6 @@ where
             if n_legs > 1 && leg_is_rollbackable(&leg, session_ts) {
                has_live_multi_risk = true;
             }
-            if !market_uses_event_result_parts(leg.event_id.sport, leg.period, leg.player, leg.mkt)
-            {
-               all_legs_share_target_pda = false;
-            }
             if let Some(cuts) =
                staircase_cuts_for_market(leg.event_id.sport, leg.period, leg.player, leg.mkt)
             {
@@ -1183,6 +1625,13 @@ where
                      cuts_present = false;
                   }
                }
+            } else if !market_uses_event_result_parts(
+               leg.event_id.sport,
+               leg.period,
+               leg.player,
+               leg.mkt,
+            ) {
+               all_legs_share_target_pda = false;
             }
          } else {
             all_legs_share_target_pda = false;
@@ -1209,34 +1658,76 @@ where
       if n_legs == 1 {
          let (leg_mkt, leg_side) = elig_legs[0];
          let is_rb = single_is_rb;
-         for mi in 0..m_bands {
-            let (m_lo, m_hi) = band_bounds(&m_cuts, m_len, mi, false);
-            let m_rep = band_rep(m_lo, m_hi);
-            for ti in 0..t_bands {
-               let (t_lo, t_hi) = band_bounds(&t_cuts, t_len, ti, true);
-               if is_impossible_2d_box(m_lo, m_hi, t_lo, t_hi) {
-                  continue;
-               }
-               let t_rep = band_rep(t_lo, t_hi);
-               let res = evaluate_margin_total_market(leg_mkt, leg_side, m_rep, t_rep)?;
+         // Margin-only / total-only markets depend on just one axis; evaluate once per
+         // band on that axis and reuse the payout across the other axis.
+         let axis = staircase_market_axis(leg_mkt);
+         if axis == STAIRCASE_AXIS_MARGIN {
+            let t_rep = t_reps[0];
+            for mi in 0..m_bands {
+               let res = evaluate_margin_total_market(leg_mkt, leg_side, m_reps[mi], t_rep)?;
                let contrib =
                   single_payout_for_result_ceil(res, row.stake, row.reserved_profit, is_rb);
-               let c_idx = mi * t_bands + ti;
-               cells[c_idx] = cells[c_idx]
-                  .checked_add(contrib)
-                  .ok_or(ProgramError::ArithmeticOverflow)?;
+               if contrib == 0 {
+                  continue;
+               }
+               let base = mi * t_bands;
+               for ti in 0..t_bands {
+                  let c_idx = base + ti;
+                  if (cell_valid[c_idx >> 6] & (1u64 << (c_idx & 63))) == 0 {
+                     continue;
+                  }
+                  cells[c_idx] = cells[c_idx]
+                     .checked_add(contrib)
+                     .ok_or(ProgramError::ArithmeticOverflow)?;
+               }
+            }
+         } else if axis == STAIRCASE_AXIS_TOTAL {
+            let m_rep = m_reps[0];
+            for ti in 0..t_bands {
+               let res = evaluate_margin_total_market(leg_mkt, leg_side, m_rep, t_reps[ti])?;
+               let contrib =
+                  single_payout_for_result_ceil(res, row.stake, row.reserved_profit, is_rb);
+               if contrib == 0 {
+                  continue;
+               }
+               for mi in 0..m_bands {
+                  let c_idx = mi * t_bands + ti;
+                  if (cell_valid[c_idx >> 6] & (1u64 << (c_idx & 63))) == 0 {
+                     continue;
+                  }
+                  cells[c_idx] = cells[c_idx]
+                     .checked_add(contrib)
+                     .ok_or(ProgramError::ArithmeticOverflow)?;
+               }
+            }
+         } else {
+            for mi in 0..m_bands {
+               let m_rep = m_reps[mi];
+               let base = mi * t_bands;
+               for ti in 0..t_bands {
+                  let c_idx = base + ti;
+                  if (cell_valid[c_idx >> 6] & (1u64 << (c_idx & 63))) == 0 {
+                     continue;
+                  }
+                  let res = evaluate_margin_total_market(leg_mkt, leg_side, m_rep, t_reps[ti])?;
+                  let contrib =
+                     single_payout_for_result_ceil(res, row.stake, row.reserved_profit, is_rb);
+                  cells[c_idx] = cells[c_idx]
+                     .checked_add(contrib)
+                     .ok_or(ProgramError::ArithmeticOverflow)?;
+               }
             }
          }
       } else {
          for mi in 0..m_bands {
-            let (m_lo, m_hi) = band_bounds(&m_cuts, m_len, mi, false);
-            let m_rep = band_rep(m_lo, m_hi);
+            let m_rep = m_reps[mi];
+            let base = mi * t_bands;
             for ti in 0..t_bands {
-               let (t_lo, t_hi) = band_bounds(&t_cuts, t_len, ti, true);
-               if is_impossible_2d_box(m_lo, m_hi, t_lo, t_hi) {
+               let c_idx = base + ti;
+               if (cell_valid[c_idx >> 6] & (1u64 << (c_idx & 63))) == 0 {
                   continue;
                }
-               let t_rep = band_rep(t_lo, t_hi);
+               let t_rep = t_reps[ti];
                let mut alive = true;
                for &(leg_mkt, leg_side) in &elig_legs[..n_elig] {
                   if evaluate_margin_total_market(leg_mkt, leg_side, m_rep, t_rep)?
@@ -1247,7 +1738,6 @@ where
                   }
                }
                if alive {
-                  let c_idx = mi * t_bands + ti;
                   cells[c_idx] = cells[c_idx]
                      .checked_add(gross)
                      .ok_or(ProgramError::ArithmeticOverflow)?;
@@ -1269,20 +1759,20 @@ where
       .ok_or(ProgramError::ArithmeticOverflow)
 }
 
-/// Evaluate `LeafFightGrid` on a stack-local Combat grid (95 cells MMA / 164 cells Boxing)
-/// for `(operator_idx, event_id, period)`. Nets ML, 3-way, DC, Goes Distance, Method, Fighter+Method,
-/// Winning Round, Fighter+Round, Total Rounds O/U, and SGPs in 1 op.
+/// Shared `LeafFightGrid` evaluator over `[cell_start..cell_end)` using a stack buffer of `BUF` cells.
 #[inline(never)]
-pub fn eval_leaf_fight_grid<FR, FL>(
+fn eval_leaf_fight_grid_range<const BUF: usize, FR, FL>(
    cur: &StackFrame,
    island_len: usize,
    target_op_idx: u8,
    target_event: &EventId,
    target_period: u8,
    session_ts: u64,
+   cell_start: usize,
+   cell_end: usize,
    mut get_row: FR,
    mut get_leg: FL,
-) -> Result<u64, ProgramError>
+) -> Result<(u64, u16), ProgramError>
 where
    FR: FnMut(usize) -> Result<BookRow, ProgramError>,
    FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
@@ -1292,23 +1782,62 @@ where
    if unlikely(sport_family(sport, target_period) != SportFamily::Combat || n_cells == 0) {
       return Err(SpammError::MarketNotSplittable.into());
    }
-   let mut cells = [0u64; MAX_FIGHT_GRID_CELLS];
+   if unlikely(
+      cell_start >= cell_end
+         || cell_end > n_cells
+         || (cell_end - cell_start) > BUF,
+   ) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   let chunk_len = cell_end - cell_start;
+   let mut rep_outcomes = [FightOutcome {
+      winner: 0,
+      method: 0,
+      round: 0,
+      half: 0,
+   }; BUF];
+   for offset in 0..chunk_len {
+      rep_outcomes[offset] = fight_grid_rep_outcome(sport, cell_start + offset);
+   }
+   let mut cells = [0u64; BUF];
    let mut cancel_total = 0u64;
    let mut other_extra = 0u64;
    let mut elig_legs = [(0u16, 0u8); MAX_RFQ_PARLAY_LEGS];
 
-   for local_i in 0..island_len {
-      let in_full = mask_get(&cur.full_mask, local_i);
-      let in_mod = mask_get(&cur.mod_mask, local_i);
-      let in_stake_only = mask_get(&cur.stake_only_mask, local_i);
-      if !in_full && !in_mod && !in_stake_only {
-         continue;
+   for w in 0..ISLAND_MASK_WORDS {
+      let base = w << 6;
+      if base >= island_len {
+         break;
       }
-      let row = get_row(local_i)?;
+      let full_w = cur.full_mask[w];
+      let mod_w = cur.mod_mask[w];
+      let stake_w = cur.stake_only_mask[w];
+      let mut bits = full_w | mod_w | stake_w;
+      while bits != 0 {
+         let tz = bits.trailing_zeros() as usize;
+         bits &= bits - 1;
+         let local_i = base + tz;
+         if local_i >= island_len {
+            break;
+         }
+         let bit = 1u64 << tz;
+         let in_full = (full_w & bit) != 0;
+         let in_stake_only = (stake_w & bit) != 0;
+         let row = get_row(local_i)?;
       if !in_full {
          let payout = non_full_row_payout(cur, &row, in_stake_only, session_ts, &mut get_leg)?;
          other_extra = other_extra
             .checked_add(payout)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         continue;
+      }
+      if (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0 {
+         let gross = row
+            .stake
+            .checked_add(row.reserved_profit)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         other_extra = other_extra
+            .checked_add(gross)
             .ok_or(ProgramError::ArithmeticOverflow)?;
          continue;
       }
@@ -1333,7 +1862,8 @@ where
             if n_legs > 1 && leg_is_rollbackable(&leg, session_ts) {
                has_live_multi_risk = true;
             }
-            if !market_uses_event_result_parts(leg.event_id.sport, leg.period, leg.player, leg.mkt)
+            if cell_start == 0
+               && !market_uses_event_result_parts(leg.event_id.sport, leg.period, leg.player, leg.mkt)
             {
                all_legs_share_target_pda = false;
             }
@@ -1364,25 +1894,27 @@ where
          continue;
       }
 
-      let cancel_contrib = row_cancel_contrib(&row, all_legs_share_target_pda)?;
-      cancel_total = cancel_total
-         .checked_add(cancel_contrib)
-         .ok_or(ProgramError::ArithmeticOverflow)?;
+      if cell_start == 0 {
+         let cancel_contrib = row_cancel_contrib(&row, all_legs_share_target_pda)?;
+         cancel_total = cancel_total
+            .checked_add(cancel_contrib)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+      }
 
       if n_legs == 1 {
          let (leg_mkt, leg_side) = elig_legs[0];
-         for idx in 0..n_cells {
-            let outcome = fight_grid_rep_outcome(sport, idx);
+         for offset in 0..chunk_len {
+            let outcome = rep_outcomes[offset];
             let res = evaluate_fight_market(leg_mkt, leg_side, outcome)?;
             let contrib =
                single_payout_for_result_ceil(res, row.stake, row.reserved_profit, single_is_rb);
-            cells[idx] = cells[idx]
+            cells[offset] = cells[offset]
                .checked_add(contrib)
                .ok_or(ProgramError::ArithmeticOverflow)?;
          }
       } else {
-         for idx in 0..n_cells {
-            let outcome = fight_grid_rep_outcome(sport, idx);
+         for offset in 0..chunk_len {
+            let outcome = rep_outcomes[offset];
             let mut alive = true;
             for &(leg_mkt, leg_side) in &elig_legs[..n_elig] {
                if evaluate_fight_market(leg_mkt, leg_side, outcome)? == BetResult::Lost {
@@ -1391,23 +1923,61 @@ where
                }
             }
             if alive {
-               cells[idx] = cells[idx]
+               cells[offset] = cells[offset]
                   .checked_add(gross)
                   .ok_or(ProgramError::ArithmeticOverflow)?;
             }
          }
       }
+      }
    }
 
-   let mut peak = cancel_total;
-   for &v in &cells[..n_cells] {
+   let mut peak = if cell_start == 0 { cancel_total } else { 0 };
+   for &v in &cells[..chunk_len] {
       if v > peak {
          peak = v;
       }
    }
-   peak
-      .checked_add(other_extra)
-      .ok_or(ProgramError::ArithmeticOverflow)
+   Ok((
+      peak
+         .checked_add(other_extra)
+         .ok_or(ProgramError::ArithmeticOverflow)?,
+      n_cells as u16,
+   ))
+}
+
+/// Evaluate `LeafFightGrid` on a stack-local Combat grid (95 cells MMA / 164 cells Boxing)
+/// for `(operator_idx, event_id, period)`. Nets ML, 3-way, DC, Goes Distance, Method, Fighter+Method,
+/// Winning Round, Fighter+Round, Total Rounds O/U, and SGPs in 1 op.
+#[inline(always)]
+pub fn eval_leaf_fight_grid<FR, FL>(
+   cur: &StackFrame,
+   island_len: usize,
+   target_op_idx: u8,
+   target_event: &EventId,
+   target_period: u8,
+   session_ts: u64,
+   get_row: FR,
+   get_leg: FL,
+) -> Result<u64, ProgramError>
+where
+   FR: FnMut(usize) -> Result<BookRow, ProgramError>,
+   FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
+{
+   let n_cells = fight_grid_cell_count(target_event.sport);
+   let (peak, _) = eval_leaf_fight_grid_range::<MAX_FIGHT_GRID_CELLS, _, _>(
+      cur,
+      island_len,
+      target_op_idx,
+      target_event,
+      target_period,
+      session_ts,
+      0,
+      n_cells,
+      get_row,
+      get_leg,
+   )?;
+   Ok(peak)
 }
 
 /// Evaluate `LeafCliques`: verify partition coverage + pairwise strict conflicts and return total payout.
@@ -1456,8 +2026,19 @@ where
    }
 
    let mut total = 0u64;
-   for local_i in 0..island_len {
-      if mask_get(&cur.stake_only_mask, local_i) {
+   for w in 0..ISLAND_MASK_WORDS {
+      let base = w << 6;
+      if base >= island_len {
+         break;
+      }
+      let mut bits = cur.stake_only_mask[w];
+      while bits != 0 {
+         let tz = bits.trailing_zeros() as usize;
+         bits &= bits - 1;
+         let local_i = base + tz;
+         if local_i >= island_len {
+            break;
+         }
          let row = get_row(local_i)?;
          total = total
             .checked_add(row.stake)
@@ -1468,8 +2049,19 @@ where
    let mut members = [0u16; MAX_ISLAND_ROWS];
    for g in 0..num_groups {
       let mut m_len = 0usize;
-      for local_i in 0..island_len {
-         if mask_get(&group_masks[g], local_i) {
+      for w in 0..ISLAND_MASK_WORDS {
+         let base = w << 6;
+         if base >= island_len {
+            break;
+         }
+         let mut bits = group_masks[g][w];
+         while bits != 0 {
+            let tz = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let local_i = base + tz;
+            if local_i >= island_len {
+               break;
+            }
             members[m_len] = local_i as u16;
             m_len += 1;
          }
@@ -1531,20 +2123,58 @@ where
          for b_pos in (a_pos + 1)..m_len {
             let b_idx = members[b_pos] as usize;
             let row_b = get_row(b_idx)?;
+            let a_neg = (row_a.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0;
+            let b_neg = (row_b.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0;
             let mut conflicts = false;
             let mut shared_pda_conflict = false;
-            'pair: for la_i in 0..(row_a.num_legs as u32) {
-               let la = get_leg(row_a.leg_start + la_i)?;
-               if leg_is_rollbackable(&la, session_ts) || !is_op_approved(la.operator_idx)? {
-                  continue;
+            if a_neg && b_neg {
+               // Two negated parlays never strictly conflict (both win if a leg from each loses).
+               conflicts = false;
+            } else if a_neg || b_neg {
+               // YES-superset vs NO-subset: every leg of N must match a leg of Y identically,
+               // all legs of N must be approved, and both matched legs must be non-rollbackable.
+               let (neg_row, yes_row) = if a_neg { (&row_a, &row_b) } else { (&row_b, &row_a) };
+               let mut all_matched = true;
+               for ln_i in 0..(neg_row.num_legs as u32) {
+                  let ln = get_leg(neg_row.leg_start + ln_i)?;
+                  if leg_is_rollbackable(&ln, session_ts) || !is_op_approved(ln.operator_idx)? {
+                     all_matched = false;
+                     break;
+                  }
+                  let mut found = false;
+                  for ly_i in 0..(yes_row.num_legs as u32) {
+                     let ly = get_leg(yes_row.leg_start + ly_i)?;
+                     if same_market_key(&ln, &ly)
+                        && ln.side == ly.side
+                        && !leg_is_rollbackable(&ly, session_ts)
+                     {
+                        found = true;
+                        break;
+                     }
+                  }
+                  if !found {
+                     all_matched = false;
+                     break;
+                  }
                }
-               for lb_i in 0..(row_b.num_legs as u32) {
-                  let lb = get_leg(row_b.leg_start + lb_i)?;
-                  if legs_strictly_conflict(&la, &lb, session_ts) {
-                     conflicts = true;
-                     if leg_shares_result_pda(&la, &lb) {
-                        shared_pda_conflict = true;
-                        break 'pair;
+               if all_matched {
+                  conflicts = true;
+                  shared_pda_conflict = false;
+               }
+            } else {
+               'pair: for la_i in 0..(row_a.num_legs as u32) {
+                  let la = get_leg(row_a.leg_start + la_i)?;
+                  if leg_is_rollbackable(&la, session_ts) || !is_op_approved(la.operator_idx)? {
+                     continue;
+                  }
+                  for lb_i in 0..(row_b.num_legs as u32) {
+                     let lb = get_leg(row_b.leg_start + lb_i)?;
+                     if legs_strictly_conflict(&la, &lb, session_ts) {
+                        conflicts = true;
+                        if leg_shares_result_pda(&la, &lb) {
+                           shared_pda_conflict = true;
+                           break 'pair;
+                        }
                      }
                   }
                }
@@ -1571,4 +2201,469 @@ where
    }
 
    Ok(total)
+}
+
+/// Chunked `LeafEventGrid` evaluator over `[cell_start..cell_end)` (`<= MAX_LEAF_CHUNK_CELLS` cells).
+/// Returns `(chunk_peak_with_extra, FIXED_GRID_CELLS as u16)`.
+#[inline(always)]
+pub fn eval_leaf_event_grid_chunk<FR, FL>(
+   cur: &StackFrame,
+   island_len: usize,
+   target_op_idx: u8,
+   target_event: &EventId,
+   target_period: u8,
+   session_ts: u64,
+   cell_start: usize,
+   cell_end: usize,
+   get_row: FR,
+   get_leg: FL,
+) -> Result<(u64, u16), ProgramError>
+where
+   FR: FnMut(usize) -> Result<BookRow, ProgramError>,
+   FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
+{
+   eval_leaf_event_grid_range::<MAX_LEAF_CHUNK_CELLS, _, _>(
+      cur,
+      island_len,
+      target_op_idx,
+      target_event,
+      target_period,
+      session_ts,
+      cell_start,
+      cell_end,
+      get_row,
+      get_leg,
+   )
+}
+
+/// Chunked `LeafEventStaircase` evaluator over flattened cells `[cell_start..cell_end)`
+/// (`<= MAX_LEAF_CHUNK_CELLS` cells). Returns `(chunk_peak_with_extra, total_cells as u16)`.
+#[inline(never)]
+pub fn eval_leaf_event_staircase_chunk<FR, FL>(
+   cur: &StackFrame,
+   island_len: usize,
+   target_op_idx: u8,
+   target_event: &EventId,
+   target_period: u8,
+   session_ts: u64,
+   cell_start: usize,
+   cell_end: usize,
+   mut get_row: FR,
+   mut get_leg: FL,
+) -> Result<(u64, u16), ProgramError>
+where
+   FR: FnMut(usize) -> Result<BookRow, ProgramError>,
+   FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
+{
+   let (m_cuts, m_len, t_cuts, t_len, pass1_complete_no_overflow) = collect_staircase_cuts(
+      cur,
+      island_len,
+      target_op_idx,
+      target_event,
+      target_period,
+      session_ts,
+      &mut get_row,
+      &mut get_leg,
+   )?;
+   let mut elig_legs = [(0u16, 0u8, 0u8); MAX_RFQ_PARLAY_LEGS];
+
+   let m_bands = m_len + 1;
+   let t_bands = t_len + 1;
+   let total_cells = m_bands * t_bands;
+   if unlikely(
+      cell_start >= cell_end
+         || cell_end > total_cells
+         || (cell_end - cell_start) > MAX_LEAF_CHUNK_CELLS,
+   ) {
+      return Err(ProgramError::InvalidInstructionData);
+   }
+   let chunk_len = cell_end - cell_start;
+
+   let mut chunk_m = [0i32; MAX_LEAF_CHUNK_CELLS];
+   let mut chunk_t = [0i32; MAX_LEAF_CHUNK_CELLS];
+   let mut chunk_valid_mask = 0u64;
+
+   // Precompute compact per-unique-mi and per-unique-ti bitmasks once for the chunk.
+   let mut mi_band_to_slot = [u8::MAX; MAX_LEAF_STAIRCASE_BANDS];
+   let mut mi_valid_mask = [0u64; MAX_LEAF_STAIRCASE_BANDS];
+   let mut mi_rep_m = [0i32; MAX_LEAF_STAIRCASE_BANDS];
+   let mut mi_rep_t = [0i32; MAX_LEAF_STAIRCASE_BANDS];
+   let mut n_unique_mi = 0usize;
+
+   let mut ti_band_to_slot = [u8::MAX; MAX_LEAF_STAIRCASE_BANDS];
+   let mut ti_valid_mask = [0u64; MAX_LEAF_STAIRCASE_BANDS];
+   let mut ti_rep_m = [0i32; MAX_LEAF_STAIRCASE_BANDS];
+   let mut ti_rep_t = [0i32; MAX_LEAF_STAIRCASE_BANDS];
+   let mut n_unique_ti = 0usize;
+
+   for offset in 0..chunk_len {
+      let c_idx = cell_start + offset;
+      let mi = c_idx / t_bands;
+      let ti = c_idx % t_bands;
+      let (m_lo, m_hi) = band_bounds(&m_cuts, m_len, mi, false);
+      let (t_lo, t_hi) = band_bounds(&t_cuts, t_len, ti, true);
+      if !is_impossible_2d_box(m_lo, m_hi, t_lo, t_hi) {
+         let rep_m = band_rep(m_lo, m_hi);
+         let rep_t = band_rep(t_lo, t_hi);
+         let bit = 1u64 << offset;
+         chunk_m[offset] = rep_m;
+         chunk_t[offset] = rep_t;
+         chunk_valid_mask |= bit;
+
+         let m_slot = if mi_band_to_slot[mi] == u8::MAX {
+            let s = n_unique_mi;
+            mi_band_to_slot[mi] = s as u8;
+            mi_rep_m[s] = rep_m;
+            mi_rep_t[s] = rep_t;
+            n_unique_mi += 1;
+            s
+         } else {
+            mi_band_to_slot[mi] as usize
+         };
+         mi_valid_mask[m_slot] |= bit;
+
+         let t_slot = if ti_band_to_slot[ti] == u8::MAX {
+            let s = n_unique_ti;
+            ti_band_to_slot[ti] = s as u8;
+            ti_rep_m[s] = rep_m;
+            ti_rep_t[s] = rep_t;
+            n_unique_ti += 1;
+            s
+         } else {
+            ti_band_to_slot[ti] as usize
+         };
+         ti_valid_mask[t_slot] |= bit;
+      }
+   }
+
+   let mut cells = [0u64; MAX_LEAF_CHUNK_CELLS];
+   let mut cancel_total = 0u64;
+   let mut other_extra = 0u64;
+
+   for local_i in 0..island_len {
+      let in_full = mask_get(&cur.full_mask, local_i);
+      let in_mod = mask_get(&cur.mod_mask, local_i);
+      let in_stake_only = mask_get(&cur.stake_only_mask, local_i);
+      if !in_full && !in_mod && !in_stake_only {
+         continue;
+      }
+      let row = get_row(local_i)?;
+      if !in_full {
+         let payout = non_full_row_payout(cur, &row, in_stake_only, session_ts, &mut get_leg)?;
+         other_extra = other_extra
+            .checked_add(payout)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         continue;
+      }
+      if (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0 {
+         let gross = row
+            .stake
+            .checked_add(row.reserved_profit)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         other_extra = other_extra
+            .checked_add(gross)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         continue;
+      }
+
+      let n_legs = row.num_legs as usize;
+      let mut has_live_multi_risk = false;
+      let mut any_eligible = false;
+      let mut all_legs_share_target_pda = true;
+      let mut cuts_present = true;
+      let mut n_elig = 0usize;
+      let mut single_is_rb = false;
+      for l in 0..n_legs {
+         let leg = get_leg(row.leg_start + l as u32)?;
+         if l == 0 {
+            single_is_rb = leg_is_rollbackable(&leg, session_ts);
+         }
+         if leg.operator_idx == target_op_idx
+            && leg.event_id.eq(target_event)
+            && leg.period == target_period
+         {
+            if n_legs > 1 && leg_is_rollbackable(&leg, session_ts) {
+               has_live_multi_risk = true;
+            }
+            if !has_live_multi_risk {
+               if let Some(cuts) =
+                  staircase_cuts_for_market(leg.event_id.sport, leg.period, leg.player, leg.mkt)
+               {
+                  any_eligible = true;
+                  elig_legs[n_elig] = (leg.mkt, leg.side, staircase_market_axis(leg.mkt));
+                  n_elig += 1;
+                  if !pass1_complete_no_overflow && cuts_present {
+                     for ci in 0..cuts.margin_len {
+                        if find_cut(&m_cuts, m_len, cuts.margin[ci]).is_err() {
+                           cuts_present = false;
+                           break;
+                        }
+                     }
+                     if cuts_present {
+                        for ci in 0..cuts.total_len {
+                           if find_cut(&t_cuts, t_len, cuts.total[ci]).is_err() {
+                              cuts_present = false;
+                              break;
+                           }
+                        }
+                     }
+                  }
+               } else if cell_start == 0
+                  && !market_uses_event_result_parts(
+                     leg.event_id.sport,
+                     leg.period,
+                     leg.player,
+                     leg.mkt,
+                  )
+               {
+                  all_legs_share_target_pda = false;
+               }
+            }
+         } else {
+            all_legs_share_target_pda = false;
+         }
+      }
+
+      let gross = row
+         .stake
+         .checked_add(row.reserved_profit)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+
+      if !any_eligible || has_live_multi_risk || !cuts_present {
+         other_extra = other_extra
+            .checked_add(gross)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+         continue;
+      }
+
+      if cell_start == 0 {
+         let cancel_contrib = row_cancel_contrib(&row, all_legs_share_target_pda)?;
+         cancel_total = cancel_total
+            .checked_add(cancel_contrib)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+      }
+
+      if n_legs == 1 {
+         let (leg_mkt, leg_side, axis) = elig_legs[0];
+         if axis == STAIRCASE_AXIS_MARGIN {
+            for k in 0..n_unique_mi {
+               let res = evaluate_margin_total_market(
+                  leg_mkt,
+                  leg_side,
+                  mi_rep_m[k],
+                  mi_rep_t[k],
+               )?;
+               let contrib =
+                  single_payout_for_result_ceil(res, row.stake, row.reserved_profit, single_is_rb);
+               if contrib != 0 {
+                  let m_mask = mi_valid_mask[k];
+                  for offset in 0..chunk_len {
+                     if (m_mask & (1u64 << offset)) != 0 {
+                        cells[offset] = cells[offset]
+                           .checked_add(contrib)
+                           .ok_or(ProgramError::ArithmeticOverflow)?;
+                     }
+                  }
+               }
+            }
+         } else if axis == STAIRCASE_AXIS_TOTAL {
+            for k in 0..n_unique_ti {
+               let res = evaluate_margin_total_market(
+                  leg_mkt,
+                  leg_side,
+                  ti_rep_m[k],
+                  ti_rep_t[k],
+               )?;
+               let contrib =
+                  single_payout_for_result_ceil(res, row.stake, row.reserved_profit, single_is_rb);
+               if contrib != 0 {
+                  let t_mask = ti_valid_mask[k];
+                  for offset in 0..chunk_len {
+                     if (t_mask & (1u64 << offset)) != 0 {
+                        cells[offset] = cells[offset]
+                           .checked_add(contrib)
+                           .ok_or(ProgramError::ArithmeticOverflow)?;
+                     }
+                  }
+               }
+            }
+         } else {
+            for offset in 0..chunk_len {
+               if (chunk_valid_mask & (1u64 << offset)) == 0 {
+                  continue;
+               }
+               let res = evaluate_margin_total_market(
+                  leg_mkt,
+                  leg_side,
+                  chunk_m[offset],
+                  chunk_t[offset],
+               )?;
+               let contrib =
+                  single_payout_for_result_ceil(res, row.stake, row.reserved_profit, single_is_rb);
+               if contrib != 0 {
+                  cells[offset] = cells[offset]
+                     .checked_add(contrib)
+                     .ok_or(ProgramError::ArithmeticOverflow)?;
+               }
+            }
+         }
+      } else {
+         let mut alive_mask = chunk_valid_mask;
+         // Pass A: margin-only legs first (1-2 evals per leg, kills entire mi bands at once).
+         for &(leg_mkt, leg_side, axis) in &elig_legs[..n_elig] {
+            if alive_mask == 0 {
+               break;
+            }
+            if axis != STAIRCASE_AXIS_MARGIN {
+               continue;
+            }
+            if (100..=299).contains(&leg_mkt) {
+               if unlikely(leg_side > 1) {
+                  return Err(ProgramError::InvalidAccountData);
+               }
+               let line_h = (leg_mkt as i32) - 200;
+               for k in 0..n_unique_mi {
+                  let m_mask = mi_valid_mask[k];
+                  if (alive_mask & m_mask) == 0 {
+                     continue;
+                  }
+                  let diff_h = 2 * mi_rep_m[k] + line_h;
+                  let lost = if leg_side == 0 { diff_h < 0 } else { diff_h > 0 };
+                  if lost {
+                     alive_mask &= !m_mask;
+                  }
+               }
+            } else {
+               for k in 0..n_unique_mi {
+                  let m_mask = mi_valid_mask[k];
+                  if (alive_mask & m_mask) == 0 {
+                     continue;
+                  }
+                  if evaluate_margin_total_market(leg_mkt, leg_side, mi_rep_m[k], mi_rep_t[k])?
+                     == BetResult::Lost
+                  {
+                     alive_mask &= !m_mask;
+                  }
+               }
+            }
+         }
+         // Pass B: total-only and combo legs only if any cells remain alive.
+         if alive_mask != 0 {
+            for &(leg_mkt, leg_side, axis) in &elig_legs[..n_elig] {
+               if alive_mask == 0 {
+                  break;
+               }
+               if axis == STAIRCASE_AXIS_MARGIN {
+                  continue;
+               }
+               if axis == STAIRCASE_AXIS_TOTAL {
+                  if (1000..=1999).contains(&leg_mkt) {
+                     if unlikely(leg_side > 1) {
+                        return Err(ProgramError::InvalidAccountData);
+                     }
+                     let line_h = (leg_mkt - 1000) as i32;
+                     for k in 0..n_unique_ti {
+                        let t_mask = ti_valid_mask[k];
+                        if (alive_mask & t_mask) == 0 {
+                           continue;
+                        }
+                        let diff_h = 2 * ti_rep_t[k] - line_h;
+                        let lost = if leg_side == 0 { diff_h < 0 } else { diff_h > 0 };
+                        if lost {
+                           alive_mask &= !t_mask;
+                        }
+                     }
+                  } else {
+                     for k in 0..n_unique_ti {
+                        let t_mask = ti_valid_mask[k];
+                        if (alive_mask & t_mask) == 0 {
+                           continue;
+                        }
+                        if evaluate_margin_total_market(
+                           leg_mkt,
+                           leg_side,
+                           ti_rep_m[k],
+                           ti_rep_t[k],
+                        )? == BetResult::Lost
+                        {
+                           alive_mask &= !t_mask;
+                        }
+                     }
+                  }
+               } else {
+                  for offset in 0..chunk_len {
+                     let bit = 1u64 << offset;
+                     if (alive_mask & bit) == 0 {
+                        continue;
+                     }
+                     if evaluate_margin_total_market(
+                        leg_mkt,
+                        leg_side,
+                        chunk_m[offset],
+                        chunk_t[offset],
+                     )? == BetResult::Lost
+                     {
+                        alive_mask ^= bit;
+                     }
+                  }
+               }
+            }
+         }
+         if alive_mask != 0 {
+            for offset in 0..chunk_len {
+               if (alive_mask & (1u64 << offset)) != 0 {
+                  cells[offset] = cells[offset]
+                     .checked_add(gross)
+                     .ok_or(ProgramError::ArithmeticOverflow)?;
+               }
+            }
+         }
+      }
+   }
+
+   let mut peak = if cell_start == 0 { cancel_total } else { 0 };
+   for &v in &cells[..chunk_len] {
+      if v > peak {
+         peak = v;
+      }
+   }
+   Ok((
+      peak
+         .checked_add(other_extra)
+         .ok_or(ProgramError::ArithmeticOverflow)?,
+      total_cells as u16,
+   ))
+}
+
+/// Chunked `LeafFightGrid` evaluator over `[cell_start..cell_end)` (`<= MAX_LEAF_CHUNK_CELLS` cells).
+/// Returns `(chunk_peak_with_extra, n_cells as u16)`.
+#[inline(always)]
+pub fn eval_leaf_fight_grid_chunk<FR, FL>(
+   cur: &StackFrame,
+   island_len: usize,
+   target_op_idx: u8,
+   target_event: &EventId,
+   target_period: u8,
+   session_ts: u64,
+   cell_start: usize,
+   cell_end: usize,
+   get_row: FR,
+   get_leg: FL,
+) -> Result<(u64, u16), ProgramError>
+where
+   FR: FnMut(usize) -> Result<BookRow, ProgramError>,
+   FL: FnMut(u32) -> Result<BookLeg, ProgramError>,
+{
+   eval_leaf_fight_grid_range::<MAX_LEAF_CHUNK_CELLS, _, _>(
+      cur,
+      island_len,
+      target_op_idx,
+      target_event,
+      target_period,
+      session_ts,
+      cell_start,
+      cell_end,
+      get_row,
+      get_leg,
+   )
 }

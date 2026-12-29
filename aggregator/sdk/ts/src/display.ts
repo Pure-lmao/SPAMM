@@ -1,4 +1,4 @@
-import { numSidesForMkt } from './helpers/index.js';
+import { numSidesForMkt } from './helpers/index';
 
 /** 1X2 UI columns are home / draw / away; chain sides are home / away / draw. */
 export const ONE_X2_DISPLAY_COLUMN_TO_CHAIN_SIDE = [0, 2, 1] as const;
@@ -345,12 +345,11 @@ const PROP_BASES: readonly PropBase[] = [
    { base: 15400, nextBase: 15500, statName: 'RBIs', tooltip: 'Runs batted in.', encoding: 'halfLine' },
    { base: 15500, nextBase: 15600, statName: 'Batter Strikeouts', tooltip: 'Batter strikeouts.', encoding: 'halfLine' },
    { base: 15600, nextBase: 15700, statName: 'Stolen Bases', tooltip: 'Stolen bases.', encoding: 'halfLine' },
-   { base: 15700, nextBase: 15800, statName: 'Batter Strikeouts', tooltip: 'Batter strikeouts.', encoding: 'halfLine' },
-   { base: 15800, nextBase: 15900, statName: 'Singles', tooltip: 'Singles.', encoding: 'halfLine' },
-   { base: 15900, nextBase: 16000, statName: 'Doubles', tooltip: 'Doubles.', encoding: 'halfLine' },
-   { base: 16000, nextBase: 16100, statName: 'Triples', tooltip: 'Triples.', encoding: 'halfLine' },
-   { base: 16100, nextBase: 16200, statName: 'Total Hits + Runs + RBIs', tooltip: 'Hits + runs + RBIs.', encoding: 'halfLine' },
-   { base: 16200, nextBase: 20000, statName: 'Player Prop', tooltip: 'Player proposition.', encoding: 'halfLine' },
+   { base: 15700, nextBase: 15800, statName: 'Singles', tooltip: 'Singles.', encoding: 'halfLine' },
+   { base: 15800, nextBase: 15900, statName: 'Doubles', tooltip: 'Doubles.', encoding: 'halfLine' },
+   { base: 15900, nextBase: 16000, statName: 'Triples', tooltip: 'Triples.', encoding: 'halfLine' },
+   { base: 16000, nextBase: 16100, statName: 'Total Hits + Runs + RBIs', tooltip: 'Hits + runs + RBIs.', encoding: 'halfLine' },
+   { base: 16100, nextBase: 20000, statName: 'Player Prop', tooltip: 'Player proposition.', encoding: 'halfLine' },
    { base: 20000, nextBase: 21000, statName: 'Passing Yards', tooltip: 'Passing yards.', encoding: 'halfLine' },
    { base: 21000, nextBase: 22000, statName: 'Passing + Rushing Yards', tooltip: 'Passing plus rushing yards.', encoding: 'halfLine' },
    { base: 22000, nextBase: 22500, statName: 'Pass Attempts', tooltip: 'Pass attempts.', encoding: 'halfLine' },

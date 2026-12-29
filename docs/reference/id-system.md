@@ -18,7 +18,7 @@ Source: `aggregator/program/src/state/ids.rs` and
 `EventId` is used directly as a PDA seed (`event_state`, `event_result`,
 `netting`) and as the leading bytes of `MarketId`.
 
-## `MarketId` — 87 bytes
+## `MarketId` — 86 bytes
 
 | Offset | Size | Field | Type |
 | ---: | ---: | --- | --- |
@@ -28,16 +28,15 @@ Source: `aggregator/program/src/state/ids.rs` and
 | `11` | 8 | `player` | `u64` LE |
 | `19` | 2 | `mkt` | `u16` LE |
 | `21` | 1 | `period` | `u8` |
-| `22` | 1 | `is_pregame` | `bool` (`0` / `1`) |
-| `23` | 32 | `operator` | `Address` |
-| `55` | 32 | `mint` | `Address` |
+| `22` | 32 | `operator` | `Address` |
+| `54` | 32 | `mint` | `Address` |
 
-The first 23 bytes are the **market body**, used as the first seed of the MM
+The first 22 bytes are the **market body**, used as the first seed of the MM
 `market_data` PDA. `player == 0` identifies a team/event market; a non-zero
 `player` identifies a player prop.
 
-`is_pregame = true` markets cannot be rolled back. Setting it to `false` opts the
-ticket into live rollback rules and a bucketed `rollback_deadline`.
+Whether a bet or leg is pregame or live is determined by its `event_state_sequence`:
+`1` is pregame (no rollback), and `>= 2` is live (bucketed `rollback_deadline`).
 
 ## Sport IDs
 

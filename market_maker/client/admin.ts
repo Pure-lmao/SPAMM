@@ -1,5 +1,5 @@
 import { getCloseEventIx, getCreateTokenAccountIx, getForceClosePdaIx, getInitEventIx, getInitMarketIx, getInitProgramIx, getMmConfigData, getMmMarketData, getMmReturnDataDecoder, getSetRfqSignerIx, getUpdateEventStateIx, getUpdateOracleIx, MARKET_MAKER_PROGRAM_ID, type EventId, type MarketId, type Sport, getWithdrawFromTokenAccountIx, ODDS_SCALE, getMmGetQuoteParlayIx } from 'spamm-market-maker-sdk';
-import { getCloseNettingAccountIx, getCreateNettingAccountIx, getEventStateData, getInitMmMintVaultIx, getMmEncumbranceData, getMmInfoData, getMmInfoPda, getRegisterMmIx, getNettingAccountData, getMmGetQuoteIx, getAddLineToNettingAccountIx, getRemoveLineFromNettingAccountIx, getMmLiabilityAtaBalance, getWithdrawFromLiabilityAccountIx, getMmTokenAtaBalance, getEventStatePda, getEventGameState, decodeGetParlayQuoteReturnWire, getGetParlayQuoteReturnWireDecoder, type RfqBetMessageInput, signRfqBetQuote, signRfqParlayQuote, type RfqParlayMessageInput, getMmConfigPda } from 'spamm-aggregator-sdk';
+import { getCloseNettingAccountIx, getCreateNettingAccountIx, getEventStateData, getInitMmMintVaultIx, getMmEncumbranceData, getMmInfoData, getMmInfoPda, getRegisterMmIx, getNettingAccountData, getMmGetQuoteIx, getMmLiabilityAtaBalance, getWithdrawFromLiabilityAccountIx, getMmTokenAtaBalance, getEventStatePda, getEventGameState, decodeGetParlayQuoteReturnWire, getGetParlayQuoteReturnWireDecoder, type RfqBetMessageInput, signRfqBetQuote, signRfqParlayQuote, type RfqParlayMessageInput, getMmConfigPda } from 'spamm-aggregator-sdk';
 import { loadKeypairSignerFromJsonFile } from './utils';
 import { createRpcClients, sendAndConfirmInstructions, simulateTransaction } from './txSend.ts';
 import { getU32Encoder, getU64Encoder, type Address } from '@solana/kit';
@@ -84,31 +84,6 @@ async function initEvent() {
 // getEventStateData(clients.rpc, MARKET_MAKER_PROGRAM_ID, eventId).then(console.log).catch(console.error);
 
 // getNettingAccountData(clients.rpc, MARKET_MAKER_PROGRAM_ID, eventId).then(console.log).catch(console.error);
-async function addLineToNettingAccount() {
-   const ix = await getAddLineToNettingAccountIx(
-      eventId,
-      operator,
-      mint,
-      1, 4, 
-      ADMIN_SIGNER.address, MARKET_MAKER_PROGRAM_ID, 
-   );
-   const txResult = await sendAndConfirmInstructions([ix], [ADMIN_SIGNER]);
-   console.log(txResult);
-}
-// addLineToNettingAccount().catch(console.error);
-
-async function removeLineFromNettingAccount() {
-   const ix = await getRemoveLineFromNettingAccountIx(
-      eventId,
-      operator,
-      mint,
-      1, 4, 
-      ADMIN_SIGNER.address, MARKET_MAKER_PROGRAM_ID, 
-   );
-   const txResult = await sendAndConfirmInstructions([ix], [ADMIN_SIGNER]);
-   console.log(txResult);
-}
-// removeLineFromNettingAccount().catch(console.error);
 
 async function closeNettingAccount() {
    const ix = await getCloseNettingAccountIx(eventId, operator, mint, ADMIN_SIGNER.address, MARKET_MAKER_PROGRAM_ID);
@@ -165,7 +140,6 @@ const marketId = {
    player,
    mkt,
    period,
-   isPregame: true,
    operator,
    mint,
 } as MarketId;
@@ -174,7 +148,6 @@ const marketIdSame = {
    player,
    mkt: 60,
    period,
-   isPregame: true,
    operator,
    mint,
 } as MarketId;

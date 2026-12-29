@@ -746,6 +746,7 @@ fn push_quarter_cuts(target_arr: &mut [i16; 2], len: &mut usize, q: i32, clamp_n
 
 /// Extract required Margin / Total cutpoints for a staircase-eligible market.
 /// Returns `None` if the market depends on individual team scores or is outside ScorelineLow/High.
+#[inline(always)]
 pub fn staircase_cuts_for_market(sport: u8, period: u8, player: u64, mkt: u16) -> Option<AxisCuts> {
    if player != 0
       || !matches!(
@@ -812,6 +813,7 @@ pub fn staircase_cuts_for_market(sport: u8, period: u8, player: u64, mkt: u16) -
 }
 
 /// Evaluate a staircase-eligible market from `(margin, total)` directly (no `h`/`a` parity required).
+#[inline(always)]
 pub fn evaluate_margin_total_market(
    mkt: u16,
    side: u8,
@@ -973,12 +975,14 @@ pub fn is_impossible_2d_box(
 #[inline(always)]
 pub fn find_cut(cuts: &[i16], len: usize, cut: i16) -> Result<usize, usize> {
    let mut lo = 0usize;
-   let mut hi = len;
+   let mut hi = core::cmp::min(len, cuts.len());
    while lo < hi {
-      let mid = lo + (hi - lo) / 2;
-      if cuts[mid] < cut {
+      let mid = (lo + hi) >> 1;
+      // SAFETY: `lo <= mid < hi <= cuts.len()`.
+      let v = unsafe { *cuts.get_unchecked(mid) };
+      if v < cut {
          lo = mid + 1;
-      } else if cuts[mid] > cut {
+      } else if v > cut {
          hi = mid;
       } else {
          return Ok(mid);
@@ -1366,7 +1370,7 @@ pub fn sgp_live_rollback_mod_profit(
          continue;
       }
       let num = acc
-         .checked_mul(leg.odds_scaled as u128)
+         .checked_mul(core::cmp::max(leg.odds_scaled as u128, ODDS_SCALE))
          .ok_or(ProgramError::ArithmeticOverflow)?;
       acc = num
          .checked_add(ODDS_SCALE - 1)

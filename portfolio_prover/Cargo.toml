@@ -2,7 +2,7 @@
 name = "portfolio_prover"
 version = "0.1.0"
 edition = "2021"
-license = "CC-BY-NC-4.0"
+license-file = "../LICENSE"
 description = "Off-chain Mode 1 portfolio netting prover, NV1L log indexer, and CLI daemon for SPAMM"
 
 [features]
@@ -51,3 +51,8 @@ solana-signature = { version = "3", optional = true }
 solana-signer = { version = "3", optional = true }
 solana-transaction = { version = "4", optional = true }
 solana-transaction-status-client-types = { version = "4.0, <4.4", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

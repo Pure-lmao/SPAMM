@@ -1,13 +1,13 @@
 //! Create the MM market-data PDA for one market: `["market_data", market_id_body, operator, mint]`.
 //!
-//! On-chain account layout: **`[u8 disc][u8 bump][u32 sequence LE][oracle_body padded to ≥12]`** —
-//! `get_quote` reads odds from `oracle_body` at offset **6** (2 or 3 × `u32` LE;
+//! On-chain account layout: **`[u8 disc][u8 bump][market_id (86 B)][u32 sequence LE][oracle_body padded to ≥12]`** —
+//! `get_quote` reads odds from `oracle_body` at offset **92** (2 or 3 × `u32` LE;
 //! `mkt` 1 or 5 is **home, away, draw**).
 //!
 //! Accounts **(5)**
 //! 0. `feepayer` (signer) — must match `admin` for `config_pda`
 //! 1. `config_pda` (readonly) — PDA `["config"]`
-//! 2. `mm_market_data_pda` (writable) — created; space `6 + max(oracle_body.len(), 12)`
+//! 2. `mm_market_data_pda` (writable) — created; space `92 + max(oracle_body.len(), 12)`
 //! 3. `rent_sysvar` (readonly)
 //! 4. `system_program` (readonly)
 //!
@@ -21,16 +21,22 @@ use pinocchio::{
    hint::unlikely,
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
+use pinocchio_system::ID as SYSTEM_ID;
 
 use crate::{
    constants::MM_MARKET_DATA_PDA_SEED,
-   mm_helpers::{find_market_data_pda, verify_mm_config_auth},
+   mm_helpers::{
+      MM_MARKET_DATA_BODY_OFFSET, MM_MARKET_DATA_SEQ_OFFSET,
+      find_market_data_pda, verify_mm_config_auth,
+   },
    state::InitMarketIxPayload,
 };
 use spamm_aggregator::{
-   helpers::{get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
-   state::{MM_MARKET_DATA_PDA_DISCRIMINATOR, market_id_pda_seed_parts},
+   helpers::{create_pda_account, get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
+   state::{
+      MM_MARKET_DATA_MARKET_ID_OFFSET, MM_MARKET_DATA_PDA_DISCRIMINATOR,
+      market_id_pda_seed_parts,
+   },
    writers::write_arbitrary_bytes_unchecked,
 };
 
@@ -56,7 +62,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    verify_mm_config_auth(feepayer, config_pda, program_id)?;
 
    if unlikely(
-      mm_market_data_pda.lamports() > 0 || mm_market_data_pda.data_len() > 0,
+      mm_market_data_pda.data_len() != 0 || !mm_market_data_pda.owned_by(&SYSTEM_ID),
    ) {
       log!("init_market: market data pda must be empty");
       return Err(ProgramError::InvalidAccountData);
@@ -69,17 +75,17 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    let body_len_usize = oracle_body.len();
-   let body_len: u64 = u64::try_from(body_len_usize).map_err(|_| {
-      log!("init_market: body length");
-      ProgramError::InvalidInstructionData
-   })?;
-   let stored_body_len: u64 = core::cmp::max(body_len, 12);
-   let oracle_space: u64 = 6u64
-      .checked_add(stored_body_len).ok_or(ProgramError::InvalidInstructionData)?;
+   let market_wire = market_id.as_bytes();
+   let padded_body_len = core::cmp::max(body_len_usize, 12);
+   let oracle_space: u64 = u64::try_from(
+      MM_MARKET_DATA_BODY_OFFSET
+         .checked_add(padded_body_len)
+         .ok_or(ProgramError::InvalidInstructionData)?,
+   )
+   .map_err(|_| ProgramError::InvalidInstructionData)?;
    log!("init_market: oracle space: {}", oracle_space);
    {
       let b = [bump];
-      let market_wire = market_id.as_bytes();
       let (body, operator, mint) = market_id_pda_seed_parts(&market_wire);
       let signer = [
          Seed::from(MM_MARKET_DATA_PDA_SEED),
@@ -89,29 +95,31 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
          Seed::from(&b as &[u8]),
       ];
       let signers = [Signer::from(&signer)];
-      CreateAccount {
-         from: feepayer,
-         to: mm_market_data_pda,
-         lamports: get_rent(rent_sysvar, oracle_space)?,
-         space: oracle_space,
-         owner: program_id,
-      }
-      .invoke_signed(&signers)?;
+      create_pda_account(
+         feepayer,
+         mm_market_data_pda,
+         get_rent(rent_sysvar, oracle_space)?,
+         oracle_space,
+         program_id,
+         &signers,
+      )?;
    }
    unsafe {
       let ptr = mm_market_data_pda.data_mut_ptr();
-      let header = [
-         MM_MARKET_DATA_PDA_DISCRIMINATOR,
-         bump,
-         0, 0, 0, 0, // u32 sequence LE = 0
-      ];
+      let header = [MM_MARKET_DATA_PDA_DISCRIMINATOR, bump];
       write_arbitrary_bytes_unchecked(ptr, 0, &header);
+      write_arbitrary_bytes_unchecked(ptr, MM_MARKET_DATA_MARKET_ID_OFFSET, &market_wire);
+      write_arbitrary_bytes_unchecked(ptr, MM_MARKET_DATA_SEQ_OFFSET, &[0u8; 4]);
       if body_len_usize > 0 {
-         write_arbitrary_bytes_unchecked(ptr, 6, &oracle_body);
+         write_arbitrary_bytes_unchecked(ptr, MM_MARKET_DATA_BODY_OFFSET, oracle_body);
       }
       if body_len_usize < 12 {
          let pad = [0u8; 12];
-         write_arbitrary_bytes_unchecked(ptr, 6 + body_len_usize, &pad[..12 - body_len_usize]);
+         write_arbitrary_bytes_unchecked(
+            ptr,
+            MM_MARKET_DATA_BODY_OFFSET + body_len_usize,
+            &pad[..12 - body_len_usize],
+         );
       }
    }
    Ok(())

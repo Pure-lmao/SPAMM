@@ -1,6 +1,6 @@
-//! Switch an `(mm, mint)` vault between Mode 0 (per-event grids/staircases) and Mode 1
-//! (portfolio streaming proofs). Allowed only when the vault has zero encumbrance,
-//! zero open Mode 1 reserved profit, zero open cashout tickets, and no active book.
+//! Switch an `(mm, mint)` vault between Mode 0 (per-event grids/staircases), Mode 1
+//! (portfolio streaming proofs), and Mode 2 (hybrid). Allowed only when the vault has zero
+//! encumbrance, zero open Mode 1 reserved profit, zero open cashout tickets, and no active book.
 //!
 //! Accounts (7):
 //! 0. `mm_admin` (signer)
@@ -11,7 +11,7 @@
 //! 5. `mint` (readonly)
 //! 6. `active_book_rows_pda` (readonly) — must be uninitialized when switching
 //!
-//! Data (1 byte): `portfolio_mode: u8` (`0` = grids/staircases, `1` = portfolio streaming).
+//! Data (1 byte): `portfolio_mode: u8` (`0` = grids/staircases, `1` = portfolio streaming, `2` = hybrid `PORTFOLIO_MODE_HYBRID`).
 
 use pinocchio::{
    AccountView, ProgramResult, address::address_eq, error::ProgramError, hint::unlikely,
@@ -25,7 +25,9 @@ use crate::{
       find_active_book_rows_pda, verify_config_pda, verify_mint, verify_mm_admin,
       verify_mm_encumbrance_pda, verify_mm_program_executable, verify_signer,
    },
-   state::{MmEncumbrancePdaData, PORTFOLIO_MODE_GRIDS, PORTFOLIO_MODE_STREAMING},
+   state::{
+      MmEncumbrancePdaData, PORTFOLIO_MODE_GRIDS, PORTFOLIO_MODE_HYBRID, PORTFOLIO_MODE_STREAMING,
+   },
 };
 
 pub const SET_VAULT_PORTFOLIO_MODE_IX_DISCRIMINATOR: u8 = 135;
@@ -49,7 +51,11 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::InvalidInstructionData);
    }
    let mode = data[0];
-   if unlikely(mode != PORTFOLIO_MODE_GRIDS && mode != PORTFOLIO_MODE_STREAMING) {
+   if unlikely(
+      mode != PORTFOLIO_MODE_GRIDS
+         && mode != PORTFOLIO_MODE_STREAMING
+         && mode != PORTFOLIO_MODE_HYBRID,
+   ) {
       log!("set_vault_portfolio_mode: invalid portfolio_mode");
       return Err(ProgramError::InvalidInstructionData);
    }
@@ -80,8 +86,9 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let mut raw = mm_encumbrance_pda.try_borrow_mut()?;
    let view = MmEncumbrancePdaData::view_checked_mut(raw.as_mut())?;
    if unlikely(
-      view.encumbrance() != 0
-         || view.open_total_payout() != 0
+      view.encumbrance_mode0() != 0
+         || view.encumbrance_mode1() != 0
+         || view.open_total_payout_mode1() != 0
          || view.open_cashout_tickets() != 0,
    ) {
       log!(

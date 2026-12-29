@@ -8,6 +8,7 @@ pub fn handler(ctx: Context<InitProgram>, admin: Pubkey, rfq_signer: Pubkey) -> 
       bump: ctx.bumps.config,
       admin,
       rfq_signer,
+      allow_rfq_without_pdas: false
    });
    Ok(())
 }

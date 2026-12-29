@@ -89,7 +89,7 @@ async function snapshotBalances(
       userUsdc,
       mmToken,
       mmLiab,
-      encumbrance: enc.encumbrance,
+      encumbrance: enc.encumbranceMode0 + enc.encumbranceMode1,
       openTotalPayout: enc.openTotalPayout,
       seq: enc.seq,
       verifiedSeq: enc.verifiedSeq,
@@ -123,7 +123,6 @@ async function main() {
       eventId: eventC,
       mkt: 199, // Basketball AH -0.5 / +0.5 (no push)
       period: 0,
-      isPregame: true,
       player: 0n,
       operator: marketOperator.address,
       mint: DEVNET_USDC_MINT,

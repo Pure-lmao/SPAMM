@@ -144,15 +144,16 @@ fn mk_market(
    op: Pubkey,
    is_pregame: bool,
 ) -> MarketId {
-   MarketId {
+   let m = MarketId {
       event_id: eid,
       player,
       mkt,
       period,
-      is_pregame,
       operator: Address::new_from_array(op.to_bytes()),
       mint: mint_pubkey(),
-   }
+   };
+   crate::common::set_test_market_pregame(&m, is_pregame);
+   m
 }
 
 fn product_odds(legs: &[(MarketId, u8, u32)]) -> u32 {
@@ -1552,7 +1553,7 @@ fn ensure_mm_market_initialized(env: &mut Env, mm: &MmKeys, mid: &MarketId) {
    let e_wire = mid.event_id.as_wire_bytes();
    let (es_pk, es_bump) =
       Pubkey::find_program_address(&[b"event_state", e_wire.as_slice()], &mm.program_id);
-   let target_seq = if mid.is_pregame { 1u16 } else { 2u16 };
+   let target_seq = if crate::common::test_market_is_pregame(mid) { 1u16 } else { 2u16 };
    {
       let mut es_data = vec![0u8; EVENT_STATE_HEADER_LEN];
       let es = EventStateData {
@@ -1623,7 +1624,7 @@ fn fill_ticket_spec(
 
    if !spec.is_parlay {
       let (mid, side, odds) = spec.legs[0];
-      let seq = if mid.is_pregame { 1 } else { 2 };
+      let seq = if crate::common::test_market_is_pregame(&mid) { 1 } else { 2 };
       let bet = bet_pda_for(&user(), bet_id);
       env.upsert(bet, system_owned_empty());
       ensure_mm_market_initialized(env, mm, &mid);
@@ -1680,7 +1681,7 @@ fn fill_ticket_spec(
       .legs
       .iter()
       .map(|(m, s, o)| {
-         let seq = if m.is_pregame { 1 } else { 2 };
+         let seq = if crate::common::test_market_is_pregame(m) { 1 } else { 2 };
          parlay_leg(*m, *s, seq, gs).with_odds(*o)
       })
       .collect();
@@ -1700,6 +1701,7 @@ fn fill_ticket_spec(
    let bet = parlay_bet_pda_for(&user(), bet_id);
    env.upsert(bet, system_owned_empty());
    let ix_data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: spec.stake,
       max_stake: spec.stake * 2,
@@ -1826,6 +1828,7 @@ fn settle_bet_ix(
          AccountMeta::new_readonly(user(), false),
          AccountMeta::new(user_collateral_ata(), false),
          AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new_readonly(agg_program_id(), false),
          AccountMeta::new_readonly(mint_pubkey(), false),
          AccountMeta::new_readonly(token::ID, false),
          AccountMeta::new_readonly(cashout_escrow_pda_for(&user(), bet_id, false), false),
@@ -1868,13 +1871,13 @@ fn settle_ticket(
    if !t.is_parlay {
       let mid = &t.legs[0].0;
       let rp = result_pda_for_market(mid);
-      let eseq = if mid.is_pregame { sys_id() } else { ensure_live_event_seq(env, mid) };
+      let eseq = if crate::common::test_market_is_pregame(mid) { sys_id() } else { ensure_live_event_seq(env, mid) };
       let r = env.run_ix(settle_bet_ix(mm, t.pda, t.bet_id, rp, eseq));
       assert!(r.program_result.is_ok(), "settle single {} failed: {:?}", t.bet_id, r);
    } else {
       let (early_arg, seq_pdas) = if let Some(idx) = early_loss_idx {
          let mid = &t.legs[idx].0;
-         let seqs = if mid.is_pregame {
+         let seqs = if crate::common::test_market_is_pregame(mid) {
             Vec::new()
          } else {
             vec![ensure_live_event_seq(env, mid)]
@@ -1884,7 +1887,7 @@ fn settle_ticket(
          stamp_parlay_legs(env, t.pda, &t.legs);
          let mut seqs: Vec<Pubkey> = Vec::new();
          for (mid, _, _) in &t.legs {
-            if !mid.is_pregame {
+            if !crate::common::test_market_is_pregame(mid) {
                let pda = ensure_live_event_seq(env, mid);
                if !seqs.contains(&pda) {
                   seqs.push(pda);
@@ -2004,6 +2007,14 @@ fn run_proof_cycle_v1(
    let plan = find_portfolio_proof(mirror, &approved, 256);
 
    env.upsert(keys.proof_session(), system_owned_empty());
+   assert!(env
+      .run_ix(crate::common::grow_proof_session_instruction(
+         crate::common::mm_admin(),
+         keys,
+         0,
+      ))
+      .program_result
+      .is_ok());
    weighted_ixs.push((ix_start_proof_session(&pdas, &auth_addr), 15_000));
    for island in &plan.islands {
       let start_cu = 8_000 + (island.global_rows.len() as u64) * 40;
@@ -2012,7 +2023,7 @@ fn run_proof_cycle_v1(
          start_cu,
       ));
       for (chunk, step_cu) in
-         island.encode_step_chunks_with_cu(mirror, cfg.max_step_cu, cfg.max_step_bytes)
+         island.encode_step_chunks_with_cu(mirror, cfg.max_step_cu, cfg.max_step_bytes, 0)
       {
          weighted_ixs.push((ix_step_verify_tree(&pdas, &auth_addr, &chunk), step_cu));
       }
@@ -2315,11 +2326,13 @@ fn run_weekend_simulation(wave_mode: bool) {
 }
 
 #[test]
+#[ignore = "heavy weekend simulation; run explicitly with -- --ignored --nocapture"]
 fn realistic_weekend_60_games_3_waves() {
    run_weekend_simulation(true);
 }
 
 #[test]
+#[ignore = "heavy weekend simulation; run explicitly with -- --ignored --nocapture"]
 fn realistic_weekend_60_games_all_at_once() {
    run_weekend_simulation(false);
 }

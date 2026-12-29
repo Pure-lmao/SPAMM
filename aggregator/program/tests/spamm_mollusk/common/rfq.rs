@@ -231,6 +231,7 @@ pub fn sign_rfq_parlay_quote_with_salt(
       &mut message,
       &user_addr,
       bet_id,
+      false,
       num_legs,
       legs,
       max_stake,
@@ -351,6 +352,7 @@ pub fn sign_rfq_cashout_parlay_quote_with_salt(
       orig_payout,
       orig_timestamp,
       &mm_program,
+      false,
       num_legs,
       legs,
    )

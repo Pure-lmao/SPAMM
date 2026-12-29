@@ -16,9 +16,8 @@ use zeropod::Layout;
 use super::derive_pdas::{
    derive_active_book_legs_pda, derive_active_book_rows_pda, derive_bet_pda,
    derive_cashout_parlay_pda, derive_cashout_pda, derive_delta_stage_pda, derive_encumbrance_pda,
-   derive_event_state_pda,
-   derive_mm_config_pda, derive_mm_info_pda, derive_mm_market_data_pda, derive_netting_pda,
-   derive_parlay_pda, derive_proof_session_pda,
+   derive_mm_config_pda, derive_mm_info_pda, derive_netting_pda,
+   derive_parlay_pda, derive_proof_session_pda, find_event_state_pda, find_mm_market_data_pda,
 };
 use crate::{
    constants::{
@@ -94,7 +93,12 @@ pub fn verify_bet_pda_address(
 
 /// Existing single-bet ticket PDA: one `derive_bet_pda` with the stored bump.
 #[inline(always)]
-pub fn verify_bet_pda(pda: &AccountView, owner: &Address, bet_id: u64, bump: u8) -> ProgramResult {
+pub fn verify_bet_pda(
+   pda: &AccountView,
+   owner: &Address,
+   bet_id: u64,
+   bump: u8,
+) -> ProgramResult {
    verify_bet_pda_address(pda.address(), owner, bet_id, bump)
 }
 
@@ -255,6 +259,15 @@ pub fn verify_associated_token_program(associated_token_program: &AccountView) -
 }
 
 #[inline(always)]
+pub fn verify_self_program(aggregator_program: &AccountView) -> ProgramResult {
+   if unlikely(!address_eq(aggregator_program.address(), &ID)) {
+      log!("verify_self_program: must be the aggregator program");
+      return Err(ProgramError::IncorrectProgramId);
+   }
+   Ok(())
+}
+
+#[inline(always)]
 pub fn verify_system_program(system_program: &AccountView) -> ProgramResult {
    if unlikely(!address_eq(system_program.address(), &SYSTEM_ID)) {
       log!("verify_system_program: system program must be the system program");
@@ -305,16 +318,34 @@ pub fn verify_mm_market_data_pda(
    }
 
    let data = unsafe {
-      core::slice::from_raw_parts(mm_market_data_pda.data_ptr(), mm_market_data_pda.data_len())
+      core::slice::from_raw_parts(mm_market_data_pda.data_ptr(), MM_MARKET_DATA_PDA_MIN_LEN)
    };
    if unlikely(data[0] != MM_MARKET_DATA_PDA_DISCRIMINATOR) {
       return false;
    }
-   let Ok(bump) = MmMarketDataPdaData::read_bump(data) else {
-      return false;
-   };
-   let expected_pda = derive_mm_market_data_pda(mm_program_account.address(), market_wire, bump);
+   MmMarketDataPdaData::market_id_matches(data, market_wire)
+}
 
+/// Allows either `SYSTEM_ID` placeholder or the market data PDA (which need not exist).
+pub fn verify_mm_market_data_pda_or_placeholder(
+   mm_market_data_pda: &AccountView,
+   mm_program_account: &AccountView,
+   market_wire: &[u8; MARKET_ID_LEN],
+) -> bool {
+   if address_eq(mm_market_data_pda.address(), &SYSTEM_ID) {
+      return true;
+   }
+   if mm_market_data_pda.owned_by(mm_program_account.address())
+      && mm_market_data_pda.data_len() >= MM_MARKET_DATA_PDA_MIN_LEN
+   {
+      let data = unsafe {
+         core::slice::from_raw_parts(mm_market_data_pda.data_ptr(), MM_MARKET_DATA_PDA_MIN_LEN)
+      };
+      if data[0] == MM_MARKET_DATA_PDA_DISCRIMINATOR {
+         return MmMarketDataPdaData::market_id_matches(data, market_wire);
+      }
+   }
+   let (expected_pda, _) = find_mm_market_data_pda(mm_program_account.address(), market_wire);
    address_eq(mm_market_data_pda.address(), &expected_pda)
 }
 
@@ -383,6 +414,79 @@ pub fn verify_token_account(
       }
    }
    Ok(true)
+}
+
+/// Same SPL checks as `verify_token_account`, but verifies canonical ATA via `address_eq` against
+/// a pre-verified `expected_ata` stored on a program-owned PDA (saves ~3,000 CU vs `find_program_address`).
+#[inline(always)]
+pub fn verify_token_account_expected_ata(
+   throw_error: bool,
+   token_account: &AccountView,
+   owner: &AccountView,
+   mint: &AccountView,
+   token_program: &AccountView,
+   expected_ata: &Address,
+) -> Result<bool, ProgramError> {
+   if !verify_token_account(throw_error, token_account, owner, mint, token_program, false)? {
+      return Ok(false);
+   }
+   if unlikely(!address_eq(token_account.address(), expected_ata)) {
+      if throw_error {
+         log!("verify_token_account_expected_ata: token account is not the canonical ata");
+         return Err(ProgramError::InvalidAccountData);
+      }
+      return Ok(false);
+   }
+   Ok(true)
+}
+
+/// Verify `mm_token_account` against the canonical ATA cached on `mm_encumbrance_pda`.
+/// Caller must have already verified `mm_encumbrance_pda`.
+#[inline(always)]
+pub fn verify_vault_mm_token_account(
+   throw_error: bool,
+   mm_token_account: &AccountView,
+   mm_config_pda: &AccountView,
+   mm_encumbrance_pda: &AccountView,
+   mint: &AccountView,
+   token_program: &AccountView,
+) -> Result<bool, ProgramError> {
+   let expected = {
+      let raw = mm_encumbrance_pda.try_borrow()?;
+      *MmEncumbrancePdaData::view_checked(raw.as_ref())?.mm_token_account()
+   };
+   verify_token_account_expected_ata(
+      throw_error,
+      mm_token_account,
+      mm_config_pda,
+      mint,
+      token_program,
+      &expected,
+   )
+}
+
+/// Verify `mm_liability_token_account` against the canonical ATA cached on `mm_encumbrance_pda`.
+/// Caller must have already verified `mm_encumbrance_pda`.
+#[inline(always)]
+pub fn verify_vault_liability_ata(
+   throw_error: bool,
+   mm_liability_token_account: &AccountView,
+   mm_encumbrance_pda: &AccountView,
+   mint: &AccountView,
+   token_program: &AccountView,
+) -> Result<bool, ProgramError> {
+   let expected = {
+      let raw = mm_encumbrance_pda.try_borrow()?;
+      *MmEncumbrancePdaData::view_checked(raw.as_ref())?.mm_liability_ata()
+   };
+   verify_token_account_expected_ata(
+      throw_error,
+      mm_liability_token_account,
+      mm_encumbrance_pda,
+      mint,
+      token_program,
+      &expected,
+   )
 }
 
 /// Verify a canonical SPL Token ATA against a known `mint` address (no `mint` or `token_program` account needed).
@@ -601,26 +705,18 @@ pub fn verify_event_state(
       );
       return false;
    }
-   let data = unsafe { core::slice::from_raw_parts(ptr, event_state_pda.data_len()) };
-   let Ok(bump) = EventStateData::read_bump(data) else {
+   let data = unsafe { core::slice::from_raw_parts(ptr, EVENT_STATE_HEADER_LEN) };
+   if unlikely(!EventStateData::event_id_matches(data, event_id_wire)) {
+      #[cfg(feature = "log")]
+      log!("verify_event_state: fail event_id mismatch");
       return false;
-   };
+   }
    let Ok(stored_sequence) = EventStateData::read_sequence(data) else {
       return false;
    };
    let Ok(stored_game) = EventStateData::read_game_state_u64(data) else {
       return false;
    };
-
-   let expected_pda = derive_event_state_pda(mm_program_account.address(), event_id_wire, bump);
-   if unlikely(!address_eq(event_state_pda.address(), &expected_pda)) {
-      #[cfg(feature = "log")]
-      log!(
-         "verify_event_state: fail pda bump={} (derive_address != account key)",
-         bump as u64
-      );
-      return false;
-   }
 
    if unlikely(stored_sequence != event_state_sequence) {
       #[cfg(feature = "log")]
@@ -643,6 +739,29 @@ pub fn verify_event_state(
    }
 
    true
+}
+
+/// Allows either `SYSTEM_ID` placeholder or the derived event state PDA (which need not exist).
+pub fn verify_event_state_or_placeholder(
+   event_state_pda: &AccountView,
+   mm_program_account: &AccountView,
+   event_id_wire: &[u8; EventId::WIRE_SIZE],
+) -> bool {
+   if address_eq(event_state_pda.address(), &SYSTEM_ID) {
+      return true;
+   }
+   if event_state_pda.owned_by(mm_program_account.address())
+      && event_state_pda.data_len() >= EVENT_STATE_HEADER_LEN
+   {
+      let ptr = event_state_pda.data_ptr();
+      let disc = unsafe { read_u8_unchecked(ptr, 0) };
+      if disc == EVENT_STATE_DISCRIMINATOR {
+         let data = unsafe { core::slice::from_raw_parts(ptr, EVENT_STATE_HEADER_LEN) };
+         return EventStateData::event_id_matches(data, event_id_wire);
+      }
+   }
+   let (expected_pda, _) = find_event_state_pda(mm_program_account.address(), event_id_wire);
+   address_eq(event_state_pda.address(), &expected_pda)
 }
 
 pub fn verify_mm_config_pda(mm_config_pda: &AccountView, mm_program_account: &AccountView) -> bool {
@@ -722,7 +841,7 @@ pub fn verify_mm_encumbrance_pda_for_address(
       return None;
    }
 
-   if unlikely(mm_encumbrance_pda.data_len() != MM_ENCUMBRANCE_PDA_LEN) {
+   if unlikely(mm_encumbrance_pda.data_len() < MM_ENCUMBRANCE_PDA_LEN) {
       #[cfg(feature = "log")]
       log!("verify_mm_encumbrance_pda: encumbrance pda data length is invalid");
       return None;

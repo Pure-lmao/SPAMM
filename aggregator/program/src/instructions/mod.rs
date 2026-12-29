@@ -18,13 +18,15 @@ pub use grading::*;
 pub use netting::*;
 pub use portfolio::{
    ABORT_DELTA_STAGE_IX_DISCRIMINATOR, ABORT_PROOF_SESSION_IX_DISCRIMINATOR,
-   APPLY_LOG_DELTA_IX_DISCRIMINATOR, CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR,
+   APPLY_LOG_DELTA_IX_DISCRIMINATOR, CACHE_LAST_ISLAND_IX_DISCRIMINATOR,
+   CARRY_CLEAN_ISLANDS_IX_DISCRIMINATOR, CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR,
    CLOSE_PROOF_SESSION_IX_DISCRIMINATOR, COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR,
-   COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR, FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR,
-   GROW_ACTIVE_BOOK_IX_DISCRIMINATOR, GROW_PROOF_SESSION_IX_DISCRIMINATOR,
-   SNAPSHOT_PORTFOLIO_IX_DISCRIMINATOR, STAGE_LOG_DELTA_IX_DISCRIMINATOR,
-   START_ISLAND_IX_DISCRIMINATOR, START_PROOF_SESSION_IX_DISCRIMINATOR,
-   STEP_VERIFY_TREE_IX_DISCRIMINATOR,
+   COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR, EMIT_MODE1_LOG_IX_DISCRIMINATOR,
+   FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR, GROW_ACTIVE_BOOK_IX_DISCRIMINATOR,
+   GROW_MODE1_LOG_BUF_IX_DISCRIMINATOR, GROW_PROOF_SESSION_IX_DISCRIMINATOR,
+   SNAPSHOT_PORTFOLIO_IX_DISCRIMINATOR,
+   STAGE_LOG_DELTA_IX_DISCRIMINATOR, START_ISLAND_IX_DISCRIMINATOR,
+   START_PROOF_SESSION_IX_DISCRIMINATOR, STEP_VERIFY_TREE_IX_DISCRIMINATOR,
 };
 pub use promo::*;
 pub use proxy::*;
@@ -44,7 +46,7 @@ pub use crate::state::{
 #[inline(never)]
 pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResult {
    match d {
-      // set up - 0-7
+      // set up - 0-9
       INIT_PROGRAM_IX_DISCRIMINATOR => admin::init_program::process(accounts, data),
       CHANGE_CONFIG_STATUS_IX_DISCRIMINATOR => admin::change_config_status::process(accounts, data),
       REGISTER_MM_IX_DISCRIMINATOR => admin::register_mm::process(accounts, data),
@@ -58,6 +60,7 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
       SET_LIVE_ROLLBACK_BUCKET_SECS_IX_DISCRIMINATOR => {
          admin::set_live_rollback_bucket_secs::process(accounts, data)
       }
+      TRANSFER_AUTHORITY_IX_DISCRIMINATOR => admin::transfer_authority::process(accounts, data),
 
       // bets - 10-13
       FILL_BET_IX_DISCRIMINATOR => fill::fill_bet::process(accounts, data),
@@ -113,11 +116,14 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
          settle::settle_boosted_parlay::process(accounts, data)
       }
 
-      // Mode 0 netting PDA & vault admin - 130-131, 133-138
+      // Mode 0 netting PDA & vault admin - 130-131, 133-139
       CREATE_NETTING_ACCOUNT_IX_DISCRIMINATOR => {
          netting::create_netting_account::process(accounts, data)
       }
       CRANK_LIVE_NETTING_IX_DISCRIMINATOR => netting::crank_live_netting::process(accounts, data),
+      SET_NETTING_ROUTE_FREEZE_IX_DISCRIMINATOR => {
+         netting::set_netting_route_freeze::process(accounts, data)
+      }
       CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR => {
          netting::close_netting_account::process(accounts, data)
       }
@@ -132,8 +138,11 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
          portfolio::active_book::process_compact(accounts, data)
       }
       CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR => portfolio::active_book::process_close(accounts, data),
+      GROW_MODE1_LOG_BUF_IX_DISCRIMINATOR => {
+         portfolio::active_book::process_grow_log_buf(accounts, data)
+      }
 
-      // Mode 1 streaming proofs - 140-146
+      // Mode 1 streaming proofs & migrations - 140-149, 151-152, 156-159
       SNAPSHOT_PORTFOLIO_IX_DISCRIMINATOR => {
          portfolio::snapshot_and_delta::process_snapshot(accounts, data)
       }
@@ -168,10 +177,31 @@ pub fn dispatch(d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResu
       CLOSE_PROOF_SESSION_IX_DISCRIMINATOR => {
          portfolio::proof_session::process_close_session(accounts, data)
       }
+      MIGRATE_BET_MODE0_TO_MODE1_IX_DISCRIMINATOR => {
+         netting::migrate_ticket::process_bet_mode0_to_mode1(accounts, data)
+      }
+      MIGRATE_BET_MODE1_TO_MODE0_IX_DISCRIMINATOR => {
+         netting::migrate_ticket::process_bet_mode1_to_mode0(accounts, data)
+      }
+      MIGRATE_PARLAY_MODE0_TO_MODE1_IX_DISCRIMINATOR => {
+         netting::migrate_ticket::process_parlay_mode0_to_mode1(accounts, data)
+      }
+      MIGRATE_PARLAY_MODE1_TO_MODE0_IX_DISCRIMINATOR => {
+         netting::migrate_ticket::process_parlay_mode1_to_mode0(accounts, data)
+      }
 
       // liability account - 150
       WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR => {
          admin::withdraw_from_liability_account::process(accounts, data)
+      }
+      // Mode 1 self-CPI event emission - 153
+      EMIT_MODE1_LOG_IX_DISCRIMINATOR => portfolio::emit_mode1_log::process(accounts, data),
+      // Mode 1 incremental dirty-island caching - 154-155
+      CARRY_CLEAN_ISLANDS_IX_DISCRIMINATOR => {
+         portfolio::proof_session::process_carry_clean_islands(accounts, data)
+      }
+      CACHE_LAST_ISLAND_IX_DISCRIMINATOR => {
+         portfolio::proof_session::process_cache_last_island(accounts, data)
       }
 
       // promo issuer admin - 160-168

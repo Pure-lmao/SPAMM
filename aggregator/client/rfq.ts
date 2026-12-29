@@ -68,7 +68,6 @@ const marketId = {
    },
    mkt: 1,
    period: 1,
-   isPregame: true,
    player: 0n,
    operator: "BqQKZKbnYMpmQEtoCjvaDVTdhfpbaCQuBiSngNKu6YQW" as Address,
    mint: "Gh9ZwEmdLJ8DscKNTkTqPbNwLNNBjuSzaG9Vp2KGtKJr" as Address,
@@ -81,7 +80,6 @@ const marketId2 = {
    },
    mkt: 1,
    period: 1,
-   isPregame: true,
    player: 0n,
    operator: "BqQKZKbnYMpmQEtoCjvaDVTdhfpbaCQuBiSngNKu6YQW" as Address,
    mint: "Gh9ZwEmdLJ8DscKNTkTqPbNwLNNBjuSzaG9Vp2KGtKJr" as Address,
@@ -93,7 +91,7 @@ const amount = 5n * 10n ** 6n;
 const maxStake = 50n * 10n ** 6n;
 const oddsScaled = 20_000n; // 2.0x
 /** Unix seconds; far future for manual testing. */
-const offerExpiry = Math.floor(Date.now() / 1000) + 3600;
+const offerExpiry = BigInt(Math.floor(Date.now() / 1000) + 3600);
 
 const legOdds = 20_000n;
 
@@ -143,7 +141,7 @@ export async function makeSignedBetQuote(params?: {
    amount?: bigint;
    maxStake?: bigint;
    oddsScaled?: bigint;
-   offerExpiry?: number;
+   offerExpiry?: bigint | number;
    mmProgram?: Address;
 }): Promise<FillRfqBetIxData> {
    const mmProgram = params?.mmProgram ?? DumbMarketMaker;
@@ -157,7 +155,7 @@ export async function makeSignedBetQuote(params?: {
       side,
       maxStake: params?.maxStake ?? maxStake,
       oddsScaled: params?.oddsScaled ?? oddsScaled,
-      offerExpiry: params?.offerExpiry ?? offerExpiry,
+      offerExpiry: BigInt(params?.offerExpiry ?? offerExpiry),
       makerSalt: newRfqMakerSalt(),
       mmProgramId: mmProgram,
       amount: params?.amount ?? amount,
@@ -174,8 +172,9 @@ export async function makeSignedParlayQuote(params?: {
    amount?: bigint;
    maxStake?: bigint;
    oddsScaled?: bigint;
-   offerExpiry?: number;
+   offerExpiry?: bigint | number;
    mmProgram?: Address;
+   isNegated?: boolean;
 }): Promise<FillRfqParlayIxData> {
    const mmProgram = params?.mmProgram ?? DumbMarketMaker;
    const combinedOdds = params?.oddsScaled ?? combinedParlayOdds(legOdds, legs.length);
@@ -183,11 +182,12 @@ export async function makeSignedParlayQuote(params?: {
       networkDomain: RFQ_NETWORK_DOMAIN,
       user: params?.user ?? USER_SIGNER.address,
       betId: params?.betId ?? betId,
+      isNegated: params?.isNegated ?? false,
       numLegs: legs.length,
       legs,
       maxStake: params?.maxStake ?? maxStake,
       oddsScaled: combinedOdds,
-      offerExpiry: params?.offerExpiry ?? offerExpiry,
+      offerExpiry: BigInt(params?.offerExpiry ?? offerExpiry),
       makerSalt: newRfqMakerSalt(),
       mmProgramId: mmProgram,
       amount: params?.amount ?? amount,
@@ -277,6 +277,7 @@ export function defaultLocalRfqRequest(
       user: overrides?.user ?? USER_SIGNER.address,
       betId: (overrides?.betId ?? betId).toString(),
       amount: (overrides?.amount ?? amount).toString(),
+      isNegated: false,
       selections: [{
          marketId: marketIdToJson(marketId),
          side,

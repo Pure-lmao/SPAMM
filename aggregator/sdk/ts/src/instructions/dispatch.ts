@@ -1,15 +1,17 @@
 import {
    type Address,
-   type Instruction
+   type Instruction,
 } from '@solana/kit';
 import {
-} from '../constants.js';
+} from '../constants';
 import {
    NettingKind,
    type BetAccountData,
+   type CarryCleanIslandsIxData,
    type CashoutAccountData,
    type CashoutEscrowAccountData,
    type CashoutParlayAccountData,
+   type CloseOldResultTarget,
    type DeltaOp,
    type EventId,
    type FillBetIxData,
@@ -30,9 +32,10 @@ import {
    type PostMarketResultIxData,
    type StartIslandIxData,
    type TreeOp,
-} from '../types.js';
+} from '../types';
 
-import { type FrontendAccount } from './shared.js';
+import type { NetworkOrProgramId } from '../network';
+import { type FrontendAccount } from './shared';
 import {
    getChangeConfigStatusIx,
    getCloseMmMintVaultIx,
@@ -47,9 +50,10 @@ import {
    getSetMmBlacklistIx,
    getSetNettingOperatorApprovedIx,
    getSetVaultPortfolioModeIx,
+   getTransferAuthorityIx,
    getWithdrawFromLiabilityAccountIx,
    getWriteArbitraryDataIx,
-} from './admin.js';
+} from './admin';
 import {
    getClosePromoIssuerAtaIx,
    getCreatePromoIssuerAtaIx,
@@ -60,7 +64,7 @@ import {
    getRevokeBoostIx,
    getRevokeFreebetIx,
    getWithdrawFreebetFundsIx,
-} from './promo.js';
+} from './promo';
 import {
    getBoostedFillBetIx,
    getBoostedFillParlayIx,
@@ -74,7 +78,7 @@ import {
    getFreebetFillParlayIx,
    getFreebetFillRfqBetIx,
    getFreebetFillRfqParlayIx,
-} from './fill.js';
+} from './fill';
 import {
    getClaimCashoutEscrowIx,
    getFillCashoutIx,
@@ -84,14 +88,14 @@ import {
    getRevertCashoutIx,
    getSettleCashoutIx,
    getSettleCashoutParlayIx,
-} from './cashout.js';
+} from './cashout';
 import {
    getGetCashoutQuoteProxyIx,
    getGetMarketQuotesProxyIx,
    getGetParlayCashoutQuoteProxyIx,
    getGetParlayQuoteProxyIx,
    getGetQuoteProxyIx,
-} from './proxy.js';
+} from './proxy';
 import {
    getApplyResultsToParlayIx,
    getCloseOldResultIx,
@@ -99,7 +103,7 @@ import {
    getPostEventSeqIx,
    getPostMarketResultIx,
    getRollbackBetIx,
-} from './grading.js';
+} from './grading';
 import {
    getSettleBetIx,
    getSettleBoostedBetIx,
@@ -107,32 +111,44 @@ import {
    getSettleFreebetIx,
    getSettleFreebetParlayIx,
    getSettleParlayIx,
-} from './settle.js';
+} from './settle';
 import {
    getCloseNettingAccountIx,
    getCrankLiveNettingIx,
    getCreateNettingAccountIx,
-} from './netting.js';
+   getMigrateBetMode0ToMode1Ix,
+   getMigrateBetMode1ToMode0Ix,
+   getMigrateParlayMode0ToMode1Ix,
+   getMigrateParlayMode1ToMode0Ix,
+   getSetNettingRouteFreezeIx,
+} from './netting';
 import {
+   getAbortDeltaStageIx,
    getAbortProofSessionIx,
    getApplyLogDeltaIx,
+   getCacheLastIslandIx,
+   getCarryCleanIslandsIx,
    getCloseActiveBookIx,
    getCloseProofSessionIx,
+   getCommitStagedDeltasIx,
    getCompactActiveBookIx,
    getFinalizeProofSessionIx,
    getGrowActiveBookIx,
+   getGrowMode1LogBufIx,
    getGrowProofSessionIx,
    getSnapshotPortfolioIx,
+   getStageLogDeltaIx,
    getStartIslandIx,
    getStartProofSessionIx,
    getStepVerifyTreeIx,
-} from './portfolio.js';
+} from './portfolio';
 
 export type AggregatorInstructionInput =
    | { kind: 'initProgram'; admin: Address }
    | { kind: 'changeConfigStatus'; status: 0 | 1; admin: Address }
    | { kind: 'setLiveCashoutDelay'; liveCashoutDelay: number; admin: Address }
    | { kind: 'setLiveRollbackBucketSecs'; liveRollbackBucketSecs: number; admin: Address }
+   | { kind: 'transferAuthority'; authority: Address; newAuthority: Address }
    | { kind: 'registerMm'; mmAdmin: Address; mmProgram: Address }
    | {
         kind: 'deregisterMm';
@@ -184,6 +200,7 @@ export type AggregatorInstructionInput =
         mmProgram: Address;
         hasActiveNetting: boolean;
         frontend?: FrontendAccount;
+        allowRfqWithoutPdas?: boolean;
      }
    | {
         kind: 'fillRfqParlay';
@@ -226,6 +243,7 @@ export type AggregatorInstructionInput =
         mmProgram: Address;
         hasActiveNetting: boolean;
         frontend?: FrontendAccount;
+        allowRfqWithoutPdas?: boolean;
      }
    | {
         kind: 'freebetFillRfqParlay';
@@ -270,6 +288,7 @@ export type AggregatorInstructionInput =
         mmProgram: Address;
         hasActiveNetting: boolean;
         frontend?: FrontendAccount;
+        allowRfqWithoutPdas?: boolean;
      }
    | {
         kind: 'boostedFillRfqParlay';
@@ -309,6 +328,7 @@ export type AggregatorInstructionInput =
         marketId: MarketId;
         mmProgram: Address;
         frontend?: FrontendAccount;
+        allowRfqWithoutPdas?: boolean;
      }
    | {
         kind: 'fillRfqParlayCashout';
@@ -325,8 +345,17 @@ export type AggregatorInstructionInput =
         escrow: CashoutEscrowAccountData;
         ticket: Pick<BetAccountData, 'feepayer'> | Pick<ParlayBetAccountData, 'feepayer'>;
         mint: Address;
+        mmNettingPda?: Address;
+        eventSeqPdas?: readonly Address[];
      }
-   | { kind: 'revertCashout'; feepayer: Address; escrow: CashoutEscrowAccountData; mint: Address }
+   | {
+        kind: 'revertCashout';
+        feepayer: Address;
+        escrow: CashoutEscrowAccountData;
+        mint: Address;
+        eventSeqPda?: Address;
+        fillers?: readonly { mmProgram: Address; mint: Address; nettingPda?: Address }[];
+     }
    | {
         kind: 'getMarketQuotesProxy';
         quote: FillBetIxData;
@@ -373,6 +402,7 @@ export type AggregatorInstructionInput =
         ticketAccount: Address;
         legIndices?: Uint8Array;
         fillers?: readonly { mmProgram: Address; mint: Address; nettingPda?: Address }[];
+        escrowPda?: Address;
      }
    | {
         kind: 'applyResultsToParlay';
@@ -380,7 +410,12 @@ export type AggregatorInstructionInput =
         legIndices: Uint8Array;
         resultPdas: readonly Address[];
      }
-   | { kind: 'closeOldResult'; authority: Address; resultPda: Address }
+   | {
+        kind: 'closeOldResult';
+        operator: Address;
+        resultPda: Address;
+        target: CloseOldResultTarget;
+     }
    | { kind: 'settleBet'; bet: BetAccountData; signer: Address; betPda: Address }
    | {
         kind: 'settleParlay';
@@ -448,6 +483,54 @@ export type AggregatorInstructionInput =
         fillers: readonly { mmProgram: Address; mint: Address; nettingPda: Address }[];
      }
    | {
+        kind: 'setNettingRouteFreeze';
+        eventId: EventId;
+        period: number;
+        operator: Address;
+        mint: Address;
+        frozen: boolean;
+        authority: Address;
+        mmProgram: Address;
+     }
+   | {
+        kind: 'migrateBetMode0ToMode1';
+        authority: Address;
+        mmProgram: Address;
+        ticketAccount: Address;
+        cashoutEscrowPda: Address;
+        nettingPda: Address;
+        mint: Address;
+        fillerIndex: number;
+     }
+   | {
+        kind: 'migrateBetMode1ToMode0';
+        authority: Address;
+        mmProgram: Address;
+        ticketAccount: Address;
+        cashoutEscrowPda: Address;
+        nettingPda: Address;
+        mint: Address;
+        fillerIndex: number;
+     }
+   | {
+        kind: 'migrateParlayMode0ToMode1';
+        authority: Address;
+        mmProgram: Address;
+        ticketAccount: Address;
+        cashoutEscrowPda: Address;
+        nettingPda: Address;
+        mint: Address;
+     }
+   | {
+        kind: 'migrateParlayMode1ToMode0';
+        authority: Address;
+        mmProgram: Address;
+        ticketAccount: Address;
+        cashoutEscrowPda: Address;
+        nettingPda: Address;
+        mint: Address;
+     }
+   | {
         kind: 'closeNettingAccount';
         eventId: EventId;
         period: number;
@@ -467,7 +550,14 @@ export type AggregatorInstructionInput =
         mmAdmin: Address;
         mmProgram: Address;
         mint: Address;
-        portfolioMode: 0 | 1;
+        portfolioMode: 0 | 1 | 2;
+     }
+   | {
+        kind: 'growMode1LogBuf';
+        payer: Address;
+        mmProgram: Address;
+        mint: Address;
+        addBytes: number;
      }
    | {
         kind: 'growActiveBook';
@@ -476,7 +566,15 @@ export type AggregatorInstructionInput =
         mint: Address;
         data: GrowActiveBookIxData;
      }
-   | { kind: 'compactActiveBook'; authority: Address; mmProgram: Address; mint: Address }
+   | {
+        kind: 'compactActiveBook';
+        authority: Address;
+        rentRecipient: Address;
+        mmProgram: Address;
+        mint: Address;
+        maxRows?: number;
+        maxLegs?: number;
+     }
    | {
         kind: 'closeActiveBook';
         authority: Address;
@@ -513,9 +611,32 @@ export type AggregatorInstructionInput =
         payer: Address;
         mmProgram: Address;
         mint: Address;
+        maxRows?: number;
      }
    | {
         kind: 'abortProofSession';
+        authority: Address;
+        payer: Address;
+        mmProgram: Address;
+        mint: Address;
+     }
+   | {
+        kind: 'stageLogDelta';
+        payer: Address;
+        mmProgram: Address;
+        mint: Address;
+        ops: readonly DeltaOp[];
+     }
+   | {
+        kind: 'commitStagedDeltas';
+        authority: Address;
+        payer: Address;
+        mmProgram: Address;
+        mint: Address;
+        maxOps?: number;
+     }
+   | {
+        kind: 'abortDeltaStage';
         authority: Address;
         payer: Address;
         mmProgram: Address;
@@ -534,6 +655,20 @@ export type AggregatorInstructionInput =
         rentRecipient: Address;
         mmProgram: Address;
         mint: Address;
+     }
+   | {
+        kind: 'carryCleanIslands';
+        authority: Address;
+        mmProgram: Address;
+        mint: Address;
+        data: CarryCleanIslandsIxData;
+     }
+   | {
+        kind: 'cacheLastIsland';
+        authority: Address;
+        mmProgram: Address;
+        mint: Address;
+        slot?: number;
      }
    | {
         kind: 'setMmBlacklist';
@@ -558,47 +693,91 @@ export type AggregatorInstructionKind = AggregatorInstructionInput['kind'];
  */
 export async function getInstructionIx(
    input: AggregatorInstructionInput,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    switch (input.kind) {
       case 'initProgram':
-         return getInitProgramIx(input.admin);
+         return getInitProgramIx(input.admin, networkOrProgramId);
       case 'changeConfigStatus':
-         return getChangeConfigStatusIx(input.admin, input.status);
+         return getChangeConfigStatusIx(input.admin, input.status, networkOrProgramId);
       case 'setLiveCashoutDelay':
-         return getSetLiveCashoutDelayIx(input.admin, input.liveCashoutDelay);
+         return getSetLiveCashoutDelayIx(
+            input.admin,
+            input.liveCashoutDelay,
+            networkOrProgramId,
+         );
       case 'setLiveRollbackBucketSecs':
-         return getSetLiveRollbackBucketSecsIx(input.admin, input.liveRollbackBucketSecs);
+         return getSetLiveRollbackBucketSecsIx(
+            input.admin,
+            input.liveRollbackBucketSecs,
+            networkOrProgramId,
+         );
+      case 'transferAuthority':
+         return getTransferAuthorityIx(
+            input.authority,
+            input.newAuthority,
+            networkOrProgramId,
+         );
       case 'registerMm':
-         return getRegisterMmIx(input.mmAdmin, input.mmProgram);
+         return getRegisterMmIx(input.mmAdmin, input.mmProgram, networkOrProgramId);
       case 'deregisterMm':
          return getDeregisterMmIx(
             input.aggregatorAdmin,
             input.mmAdmin,
             input.mmProgram,
             input.signer,
+            networkOrProgramId,
          );
       case 'initMmMintVault':
-         return getInitMmMintVaultIx(input.mmAdmin, input.mmProgram, input.mint);
+         return getInitMmMintVaultIx(
+            input.mmAdmin,
+            input.mmProgram,
+            input.mint,
+            networkOrProgramId,
+         );
       case 'closeMmMintVault':
-         return getCloseMmMintVaultIx(input.authority, input.mmAdmin, input.mmProgram, input.mint);
+         return getCloseMmMintVaultIx(
+            input.authority,
+            input.mmAdmin,
+            input.mmProgram,
+            input.mint,
+            networkOrProgramId,
+         );
       case 'initFreebetIssuer':
-         return getInitFreebetIssuerIx(input.auth);
+         return getInitFreebetIssuerIx(input.auth, networkOrProgramId);
       case 'removeFreebetIssuer':
-         return getRemoveFreebetIssuerIx(input.auth);
+         return getRemoveFreebetIssuerIx(input.auth, networkOrProgramId);
       case 'createPromoIssuerAta':
-         return getCreatePromoIssuerAtaIx(input.auth, input.mint);
+         return getCreatePromoIssuerAtaIx(input.auth, input.mint, networkOrProgramId);
       case 'closePromoIssuerAta':
-         return getClosePromoIssuerAtaIx(input.auth, input.mint);
+         return getClosePromoIssuerAtaIx(input.auth, input.mint, networkOrProgramId);
       case 'withdrawFreebetFunds':
-         return getWithdrawFreebetFundsIx(input.auth, input.mint, input.amount);
+         return getWithdrawFreebetFundsIx(
+            input.auth,
+            input.mint,
+            input.amount,
+            networkOrProgramId,
+         );
       case 'issueFreebet':
-         return getIssueFreebetIx(input.auth, input.user, input.data, input.mint);
+         return getIssueFreebetIx(
+            input.auth,
+            input.user,
+            input.data,
+            input.mint,
+            networkOrProgramId,
+         );
       case 'revokeFreebet':
-         return getRevokeFreebetIx(input.auth, input.mint, input.freebetId);
+         return getRevokeFreebetIx(input.auth, input.mint, input.freebetId, networkOrProgramId);
       case 'issueBoost':
-         return getIssueBoostIx(input.auth, input.user, input.data, input.mint);
+         return getIssueBoostIx(
+            input.auth,
+            input.user,
+            input.data,
+            input.mint,
+            networkOrProgramId,
+         );
       case 'revokeBoost':
-         return getRevokeBoostIx(input.auth, input.mint, input.boostId);
+         return getRevokeBoostIx(input.auth, input.mint, input.boostId, networkOrProgramId);
       case 'fillBet':
          return getFillBetIx(
             input.fill,
@@ -607,6 +786,7 @@ export async function getInstructionIx(
             input.mmPrograms,
             input.hasActiveNetting,
             input.frontend,
+            networkOrProgramId,
          );
       case 'fillParlay':
          return getFillParlayIx(
@@ -616,6 +796,7 @@ export async function getInstructionIx(
             input.mmProgram,
             input.frontend,
             input.hasActiveNetting,
+            networkOrProgramId,
          );
       case 'fillRfqBet':
          return getFillRfqBetIx(
@@ -625,6 +806,8 @@ export async function getInstructionIx(
             input.mmProgram,
             input.hasActiveNetting,
             input.frontend,
+            input.allowRfqWithoutPdas ?? false,
+            networkOrProgramId,
          );
       case 'fillRfqParlay':
          return getFillRfqParlayIx(
@@ -634,6 +817,7 @@ export async function getInstructionIx(
             input.mmProgram,
             input.frontend,
             input.hasActiveNetting,
+            networkOrProgramId,
          );
       case 'freebetFillBet':
          return getFreebetFillBetIx(
@@ -645,6 +829,7 @@ export async function getInstructionIx(
             input.mmPrograms,
             input.hasActiveNetting,
             input.frontend,
+            networkOrProgramId,
          );
       case 'freebetFillParlay':
          return getFreebetFillParlayIx(
@@ -656,6 +841,7 @@ export async function getInstructionIx(
             input.mmProgram,
             input.frontend,
             input.hasActiveNetting,
+            networkOrProgramId,
          );
       case 'freebetFillRfqBet':
          return getFreebetFillRfqBetIx(
@@ -667,6 +853,8 @@ export async function getInstructionIx(
             input.mmProgram,
             input.hasActiveNetting,
             input.frontend,
+            input.allowRfqWithoutPdas ?? false,
+            networkOrProgramId,
          );
       case 'freebetFillRfqParlay':
          return getFreebetFillRfqParlayIx(
@@ -678,6 +866,7 @@ export async function getInstructionIx(
             input.mmProgram,
             input.frontend,
             input.hasActiveNetting,
+            networkOrProgramId,
          );
       case 'boostedFillBet':
          return getBoostedFillBetIx(
@@ -689,6 +878,7 @@ export async function getInstructionIx(
             input.mmPrograms,
             input.hasActiveNetting,
             input.frontend,
+            networkOrProgramId,
          );
       case 'boostedFillParlay':
          return getBoostedFillParlayIx(
@@ -700,6 +890,7 @@ export async function getInstructionIx(
             input.mmProgram,
             input.frontend,
             input.hasActiveNetting,
+            networkOrProgramId,
          );
       case 'boostedFillRfqBet':
          return getBoostedFillRfqBetIx(
@@ -711,6 +902,8 @@ export async function getInstructionIx(
             input.mmProgram,
             input.hasActiveNetting,
             input.frontend,
+            input.allowRfqWithoutPdas ?? false,
+            networkOrProgramId,
          );
       case 'boostedFillRfqParlay':
          return getBoostedFillRfqParlayIx(
@@ -722,6 +915,7 @@ export async function getInstructionIx(
             input.mmProgram,
             input.frontend,
             input.hasActiveNetting,
+            networkOrProgramId,
          );
       case 'fillCashout':
          return getFillCashoutIx(
@@ -732,6 +926,7 @@ export async function getInstructionIx(
             input.fillingMm,
             input.mmPrograms,
             input.frontend,
+            networkOrProgramId,
          );
       case 'fillParlayCashout':
          return getFillParlayCashoutIx(
@@ -741,6 +936,7 @@ export async function getInstructionIx(
             input.marketIds,
             input.fillingMm,
             input.frontend,
+            networkOrProgramId,
          );
       case 'fillRfqCashout':
          return getFillRfqCashoutIx(
@@ -750,6 +946,8 @@ export async function getInstructionIx(
             input.marketId,
             input.mmProgram,
             input.frontend,
+            input.allowRfqWithoutPdas ?? false,
+            networkOrProgramId,
          );
       case 'fillRfqParlayCashout':
          return getFillRfqParlayCashoutIx(
@@ -759,19 +957,62 @@ export async function getInstructionIx(
             input.marketIds,
             input.fillingMm,
             input.frontend,
+            networkOrProgramId,
          );
       case 'claimCashoutEscrow':
-         return getClaimCashoutEscrowIx(input.feepayer, input.escrow, input.ticket, input.mint);
+         return getClaimCashoutEscrowIx(
+            input.feepayer,
+            input.escrow,
+            input.ticket,
+            input.mint,
+            input.mmNettingPda,
+            input.eventSeqPdas,
+            networkOrProgramId,
+         );
       case 'revertCashout':
-         return getRevertCashoutIx(input.feepayer, input.escrow, input.mint);
+         return getRevertCashoutIx(
+            input.feepayer,
+            input.escrow,
+            input.mint,
+            {
+               eventSeqPda: input.eventSeqPda,
+               fillers: input.fillers,
+            },
+            networkOrProgramId,
+         );
       case 'getQuoteProxy':
-         return getGetQuoteProxyIx(input.quote, input.user, input.mmPrograms, input.frontend);
+         return getGetQuoteProxyIx(
+            input.quote,
+            input.user,
+            input.mmPrograms,
+            input.frontend,
+            networkOrProgramId,
+         );
       case 'getParlayQuoteProxy':
-         return getGetParlayQuoteProxyIx(input.quote, input.user, input.mmPrograms, input.frontend);
+         return getGetParlayQuoteProxyIx(
+            input.quote,
+            input.user,
+            input.mmPrograms,
+            input.frontend,
+            networkOrProgramId,
+         );
       case 'getMarketQuotesProxy':
-         return getGetMarketQuotesProxyIx(input.quote, input.user, input.mmPrograms, input.frontend);
+         return getGetMarketQuotesProxyIx(
+            input.quote,
+            input.user,
+            input.mmPrograms,
+            input.frontend,
+            networkOrProgramId,
+         );
       case 'getCashoutQuoteProxy':
-         return getGetCashoutQuoteProxyIx(input.quote, input.user, input.marketId, input.mmPrograms, input.frontend);
+         return getGetCashoutQuoteProxyIx(
+            input.quote,
+            input.user,
+            input.marketId,
+            input.mmPrograms,
+            input.frontend,
+            networkOrProgramId,
+         );
       case 'getParlayCashoutQuoteProxy':
          return getGetParlayCashoutQuoteProxyIx(
             input.quote,
@@ -779,39 +1020,70 @@ export async function getInstructionIx(
             input.origLegs,
             input.mmPrograms,
             input.frontend,
+            networkOrProgramId,
          );
       case 'postEventResult':
-         return getPostEventResultIx(input.authority, input.data);
+         return getPostEventResultIx(input.authority, input.data, networkOrProgramId);
       case 'postMarketResult':
-         return getPostMarketResultIx(input.authority, input.data);
+         return getPostMarketResultIx(input.authority, input.data, networkOrProgramId);
       case 'postEventSeq':
-         return getPostEventSeqIx(input.authority, input.data);
+         return getPostEventSeqIx(input.authority, input.data, networkOrProgramId);
       case 'rollbackBet':
          return getRollbackBetIx(
             input.authority,
             input.ticketAccount,
             input.legIndices,
             input.fillers,
+            input.escrowPda,
+            networkOrProgramId,
          );
       case 'applyResultsToParlay':
-         return getApplyResultsToParlayIx(input.parlayAccount, input.legIndices, input.resultPdas);
+         return getApplyResultsToParlayIx(
+            input.parlayAccount,
+            input.legIndices,
+            input.resultPdas,
+            networkOrProgramId,
+         );
       case 'closeOldResult':
-         return getCloseOldResultIx(input.authority, input.resultPda);
+         return getCloseOldResultIx(
+            input.operator,
+            input.resultPda,
+            input.target,
+            networkOrProgramId,
+         );
       case 'settleBet':
-         return getSettleBetIx(input.signer, input.betPda, input.bet);
+         return getSettleBetIx(input.signer, input.betPda, input.bet, networkOrProgramId);
       case 'settleParlay':
-         return getSettleParlayIx(input.signer, input.betPda, input.parlay, input.earlyLossLegIdx);
+         return getSettleParlayIx(
+            input.signer,
+            input.betPda,
+            input.parlay,
+            input.earlyLossLegIdx,
+            networkOrProgramId,
+         );
       case 'settleCashout':
-         return getSettleCashoutIx(input.signer, input.cashoutPda, input.cashout);
+         return getSettleCashoutIx(
+            input.signer,
+            input.cashoutPda,
+            input.cashout,
+            networkOrProgramId,
+         );
       case 'settleCashoutParlay':
          return getSettleCashoutParlayIx(
             input.signer,
             input.cashoutPda,
             input.cashout,
             input.earlyLossLegIdx,
+            networkOrProgramId,
          );
       case 'settleFreebet':
-         return getSettleFreebetIx(input.signer, input.betPda, input.bet, input.issuerAuth);
+         return getSettleFreebetIx(
+            input.signer,
+            input.betPda,
+            input.bet,
+            input.issuerAuth,
+            networkOrProgramId,
+         );
       case 'settleFreebetParlay':
          return getSettleFreebetParlayIx(
             input.signer,
@@ -819,9 +1091,16 @@ export async function getInstructionIx(
             input.parlay,
             input.issuerAuth,
             input.earlyLossLegIdx,
+            networkOrProgramId,
          );
       case 'settleBoostedBet':
-         return getSettleBoostedBetIx(input.signer, input.betPda, input.bet, input.issuerAuth);
+         return getSettleBoostedBetIx(
+            input.signer,
+            input.betPda,
+            input.bet,
+            input.issuerAuth,
+            networkOrProgramId,
+         );
       case 'settleBoostedParlay':
          return getSettleBoostedParlayIx(
             input.signer,
@@ -829,6 +1108,7 @@ export async function getInstructionIx(
             input.parlay,
             input.issuerAuth,
             input.earlyLossLegIdx,
+            networkOrProgramId,
          );
       case 'createNettingAccount':
          return getCreateNettingAccountIx(
@@ -839,9 +1119,29 @@ export async function getInstructionIx(
             input.nettingKind,
             input.mmAdmin,
             input.mmProgram,
+            networkOrProgramId,
          );
       case 'crankLiveNetting':
-         return getCrankLiveNettingIx(input.ticketAccount, input.fillers);
+         return getCrankLiveNettingIx(input.ticketAccount, input.fillers, networkOrProgramId);
+      case 'setNettingRouteFreeze':
+         return getSetNettingRouteFreezeIx(
+            input.eventId,
+            input.period,
+            input.operator,
+            input.mint,
+            input.frozen,
+            input.authority,
+            input.mmProgram,
+            networkOrProgramId,
+         );
+      case 'migrateBetMode0ToMode1':
+         return getMigrateBetMode0ToMode1Ix(input, networkOrProgramId);
+      case 'migrateBetMode1ToMode0':
+         return getMigrateBetMode1ToMode0Ix(input, networkOrProgramId);
+      case 'migrateParlayMode0ToMode1':
+         return getMigrateParlayMode0ToMode1Ix(input, networkOrProgramId);
+      case 'migrateParlayMode1ToMode0':
+         return getMigrateParlayMode1ToMode0Ix(input, networkOrProgramId);
       case 'closeNettingAccount':
          return getCloseNettingAccountIx(
             input.eventId,
@@ -850,60 +1150,195 @@ export async function getInstructionIx(
             input.mint,
             input.admin,
             input.mmProgram,
+            networkOrProgramId,
          );
       case 'setNettingOperatorApproved':
-         return getSetNettingOperatorApprovedIx(input.authority, input.operator, input.approved);
+         return getSetNettingOperatorApprovedIx(
+            input.authority,
+            input.operator,
+            input.approved,
+            networkOrProgramId,
+         );
       case 'setVaultPortfolioMode':
          return getSetVaultPortfolioModeIx(
             input.mmAdmin,
             input.mmProgram,
             input.mint,
             input.portfolioMode,
+            networkOrProgramId,
+         );
+      case 'growMode1LogBuf':
+         return getGrowMode1LogBufIx(
+            input.payer,
+            input.mmProgram,
+            input.mint,
+            input.addBytes,
+            networkOrProgramId,
          );
       case 'growActiveBook':
-         return getGrowActiveBookIx(input.payer, input.mmProgram, input.mint, input.data);
+         return getGrowActiveBookIx(
+            input.payer,
+            input.mmProgram,
+            input.mint,
+            input.data,
+            networkOrProgramId,
+         );
       case 'compactActiveBook':
-         return getCompactActiveBookIx(input.authority, input.mmProgram, input.mint);
+         return getCompactActiveBookIx(
+            input.authority,
+            input.rentRecipient,
+            input.mmProgram,
+            input.mint,
+            input.maxRows,
+            input.maxLegs,
+            networkOrProgramId,
+         );
       case 'closeActiveBook':
          return getCloseActiveBookIx(
             input.authority,
             input.rentRecipient,
             input.mmProgram,
             input.mint,
+            networkOrProgramId,
          );
       case 'snapshotPortfolio':
-         return getSnapshotPortfolioIx(input.authority, input.mmProgram, input.mint);
+         return getSnapshotPortfolioIx(
+            input.authority,
+            input.mmProgram,
+            input.mint,
+            networkOrProgramId,
+         );
       case 'applyLogDelta':
-         return getApplyLogDeltaIx(input.authority, input.mmProgram, input.mint, input.ops);
+         return getApplyLogDeltaIx(
+            input.authority,
+            input.mmProgram,
+            input.mint,
+            input.ops,
+            networkOrProgramId,
+         );
       case 'startProofSession':
-         return getStartProofSessionIx(input.payer, input.mmProgram, input.mint);
+         return getStartProofSessionIx(
+            input.payer,
+            input.mmProgram,
+            input.mint,
+            networkOrProgramId,
+         );
       case 'startIsland':
-         return getStartIslandIx(input.authority, input.mmProgram, input.mint, input.data);
+         return getStartIslandIx(
+            input.authority,
+            input.mmProgram,
+            input.mint,
+            input.data,
+            networkOrProgramId,
+         );
       case 'stepVerifyTree':
-         return getStepVerifyTreeIx(input.authority, input.mmProgram, input.mint, input.ops);
+         return getStepVerifyTreeIx(
+            input.authority,
+            input.mmProgram,
+            input.mint,
+            input.ops,
+            networkOrProgramId,
+         );
       case 'finalizeProofSession':
-         return getFinalizeProofSessionIx(input.authority, input.payer, input.mmProgram, input.mint);
+         return getFinalizeProofSessionIx(
+            input.authority,
+            input.payer,
+            input.mmProgram,
+            input.mint,
+            input.maxRows,
+            networkOrProgramId,
+         );
       case 'abortProofSession':
-         return getAbortProofSessionIx(input.authority, input.payer, input.mmProgram, input.mint);
+         return getAbortProofSessionIx(
+            input.authority,
+            input.payer,
+            input.mmProgram,
+            input.mint,
+            networkOrProgramId,
+         );
+      case 'stageLogDelta':
+         return getStageLogDeltaIx(
+            input.payer,
+            input.mmProgram,
+            input.mint,
+            input.ops,
+            networkOrProgramId,
+         );
+      case 'commitStagedDeltas':
+         return getCommitStagedDeltasIx(
+            input.authority,
+            input.payer,
+            input.mmProgram,
+            input.mint,
+            input.maxOps,
+            networkOrProgramId,
+         );
+      case 'abortDeltaStage':
+         return getAbortDeltaStageIx(
+            input.authority,
+            input.payer,
+            input.mmProgram,
+            input.mint,
+            networkOrProgramId,
+         );
       case 'growProofSession':
-         return getGrowProofSessionIx(input.payer, input.mmProgram, input.mint, input.addBytes);
+         return getGrowProofSessionIx(
+            input.payer,
+            input.mmProgram,
+            input.mint,
+            input.addBytes,
+            networkOrProgramId,
+         );
       case 'closeProofSession':
          return getCloseProofSessionIx(
             input.authority,
             input.rentRecipient,
             input.mmProgram,
             input.mint,
+            networkOrProgramId,
+         );
+      case 'carryCleanIslands':
+         return getCarryCleanIslandsIx(
+            input.authority,
+            input.mmProgram,
+            input.mint,
+            input.data,
+            networkOrProgramId,
+         );
+      case 'cacheLastIsland':
+         return getCacheLastIslandIx(
+            input.authority,
+            input.mmProgram,
+            input.mint,
+            input.slot,
+            networkOrProgramId,
          );
       case 'setMmBlacklist':
-         return getSetMmBlacklistIx(input.authority, input.mmProgram, input.blacklisted);
+         return getSetMmBlacklistIx(
+            input.authority,
+            input.mmProgram,
+            input.blacklisted,
+            networkOrProgramId,
+         );
       case 'withdrawFromLiabilityAccount':
-         return getWithdrawFromLiabilityAccountIx(input.mmAdmin, input.mmProgram, input.mint, input.amount);
+         return getWithdrawFromLiabilityAccountIx(
+            input.mmAdmin,
+            input.mmProgram,
+            input.mint,
+            input.amount,
+            networkOrProgramId,
+         );
       case 'message':
-         return getMessageIx(input.marketOperator, input.message);
+         return getMessageIx(input.marketOperator, input.message, networkOrProgramId);
       case 'writeArbitraryData':
-         return getWriteArbitraryDataIx(input.admin, input.account, input.data);
+         return getWriteArbitraryDataIx(
+            input.admin,
+            input.account,
+            input.data,
+            networkOrProgramId,
+         );
       case 'forceClosePda':
-         return getForceClosePdaIx(input.admin, input.pda);
+         return getForceClosePdaIx(input.admin, input.pda, networkOrProgramId);
       default: {
          const _exhaustive: never = input;
          throw new Error(`unknown instruction: ${String(_exhaustive)}`);

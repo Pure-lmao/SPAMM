@@ -8,20 +8,25 @@ use crate::instructions::{
    init_market::INIT_MARKET_IX_DISCRIMINATOR,
    create_token_account::CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR,
    init_program::INIT_PROGRAM_IX_DISCRIMINATOR,
+   set_allow_rfq_without_pdas::SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR,
    set_rfq_signer::SET_RFQ_SIGNER_IX_DISCRIMINATOR,
    update_event_state::UPDATE_EVENT_STATE_IX_DISCRIMINATOR,
    withdraw_from_token_account::WITHDRAW_FROM_TOKEN_ACCOUNT_IX_DISCRIMINATOR,
-   write_arbitrary_data::WRITE_ARBITRARY_DATA_IX_DISCRIMINATOR,
 };
+#[cfg(all(feature = "devnet", not(feature = "mainnet")))]
+use crate::instructions::write_arbitrary_data::WRITE_ARBITRARY_DATA_IX_DISCRIMINATOR;
 
 mod close_event;
 mod close_market;
 mod fill_bet_quote;
 mod fill_bet_rfq;
 mod fill_parlay_rfq;
+mod pull_liability_shortfall;
 mod token_transfer;
 mod rfq_helpers;
+mod set_allow_rfq_without_pdas;
 mod set_rfq_signer;
+#[cfg(all(feature = "devnet", not(feature = "mainnet")))]
 mod write_arbitrary_data;
 mod fill_parlay_quote;
 mod get_quote;
@@ -36,6 +41,7 @@ mod init_event;
 mod init_market;
 mod init_program;
 mod create_token_account;
+#[cfg(all(feature = "devnet", not(feature = "mainnet")))]
 mod force_close_pda;
 mod update_event_state;
 mod quote_helpers;
@@ -50,6 +56,7 @@ use spamm_aggregator::{
       FILL_CASHOUT_RFQ_IX_DISCRIMINATOR,
       FILL_CASHOUT_PARLAY_RFQ_IX_DISCRIMINATOR,
       FILL_PARLAY_RFQ_IX_DISCRIMINATOR,
+      PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR,
       FILL_BET_QUOTE_IX_DISCRIMINATOR,
       FILL_QUOTE_PARLAY_IX_DISCRIMINATOR,
       GET_CASHOUT_QUOTE_IX_DISCRIMINATOR,
@@ -62,10 +69,13 @@ use spamm_aggregator::{
 #[inline(never)]
 pub fn dispatch(program_id: &Address, d: u8, data: &[u8], accounts: &mut [AccountView]) -> ProgramResult {
    match d {
-      // admin — 100–101
+      // admin — 100–103
       INIT_PROGRAM_IX_DISCRIMINATOR => init_program::process(program_id, accounts, data),
       CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR => create_token_account::process(program_id, accounts, data),
       SET_RFQ_SIGNER_IX_DISCRIMINATOR => set_rfq_signer::process(program_id, accounts),
+      SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR => {
+         set_allow_rfq_without_pdas::process(program_id, accounts, data)
+      }
 
       // event / market — 110–114
       INIT_EVENT_IX_DISCRIMINATOR => init_event::process(program_id, accounts, data),
@@ -80,9 +90,12 @@ pub fn dispatch(program_id: &Address, d: u8, data: &[u8], accounts: &mut [Accoun
       GET_QUOTE_PARLAY_IX_DISCRIMINATOR => quote_ok(get_quote_parlay::process(program_id, accounts, data)),
       FILL_QUOTE_PARLAY_IX_DISCRIMINATOR => fill_parlay_quote::process(program_id, accounts, data),
 
-      // RFQ CPI — 130–131
+      // RFQ & shortfall CPI — 130–132
       FILL_BET_RFQ_IX_DISCRIMINATOR => fill_bet_rfq::process(program_id, accounts, data),
       FILL_PARLAY_RFQ_IX_DISCRIMINATOR => fill_parlay_rfq::process(program_id, accounts, data),
+      PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR => {
+         pull_liability_shortfall::process(program_id, accounts, data)
+      }
 
       // cashout CPI — 140–145
       GET_CASHOUT_QUOTE_IX_DISCRIMINATOR => {
@@ -106,7 +119,9 @@ pub fn dispatch(program_id: &Address, d: u8, data: &[u8], accounts: &mut [Accoun
       }
 
       // dev tooling
+      #[cfg(all(feature = "devnet", not(feature = "mainnet")))]
       WRITE_ARBITRARY_DATA_IX_DISCRIMINATOR => write_arbitrary_data::process(program_id, accounts, data),
+      #[cfg(all(feature = "devnet", not(feature = "mainnet")))]
       255 => force_close_pda::process(program_id, accounts),
 
       _ => {

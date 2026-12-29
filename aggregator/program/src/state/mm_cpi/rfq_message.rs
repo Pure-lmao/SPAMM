@@ -86,6 +86,7 @@ pub struct RfqParlayMessageHeader {
    pub offer_expiry: u64,
    pub maker_salt: u64,
    pub mm_program_id: Address,
+   pub is_negated: bool,
    pub num_legs: u8,
 }
 
@@ -99,6 +100,7 @@ assert_wire_fields!(RfqParlayMessageHeader;
    offer_expiry: 8,
    maker_salt: 8,
    mm_program_id: ADDRESS_LEN,
+   is_negated: 1,
    num_legs: 1,
 );
 
@@ -214,6 +216,7 @@ pub struct RfqCashoutParlayMessageHeader {
    pub orig_payout: u64,
    pub orig_timestamp: u64,
    pub mm_program_id: Address,
+   pub is_negated: bool,
    pub num_legs: u8,
 }
 
@@ -232,6 +235,7 @@ assert_wire_fields!(RfqCashoutParlayMessageHeader;
    orig_payout: 8,
    orig_timestamp: 8,
    mm_program_id: ADDRESS_LEN,
+   is_negated: 1,
    num_legs: 1,
 );
 
@@ -311,6 +315,7 @@ pub fn build_rfq_parlay_message(
    out: &mut [u8],
    user: &Address,
    bet_id: u64,
+   is_negated: bool,
    num_legs: u8,
    legs: &[ParlayLegQuoted],
    max_stake: u64,
@@ -333,6 +338,7 @@ pub fn build_rfq_parlay_message(
       offer_expiry,
       maker_salt,
       mm_program_id: *mm_program_id,
+      is_negated,
       num_legs,
    }
    .write_wire(out, &legs[..n])
@@ -399,6 +405,7 @@ pub fn build_rfq_cashout_parlay_message(
    orig_payout: u64,
    orig_timestamp: u64,
    mm_program_id: &Address,
+   is_negated: bool,
    num_legs: u8,
    legs: &[ParlayLegQuoted],
 ) -> Result<(), ProgramError> {
@@ -421,6 +428,7 @@ pub fn build_rfq_cashout_parlay_message(
       orig_payout,
       orig_timestamp,
       mm_program_id: *mm_program_id,
+      is_negated,
       num_legs,
    }
    .write_wire(out, &legs[..n])

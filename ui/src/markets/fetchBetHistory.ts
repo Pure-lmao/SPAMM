@@ -240,7 +240,6 @@ export function selectionToMarketId(sel: Selection): MarketId {
       player: toBigIntField(sel.player_id, "player_id"),
       mkt: sel.mkt_id,
       period: sel.period_id,
-      isPregame: Boolean(sel.is_pregame),
       operator: address(sel.operator),
       mint: address(sel.mint),
    };

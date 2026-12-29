@@ -14,7 +14,7 @@ cargo build --release -p portfolio_prover --bin spamm-prover
 
 ## 2. Switch your vault to Mode 1
 
-Mode switches are only allowed on an empty vault. Pass `1` (`PORTFOLIO_MODE_STREAMING`) to `getSetVaultPortfolioModeIx`:
+Mode switches are only allowed on an empty vault. Pass `1` (`PORTFOLIO_MODE_STREAMING`) to `getSetVaultPortfolioModeIx` (or `2` for Hybrid Mode, which allows Mode 0 netting PDAs alongside Mode 1 proofs):
 
 ```ts
 import { getSetVaultPortfolioModeIx, getMmEncumbranceData } from 'spamm-aggregator-sdk';
@@ -25,6 +25,8 @@ await send([ix], admin);
 const enc = await getMmEncumbranceData(rpc, mmProgram, mint);
 console.log('mode:', enc.portfolioMode); // 1
 ```
+
+Optionally, pre-allocate an on-chain `NRB1` ring buffer on the encumbrance PDA with `grow_mode1_log_buf` (discriminator `139`) so `spamm-prover` can recover recent `NV1L` deltas directly from account bytes with zero extra RPC calls.
 
 ## 3. Fill two opposing bets
 
@@ -55,7 +57,7 @@ for (const [betId, side] of [[2n, 0], [3n, 1]] as const) {
 }
 ```
 
-At this point, `enc.encumbrance` is `4_000_000` (4 tokens — both full payouts reserved until a proof lands).
+At this point, `enc.encumbranceMode1` is `4_000_000` (4 tokens — both full payouts reserved until a proof lands). In Mode 2 (Hybrid), total locked encumbrance is `enc.encumbranceMode0 + enc.encumbranceMode1`.
 
 ## 4. Dry-run with `plan`
 
@@ -81,19 +83,25 @@ You should see `encumbrance=4000000 -> projected=2000000 (savings=2000000, ...)`
   --min-savings 0
 ```
 
-The prover automatically snapshots the vault, syncs the two `NV1L` fill deltas (atomically via `apply_log_delta` for single-tx syncs, or staged via `DeltaStagePda` for multi-tx catch-ups), proves the 1-island book, and finalizes the session. All Mode 1 proving instructions must be signed by `mm_admin` (or `config.authority`).
+The prover automatically snapshots the vault, syncs the two `NV1L` fill deltas (from the `NRB1` ring buffer when present, or self-CPI `innerInstructions`; atomically via `apply_log_delta` for single-tx syncs or staged via `DeltaStagePda` for multi-tx catch-ups), resizes `ProofSessionPda` with `grow_proof_session` (`151`) when needed, proves the 1-island book, and finalizes the session. For large recurring books, the aggregator also supports incremental island caching via `carry_clean_islands` (`154`) and `cache_last_island` (`155`) so unchanged verified islands do not need to be re-proved. All Mode 1 proving instructions must be signed by `mm_admin` (or `config.authority`).
 
 ## 6. Confirm encumbrance dropped
 
 ```ts
 const enc = await getMmEncumbranceData(rpc, mmProgram, mint);
-console.log({ encumbrance: enc.encumbrance, verifiedSeq: enc.verifiedSeq, snapSeq: enc.snapSeq });
+console.log({
+   encumbranceMode1: enc.encumbranceMode1,
+   encumbranceMode0: enc.encumbranceMode0,
+   verifiedSeq: enc.verifiedSeq,
+   snapSeq: enc.snapSeq,
+});
 ```
 
-You should see `encumbrance === 2_000_000n` and `verifiedSeq === snapSeq`. The 2 tokens of freed collateral are now withdrawable.
+You should see `encumbranceMode1 === 2_000_000n` and `verifiedSeq === snapSeq`. The 2 tokens of freed collateral are now withdrawable.
 
 ## Next steps
 
+- **Prover crate, CLI, and extension points:** [`portfolio_prover/README.md`](../../portfolio_prover/README.md)
 - **Wire format and staging recovery:** [Mode 1 wire spec](../reference/mode1-wire-spec.md)
 - **Limits and CU budgets:** [Limits and budgets](../reference/limits-and-budgets.md)
 - **Account layouts:** [Accounts reference](../reference/accounts.md)

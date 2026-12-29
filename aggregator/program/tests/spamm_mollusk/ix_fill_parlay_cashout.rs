@@ -33,6 +33,7 @@ fn fill_two_leg(env: &mut Env, m1: MarketId, m2: MarketId, bet_id: u64, amount: 
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       min_odds_scaled: 15_000,
@@ -141,8 +142,6 @@ fn fill_parlay_cashout_live_escrow() {
    let mut env = Env::new();
    let mut m1 = market_spread_pregame(event_id_soccer());
    let mut m2 = market_soccer_ft_pregame(event_id_soccer_b());
-   m1.is_pregame = false;
-   m2.is_pregame = false;
    let b1 = oracle_body_two_outcome(20_000, 20_000);
    let b2 = oracle_body_three_outcome(20_000, 20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(m1, b1.as_slice()), (m2, b2.as_slice())]);
@@ -154,6 +153,7 @@ fn fill_parlay_cashout_live_escrow() {
    let l0 = parlay_leg(m1, 0, 2, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 2, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 15_000,

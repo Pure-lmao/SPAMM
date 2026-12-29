@@ -2,7 +2,7 @@
 name = "spamm_template_market_maker_pinocchio"
 version = "0.0.1"
 edition = "2021"
-license = "CC-BY-NC-4.0"
+license-file = "../../LICENSE"
 description = "Pinocchio template SPAMM."
 autotests = false
 
@@ -27,3 +27,9 @@ zeropod = { version = "0.4.0", default-features = false, features = ["solana-add
 unexpected_cfgs = { level = "warn", check-cfg = [
    'cfg(target_os, values("solana"))',
 ] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+overflow-checks = true

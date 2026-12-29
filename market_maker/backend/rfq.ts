@@ -164,7 +164,7 @@ async function quoteBet(
    clients: ReturnType<typeof createRpcClients>,
    req: RfqWsRequestMessage,
 ): Promise<void> {
-   const offerExpiry = Math.floor(Date.now() / 1000) + OFFER_TTL_SECS;
+   const offerExpiry = BigInt(Math.floor(Date.now() / 1000) + OFFER_TTL_SECS);
    const user = address(req.user);
    const betId = BigInt(req.betId);
    const amount = BigInt(req.amount);
@@ -211,7 +211,7 @@ async function quoteBet(
          mmProgramId: MM_PROGRAM,
          maxStake: maxStake.toString(),
          oddsScaled: signed.offer.oddsScaled.toString(),
-         offerExpiry,
+         offerExpiry: Number(offerExpiry),
          makerSalt: makerSalt.toString(),
          signature: encodeRfqSignatureBase64(signed.signature),
          legOddsScaled: [signed.offer.oddsScaled.toString()],
@@ -231,6 +231,7 @@ async function quoteBet(
       offerExpiry,
       makerSalt,
       mmProgramId: MM_PROGRAM,
+      isNegated: req.isNegated,
       numLegs: legs.length,
       legs,
    });
@@ -240,7 +241,7 @@ async function quoteBet(
       mmProgramId: MM_PROGRAM,
       maxStake: maxStake.toString(),
       oddsScaled: signed.offer.oddsScaled.toString(),
-      offerExpiry,
+      offerExpiry: Number(offerExpiry),
       makerSalt: makerSalt.toString(),
       signature: encodeRfqSignatureBase64(signed.signature),
       legOddsScaled: legs.map((leg) => leg.oddsScaled.toString()),
@@ -253,7 +254,7 @@ async function quoteCashout(
    clients: ReturnType<typeof createRpcClients>,
    req: RfqWsCashoutRequestMessage,
 ): Promise<void> {
-   const offerExpiry = Math.floor(Date.now() / 1000) + OFFER_TTL_SECS;
+   const offerExpiry = BigInt(Math.floor(Date.now() / 1000) + OFFER_TTL_SECS);
    const user = address(req.user);
    const origBetId = BigInt(req.origBetId);
    const cashoutId = BigInt(req.cashoutId);
@@ -293,7 +294,7 @@ async function quoteCashout(
          requestId: req.requestId,
          mmProgramId: MM_PROGRAM,
          maxPayment: maxPayment.toString(),
-         offerExpiry,
+         offerExpiry: Number(offerExpiry),
          makerSalt: makerSalt.toString(),
          signature: encodeRfqSignatureBase64(signed.signature),
       }));
@@ -337,6 +338,7 @@ async function quoteCashout(
       origPayout: parlay.payout,
       origTimestamp: parlay.timestamp,
       mmProgramId: MM_PROGRAM,
+      isNegated: parlay.isNegated,
       numLegs: parlay.numLegs,
       legs,
    });
@@ -345,7 +347,7 @@ async function quoteCashout(
       requestId: req.requestId,
       mmProgramId: MM_PROGRAM,
       maxPayment: maxPayment.toString(),
-      offerExpiry,
+      offerExpiry: Number(offerExpiry),
       makerSalt: makerSalt.toString(),
       signature: encodeRfqSignatureBase64(signed.signature),
    }));

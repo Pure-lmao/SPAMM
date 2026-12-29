@@ -136,6 +136,7 @@ pub fn check_seq_timestamp_in_bytes(
    count: usize,
    bet_seq: u16,
    bet_ts: u64,
+   require_exists: bool,
 ) -> ProgramResult {
    let mut lo = 0usize;
    let mut hi = count;
@@ -159,21 +160,24 @@ pub fn check_seq_timestamp_in_bytes(
          return Ok(());
       }
    }
-   if unlikely(lo < count) {
-      log!("event_seq: seq {} skipped as invalid", bet_seq as u64);
+   if unlikely(lo < count || require_exists) {
+      log!("event_seq: seq {} skipped or unposted", bet_seq as u64);
       return Err(SpammError::BetOutsideValidSeqRange.into());
    }
    Ok(())
 }
 
-/// Verify `event_seq_pda` is the exact PDA for `(operator, event_id)` and — if initialized —
-/// that `(bet_seq, bet_ts)` falls within the valid timestamp bound for `bet_seq`.
+/// Verify `event_seq_pda` is the exact PDA for `(operator, event_id)` and that `(bet_seq, bet_ts)`
+/// falls within the valid timestamp bound for `bet_seq`.
+/// When `require_exists` is `true` (settlement), an uninitialized `EventSeqPDA` errors with
+/// `SpammError::ResultNotPosted` rather than silently succeeding.
 pub fn verify_bet_valid_in_event_seq(
    event_seq_pda: &AccountView,
    operator: &Address,
    event_id: &EventId,
    bet_seq: u16,
    bet_ts: u64,
+   require_exists: bool,
 ) -> ProgramResult {
    let event_id_wire = event_id.as_wire_bytes();
    if event_seq_pda.is_data_empty() && event_seq_pda.owned_by(&SYSTEM_ID) {
@@ -181,6 +185,10 @@ pub fn verify_bet_valid_in_event_seq(
       if unlikely(!address_eq(event_seq_pda.address(), &expected)) {
          log!("event_seq: uninitialized account does not match derived EventSeqPDA");
          return Err(ProgramError::InvalidSeeds);
+      }
+      if require_exists {
+         log!("event_seq: EventSeqPDA does not exist");
+         return Err(SpammError::ResultNotPosted.into());
       }
       return Ok(());
    }
@@ -196,5 +204,5 @@ pub fn verify_bet_valid_in_event_seq(
       log!("event_seq: PDA seeds mismatch");
       return Err(ProgramError::InvalidSeeds);
    }
-   check_seq_timestamp_in_bytes(data, hdr.count as usize, bet_seq, bet_ts)
+   check_seq_timestamp_in_bytes(data, hdr.count as usize, bet_seq, bet_ts, require_exists)
 }

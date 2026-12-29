@@ -7,8 +7,8 @@ use crate::checks::encumbrance_pda;
 use crate::errors::TemplateError;
 use crate::state::{Config, EventState, Market};
 use spamm_aggregator::state::{
-   EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, MM_ACCOUNT_CONFIG_SEED, MM_CONFIG_PDA_HEADER_LEN,
-   MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED
+   EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, MM_ACCOUNT_CONFIG_SEED,
+   MM_CONFIG_PDA_HEADER_LEN, MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED,
 };
 
 #[derive(Accounts)]
@@ -56,6 +56,18 @@ pub struct SetRfqSigner<'info> {
    pub config: Account<'info, Config>,
    /// CHECK: pubkey copied onto config; not a PDA
    pub rfq_signer: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct SetAllowRfqWithoutPdas<'info> {
+   pub admin: Signer<'info>,
+   #[account(
+      mut,
+      seeds = [MM_ACCOUNT_CONFIG_SEED],
+      bump = config.bump,
+      constraint = config.admin == admin.key() @ TemplateError::NotAdmin
+   )]
+   pub config: Account<'info, Config>,
 }
 
 #[derive(Accounts)]
@@ -135,8 +147,7 @@ pub struct CloseMarket<'info> {
    pub config: Account<'info, Config>,
    #[account(
       mut,
-      seeds = [MM_MARKET_DATA_PDA_SEED, market_id.body(), market_id.operator(), market_id.mint()],
-      bump = market.bump,
+      constraint = market.market_id == market_id.wire @ TemplateError::BadAccount,
       close = admin
    )]
    pub market: Account<'info, Market>,
@@ -172,8 +183,7 @@ pub struct UpdateMarket<'info> {
    pub config: Account<'info, Config>,
    #[account(
       mut,
-      seeds = [MM_MARKET_DATA_PDA_SEED, market_id.body(), market_id.operator(), market_id.mint()],
-      bump = market.bump
+      constraint = market.market_id == market_id.wire @ TemplateError::BadAccount
    )]
    pub market: Account<'info, Market>,
 }
@@ -237,10 +247,12 @@ pub struct FillBetQuote<'info> {
    /// CHECK: aggregator ["mm_info", mm_program] PDA signer; invoked_via_aggregator
    pub mm_info_pda: UncheckedAccount<'info>,
    /// CHECK: aggregator `verify_mm_market_data_pda`
+   #[account(mut)]
    pub market: UncheckedAccount<'info>,
    /// CHECK: aggregator `verify_event_state`
+   #[account(mut)]
    pub event_state: UncheckedAccount<'info>,
-   #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
+   #[account(mut, seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
    pub config: Account<'info, Config>,
    #[account(mut, token::mint = mint, token::authority = config)]
    pub source: Account<'info, TokenAccount>,
@@ -262,11 +274,11 @@ pub struct FillBetRfq<'info> {
    pub frontend: UncheckedAccount<'info>,
    /// CHECK: aggregator ["mm_info", mm_program] PDA signer; invoked_via_aggregator
    pub mm_info_pda: UncheckedAccount<'info>,
-   /// CHECK: aggregator `verify_mm_market_data_pda`
+   /// CHECK: aggregator `verify_mm_market_data_pda` (readonly placeholder when `allow_rfq_without_pdas`)
    pub market: UncheckedAccount<'info>,
-   /// CHECK: aggregator `verify_event_state`
+   /// CHECK: aggregator `verify_event_state` (readonly placeholder when `allow_rfq_without_pdas`)
    pub event_state: UncheckedAccount<'info>,
-   #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
+   #[account(mut, seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
    pub config: Account<'info, Config>,
    #[account(mut, token::mint = mint, token::authority = config)]
    pub source: Account<'info, TokenAccount>,
@@ -286,7 +298,7 @@ pub struct FillParlayQuote<'info> {
    pub user: UncheckedAccount<'info>,
    /// CHECK: aggregator ["mm_info", mm_program] PDA signer; invoked_via_aggregator
    pub mm_info_pda: UncheckedAccount<'info>,
-   #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
+   #[account(mut, seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
    pub config: Account<'info, Config>,
    #[account(mut, token::mint = mint, token::authority = config)]
    pub source: Account<'info, TokenAccount>,
@@ -308,7 +320,25 @@ pub struct FillParlayRfq<'info> {
    pub frontend: UncheckedAccount<'info>,
    /// CHECK: aggregator ["mm_info", mm_program] PDA signer; invoked_via_aggregator
    pub mm_info_pda: UncheckedAccount<'info>,
-   #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
+   #[account(mut, seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
+   pub config: Account<'info, Config>,
+   #[account(mut, token::mint = mint, token::authority = config)]
+   pub source: Account<'info, TokenAccount>,
+   #[account(
+      mut,
+      token::mint = mint,
+      constraint = liability.owner == encumbrance_pda(mint.key())
+   )]
+   pub liability: Account<'info, TokenAccount>,
+   pub mint: Account<'info, Mint>,
+   pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct PullLiabilityShortfall<'info> {
+   /// CHECK: aggregator ["mm_info", mm_program] PDA signer; invoked_via_aggregator
+   pub mm_info_pda: UncheckedAccount<'info>,
+   #[account(mut, seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
    pub config: Account<'info, Config>,
    #[account(mut, token::mint = mint, token::authority = config)]
    pub source: Account<'info, TokenAccount>,
@@ -329,10 +359,12 @@ pub struct FillCashoutQuote<'info> {
    /// CHECK: aggregator ["mm_info", mm_program] PDA signer; invoked_via_aggregator
    pub mm_info_pda: UncheckedAccount<'info>,
    /// CHECK: aggregator `verify_mm_market_data_pda`
+   #[account(mut)]
    pub market: UncheckedAccount<'info>,
    /// CHECK: aggregator `verify_event_state`
+   #[account(mut)]
    pub event_state: UncheckedAccount<'info>,
-   #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
+   #[account(mut, seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
    pub config: Account<'info, Config>,
    #[account(mut, token::mint = mint, token::authority = config)]
    pub source: Account<'info, TokenAccount>,
@@ -350,11 +382,11 @@ pub struct FillCashoutRfq<'info> {
    pub frontend: UncheckedAccount<'info>,
    /// CHECK: aggregator ["mm_info", mm_program] PDA signer; invoked_via_aggregator
    pub mm_info_pda: UncheckedAccount<'info>,
-   /// CHECK: aggregator `verify_mm_market_data_pda`
+   /// CHECK: aggregator `verify_mm_market_data_pda` (readonly placeholder when `allow_rfq_without_pdas`)
    pub market: UncheckedAccount<'info>,
-   /// CHECK: aggregator `verify_event_state`
+   /// CHECK: aggregator `verify_event_state` (readonly placeholder when `allow_rfq_without_pdas`)
    pub event_state: UncheckedAccount<'info>,
-   #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
+   #[account(mut, seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
    pub config: Account<'info, Config>,
    #[account(mut, token::mint = mint, token::authority = config)]
    pub source: Account<'info, TokenAccount>,
@@ -370,7 +402,7 @@ pub struct FillCashoutParlayQuote<'info> {
    pub user: UncheckedAccount<'info>,
    /// CHECK: aggregator ["mm_info", mm_program] PDA signer; invoked_via_aggregator
    pub mm_info_pda: UncheckedAccount<'info>,
-   #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
+   #[account(mut, seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
    pub config: Account<'info, Config>,
    #[account(mut, token::mint = mint, token::authority = config)]
    pub source: Account<'info, TokenAccount>,
@@ -388,7 +420,7 @@ pub struct FillCashoutParlayRfq<'info> {
    pub frontend: UncheckedAccount<'info>,
    /// CHECK: aggregator ["mm_info", mm_program] PDA signer; invoked_via_aggregator
    pub mm_info_pda: UncheckedAccount<'info>,
-   #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
+   #[account(mut, seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
    pub config: Account<'info, Config>,
    #[account(mut, token::mint = mint, token::authority = config)]
    pub source: Account<'info, TokenAccount>,

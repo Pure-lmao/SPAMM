@@ -1,4 +1,4 @@
-import { decodeRfqSignedAfterBody } from './fill.js';
+import { decodeRfqSignedAfterBody } from './fill';
 /**
  * Encoders and decoders for aggregator instruction payloads and on-chain account data.
  *
@@ -42,20 +42,20 @@ import {
    MAX_PARLAY_LEGS,
    fillParlayCashoutIxDataLen,
    fillRfqParlayCashoutIxDataLen,
-} from '../types.js';
+} from '../types';
 
 import {
    validateFillCashoutIxData,
    validateFillParlayCashoutIxData,
    validateFillRfqCashoutIxData,
    validateFillRfqParlayCashoutIxData,
-} from '../validate.js';
+} from '../validate';
 
 
 import {
    getEventGameStateDecoder,
    getEventGameStateEncoder,
-} from './shared.js';
+} from './shared';
 
 export const getCashoutSnapshotEncoder = (): Encoder<CashoutSnapshot> =>
    getStructEncoder([

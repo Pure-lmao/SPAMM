@@ -25,8 +25,8 @@ The package re-exports every module from `src/index.ts`:
 
 `Network` is `'mainnet' | 'devnet' | 'staging'`; `DEFAULT_NETWORK` is `'mainnet'`.
 Every PDA helper, reader, and instruction builder takes an optional trailing
-`networkOrProgramId: Network | Address` — omit it for the default, pass a `Network`
-to pick a deployment, or pass a program id to override it outright.
+`networkOrProgramId?: NetworkOrProgramId` (`Network | Address`) — omit it for the default,
+pass a `Network` to pick a deployment, or pass a program id to override it outright.
 
 | Network | RPC cluster | Default RPC | Program id | RFQ domain |
 | --- | --- | --- | --- | --- |
@@ -51,7 +51,7 @@ const ix = await getFillBetIx(fill, feepayer, user, mmPrograms, hasActiveNetting
 
 `staging` runs on devnet RPCs with the staging program id and baked `config` / `mm_list`
 PDAs (`254` bumps); its RFQ messages use the devnet domain.
-`RFQ_NETWORK_DOMAIN` remains the legacy devnet-build constant.
+`RFQ_NETWORK_DOMAIN` defaults to `1` (`mainnet`); use `getRfqNetworkDomain(network)` for `devnet` / `staging`.
 
 ## Constants
 
@@ -70,7 +70,7 @@ PDAs (`254` bumps); its RFQ messages use the devnet domain.
 | `MAX_RFQ_PARLAY_LEGS` | `40` |
 | `MAX_PROMO_ALLOWED_MMS` | `10` |
 | `MAX_PROMO_ALLOWED_OPERATORS` | `5` |
-| `RFQ_NETWORK_DOMAIN` | `2` (devnet build) |
+| `RFQ_NETWORK_DOMAIN` | `1` (mainnet default; use `getRfqNetworkDomain(network)` for devnet/staging) |
 | `RFQ_BET_MESSAGE_KIND` … `RFQ_CASHOUT_PARLAY_MESSAGE_KIND` | `1` … `4` |
 | `DEFAULT_LIVE_CASHOUT_DELAY` | `30` (client default, **not** a Rust constant) |
 | `MAX_LIVE_CASHOUT_DELAY` | `3600` |
@@ -102,11 +102,14 @@ getCashoutPda(mmProgramId, cashoutId)
 getCashoutParlayPda(mmProgramId, cashoutId)
 getCashoutEscrowPda(owner, origBetId, isParlay)
 getEventResultPda(operator, eventId, period)
+getEventSeqPda(operator, eventId)
+getParlayLiveEventSeqPdas(legs, earlyLossLegIdx?)
 getMarketResultPda(operator, eventId, player, mkt, period)
 getResultPdaForMarket(marketId)
 getActiveBookRowsPda(mmProgramId, mint)
 getActiveBookLegsPda(mmProgramId, mint)
 getProofSessionPda(mmProgramId, mint)
+getDeltaStagePda(mmProgramId, mint)
 getMmInfoPda(mmProgramId)
 getFreebetIssuerPda(auth)
 getFreebetPda(auth, mint, freebetId)
@@ -164,6 +167,8 @@ getClaimCashoutEscrowIx(feepayer, escrow, ticket, mint)
 getRevertCashoutIx(...)
 getSettleBetIx(signer, betPda, bet)
 getSettleParlayIx(signer, betPda, parlay, earlyLossLegIdx?)
+getSettleCashoutIx(...)
+getSettleCashoutParlayIx(...)
 getSettleFreebetIx(...)
 getSettleFreebetParlayIx(...)
 getSettleBoostedBetIx(...)
@@ -176,11 +181,11 @@ promo-specific builder.
 ### Quote proxies
 
 ```ts
-getGetQuoteProxyIx(user, mms, fill, frontend?)
-getGetMarketQuotesProxyIx(user, mms, fill, frontend?)
-getGetParlayQuoteProxyIx(user, mms, fill, frontend?)
-getGetCashoutQuoteProxyIx(user, mms, bet, fill, frontend?)
-getGetParlayCashoutQuoteProxyIx(user, mms, parlay, fill, frontend?)
+getGetQuoteProxyIx(quote, user, mmPrograms, frontend?, networkOrProgramId?)
+getGetMarketQuotesProxyIx(quote, user, mmPrograms, frontend?, networkOrProgramId?)
+getGetParlayQuoteProxyIx(quote, user, mmPrograms, frontend?, networkOrProgramId?)
+getGetCashoutQuoteProxyIx(quote, user, marketId, mmPrograms, frontend?, networkOrProgramId?)
+getGetParlayCashoutQuoteProxyIx(quote, user, origLegs, mmPrograms, frontend?, networkOrProgramId?)
 ```
 
 These are simulation helpers. Quote-only calls allow up to 20 MMs.
@@ -191,9 +196,7 @@ For market maker programs written in TypeScript:
 
 ```ts
 getMmGetQuoteIx(...)
-getMmFillBetQuoteIx(...)
 getMmGetQuoteParlayIx(...)
-getMmFillParlayQuoteIx(...)
 getMmGetCashoutQuoteIx(...)
 getMmFillCashoutQuoteIx(...)
 getMmGetCashoutQuoteParlayIx(...)
@@ -205,15 +208,21 @@ getMmFillCashoutParlayQuoteIx(...)
 `getInitProgramIx`, `getChangeConfigStatusIx`, `getRegisterMmIx`,
 `getInitMmMintVaultIx`, `getCloseMmMintVaultIx`, `getDeregisterMmIx`,
 `getSetMmBlacklistIx`, `getSetLiveCashoutDelayIx`,
-`getSetLiveRollbackBucketSecsIx`, `getWithdrawFromLiabilityAccountIx`,
-`getPostEventResultIx`, `getPostMarketResultIx`, `getRollbackBetIx`,
-`getApplyResultsToParlayIx`, `getCloseOldResultIx`,
+`getSetLiveRollbackBucketSecsIx`, `getTransferAuthorityIx`, `getWithdrawFromLiabilityAccountIx`,
+`getPostEventResultIx`, `getPostMarketResultIx`, `getPostEventSeqIx`,
+`getRollbackBetIx`, `getApplyResultsToParlayIx`, `getCloseOldResultIx`,
 `getCreateNettingAccountIx`, `getCloseNettingAccountIx`,
+`getCrankLiveNettingIx`, `getSetNettingRouteFreezeIx`,
 `getSetNettingOperatorApprovedIx`, `getSetVaultPortfolioModeIx`,
+`getMigrateBetMode0ToMode1Ix`, `getMigrateBetMode1ToMode0Ix`,
+`getMigrateParlayMode0ToMode1Ix`, `getMigrateParlayMode1ToMode0Ix`,
 `getGrowActiveBookIx`, `getCompactActiveBookIx`, `getCloseActiveBookIx`,
-`getSnapshotPortfolioIx`, `getApplyLogDeltaIx`, `getStartProofSessionIx`,
-`getStartIslandIx`, `getStepVerifyTreeIx`, `getFinalizeProofSessionIx`,
-`getAbortProofSessionIx`, `getGrowProofSessionIx`, `getCloseProofSessionIx`,
+`getGrowMode1LogBufIx`, `getSnapshotPortfolioIx`, `getApplyLogDeltaIx`,
+`getStageLogDeltaIx`, `getCommitStagedDeltasIx`, `getAbortDeltaStageIx`,
+`getStartProofSessionIx`, `getStartIslandIx`, `getStepVerifyTreeIx`,
+`getCarryCleanIslandsIx`, `getCacheLastIslandIx`,
+`getFinalizeProofSessionIx`, `getAbortProofSessionIx`,
+`getGrowProofSessionIx`, `getCloseProofSessionIx`,
 `getInitFreebetIssuerIx`, `getRemoveFreebetIssuerIx`,
 `getCreatePromoIssuerAtaIx`, `getClosePromoIssuerAtaIx`,
 `getWithdrawFreebetFundsIx`, `getIssueFreebetIx`, `getRevokeFreebetIx`,
@@ -275,8 +284,7 @@ import {
    signRfqParlayQuote,
    signRfqCashoutQuote,
    signRfqCashoutParlayQuote,
-   verifyRfqBetQuote,
-   verifyRfqParlayQuote,
+   verifyEd25519SignatureForAddress,
    verifyRfqCashoutQuote,
    verifyRfqCashoutParlayQuote,
    encodeRfqSignatureBase64,
@@ -294,9 +302,9 @@ import {
 } from 'spamm-aggregator-sdk';
 ```
 
-`marketIdFromJson` / `marketIdToJson` convert between the 87-byte wire form and the
+`marketIdFromJson` / `marketIdToJson` convert between the 86-byte wire form and the
 API JSON shape (`eventId: { event, league, sport }`, `player`, `mkt`, `period`,
-`isPregame`, `operator`, `mint`).
+`operator`, `mint`).
 
 `RFQ_COLLECT_TIMEOUT_MS = 2000`, `RFQ_MM_WS_PATH = '/ws/mm'`,
 `MM_HELLO_AUTH_DOMAIN = 'spamm.rfq.mm.hello.v1'`,

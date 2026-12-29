@@ -47,6 +47,7 @@ fn freebet_fill_rfq_parlay_success() {
       RFQ_OFFER_EXPIRY,
    );
    let payload = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: STAKE,
       max_stake: 50_000_000,
@@ -84,6 +85,7 @@ fn freebet_fill_rfq_parlay_wrong_user() {
    let bet_id = 898u64;
    let sig = sign_rfq_parlay_quote(&user(), bet_id, 2, &table[..2], 50_000_000, combined, RFQ_OFFER_EXPIRY);
    let payload = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: STAKE,
       max_stake: 50_000_000,

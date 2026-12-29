@@ -11,7 +11,7 @@ use spamm_aggregator::{
    constants::MAX_PARLAY_LEGS,
    helpers::verify_clock_sysvar,
    state::{
-      mm_parlay_quote::GetQuoteParlayIxHeader, ParlayLegQuoted, ParlayLegSel,
+      mm_parlay_quote::GetQuoteParlayIxHeader, ParlayLegSel,
       GET_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_QUOTE_PARLAY_IX_HEADER_LEN,
       PARLAY_LEG_SEL_LEN,
    },
@@ -37,12 +37,17 @@ pub fn process(
       log!("get_quote_parlay: short");
       return set_parlay(0, 0, 0, &[]);
    }
-   // SAFETY: header length checked above.
-   let get_quote_parlay_view = unsafe {
-      GetQuoteParlayIxHeader::view_unchecked(&full_data[..GET_QUOTE_PARLAY_IX_HEADER_LEN])
-   };
+   let get_quote_parlay_view =
+      match GetQuoteParlayIxHeader::view(&full_data[..GET_QUOTE_PARLAY_IX_HEADER_LEN]) {
+         Ok(v) => v,
+         Err(_) => return set_parlay(0, 0, 0, &[]),
+      };
    let header = GetQuoteParlayIxHeader::own(get_quote_parlay_view);
    if unlikely(header.instruction_discriminator != GET_QUOTE_PARLAY_IX_DISCRIMINATOR) {
+      return set_parlay(0, 0, 0, &[]);
+   }
+   if unlikely(header.is_negated) {
+      // Decline negated ("NO") parlays by default; implement custom negated pricing here.
       return set_parlay(0, 0, 0, &[]);
    }
    let num_legs = header.num_legs;
@@ -61,7 +66,6 @@ pub fn process(
    }
 
    let offer = price::parlay::offer(n);
-   let mut legs = [ParlayLegQuoted::placeholder(); MAX_PARLAY_LEGS];
    for i in 0..n {
       let off = GET_QUOTE_PARLAY_IX_HEADER_LEN + i * PARLAY_LEG_SEL_LEN;
       let slot = &full_data[off..off + PARLAY_LEG_SEL_LEN];
@@ -83,7 +87,6 @@ pub fn process(
          log!("get_quote_parlay: leg accounts");
          return set_parlay(0, 0, 0, &[]);
       }
-      legs[i] = leg.with_odds(offer.leg_odds[i]);
    }
 
    set_parlay(offer.max_amount, offer.odds_scaled, num_legs, &offer.leg_odds)

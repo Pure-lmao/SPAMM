@@ -4,17 +4,21 @@
 //!   `1 * stake` from `HalfLost` cells (`2x` half-atoms), leaves `cancel_payout` unchanged,
 //!   drops `encumbrance`, and sets `rollback_deadline = 0` to prevent re-crank
 //! - Settling after crank uses `rollback_deadline != 0` and unwinds to exact zero
-//! - Late `rollback_bet` after crank restores the reserve, bumps encumbrance, enforces
-//!   `LateRollbackInsufficientBuffer`, and pins `rollback_deadline = u64::MAX`
+//! - Late `rollback_bet` after crank restores the reserve, bumps encumbrance (recording
+//!   a temporary deficit if vault balance is below the restored peak), and pins
+//!   `rollback_deadline = u64::MAX`
 
 use solana_instruction::{AccountMeta, Instruction};
+use solana_program_error::ProgramError;
 use solana_pubkey::Pubkey;
 
 use spamm_aggregator::constants::DEFAULT_LIVE_ROLLBACK_BUCKET_SECS;
 use spamm_aggregator::errors::SpammError;
 use spamm_aggregator::instructions::{
-   CRANK_LIVE_NETTING_IX_DISCRIMINATOR, FillBetIxData, ROLLBACK_BET_IX_DISCRIMINATOR,
+   CRANK_LIVE_NETTING_IX_DISCRIMINATOR, FillBetIxData, FillCashoutIxData, FillRfqCashoutIxData,
+   ROLLBACK_BET_IX_DISCRIMINATOR, SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
 };
+use spamm_aggregator::state::account_bet::BetResult;
 use spamm_aggregator::state::netting::account_netting::{
    FIXED_GRID_CELLS_OFFSET, FIXED_GRID_PEAK_OFFSET,
 };
@@ -24,13 +28,18 @@ use spamm_aggregator::state::{
 };
 
 use crate::common::{
-   admin, agg_program_id, assert_spamm_err, bet_pda_for, clock_sysvar_pubkey,
+   admin, agg_program_id, assert_program_err, assert_spamm_err, bet_pda_for, bet_token_ata, cashout_escrow_pda_for,
+   cashout_pda_for, claim_cashout_escrow_instruction_with_event_seqs, clock_sysvar_pubkey,
    close_netting_account_instruction, config_pda, create_netting_account_instruction,
-   encumbrance_pda, event_result_pda, event_seq_pda, fill_bet_instruction, liability_token_ata,
-   market_operator, mint_pubkey, netting_pda_for_scope, oracle_body_two_outcome,
-   post_event_result_instruction, read_encumbrance, read_netting_cancel_payout,
-   read_token_balance, rollback_bet_instruction, settle_bet_instruction_with_result_seq_and_netting,
-   system_owned_empty, user, Env, MmKeys,
+   encumbrance_pda, event_result_pda, event_seq_pda, fill_bet_instruction,
+   fill_bet_instruction_mms, fill_bet_netting_placeholder, fill_cashout_instruction,
+   fill_rfq_cashout_instruction, liability_token_ata, market_operator, mint_pubkey,
+   netting_pda_for_scope, oracle_body_two_outcome, post_event_result_instruction,
+   post_event_seq_instruction, read_encumbrance, read_netting_cancel_payout, read_token_balance,
+   revert_cashout_instruction, revert_cashout_instruction_with_event_seq, rollback_bet_instruction,
+   settle_bet_instruction_mms_with_result, settle_bet_instruction_with_result_seq_and_netting,
+   sign_rfq_cashout_quote, system_owned_empty, upsert_cashout_accounts, user, user_collateral_ata,
+   Env, MmKeys, RFQ_MAKER_SALT, RFQ_OFFER_EXPIRY,
 };
 
 const FILL_TS: u64 = 1_000;
@@ -47,7 +56,6 @@ fn live_ou025(eid: EventId) -> MarketId {
       player: 0,
       mkt: 51, // soccer O/U 0.25 (quarter-ball: 0-0 is HalfLost for Over / HalfWon for Under)
       period: 1,
-      is_pregame: false,
       operator: market_operator(),
       mint: mint_pubkey(),
    }
@@ -107,8 +115,10 @@ fn rollback_bet_with_netting_ix(
       accounts: vec![
          AccountMeta::new_readonly(admin(), true),
          AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new_readonly(agg_program_id(), false),
          AccountMeta::new(ticket, false),
          AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
          AccountMeta::new_readonly(mm_prog, false),
          AccountMeta::new(mm_enc, false),
          AccountMeta::new_readonly(mm_liab, false),
@@ -151,8 +161,15 @@ fn settle_live_netted(
    np: Pubkey,
 ) {
    let eseq = event_seq_pda(eid, &market_operator());
-   if env.get_account(&eseq).is_none() {
+   if env.get_account(&eseq).map(|a| a.data.is_empty()).unwrap_or(true) {
       env.upsert(eseq, system_owned_empty());
+      let r_seq = env.run_ix(post_event_seq_instruction(
+         admin(),
+         eid,
+         market_operator(),
+         &[(2, u64::MAX)],
+      ));
+      assert!(r_seq.program_result.is_ok(), "post_event_seq failed: {:?}", r_seq);
    }
    let r = env.run_ix(settle_bet_instruction_with_result_seq_and_netting(
       bet_pda, bet_id, result_pda, eseq, np,
@@ -211,7 +228,7 @@ fn mode0_live_crank_drops_lost_and_halflost_and_settles_to_zero() {
       bet_a,
       &[(mm.program_id, mm.encumbrance(), np)],
    ));
-   assert!(r_early.program_result.is_err(), "crank at deadline must fail");
+   assert_program_err(&r_early, ProgramError::InvalidInstructionData);
 
    // Advance past deadline and crank Bet A (Over 0.25):
    // HalfLost cell (0,0) drops by 1*stake (5M -> 4M); Won cell (1,0) unchanged (6M).
@@ -233,7 +250,7 @@ fn mode0_live_crank_drops_lost_and_halflost_and_settles_to_zero() {
       bet_a,
       &[(mm.program_id, mm.encumbrance(), np)],
    ));
-   assert!(r_re.program_result.is_err(), "re-crank must fail");
+   assert_program_err(&r_re, ProgramError::InvalidInstructionData);
 
    // Crank Bet B (Under 0.25):
    // Lost cell (1,0) drops by 2*stake (6M -> 4M); HalfWon cell (0,0) unchanged (4M).
@@ -310,8 +327,8 @@ fn mode0_late_rollback_after_crank_restores_reserve_and_checks_buffer() {
    liab_acc.data[64..72].copy_from_slice(&2_000_000u64.to_le_bytes());
    env.upsert(liab, liab_acc);
 
-   // Late rollback on Bet B must fail with LateRollbackInsufficientBuffer because restoring
-   // Bet B's Lost cell bumps score (1,0) from 4M -> 6M (peak 2M -> 3M).
+   // Mode 0 late rollback on Bet B succeeds even without buffer (recording temporary deficit
+   // just like Mode 1), bumps enc to 3M, and pins deadline to u64::MAX.
    let r_short = env.run_ix(rollback_bet_with_netting_ix(
       bet_b,
       mm.program_id,
@@ -319,32 +336,28 @@ fn mode0_late_rollback_after_crank_restores_reserve_and_checks_buffer() {
       liab,
       np,
    ));
-   assert_spamm_err(&r_short, SpammError::LateRollbackInsufficientBuffer);
-
-   // Restore liability balance and retry -> succeeds, bumps enc to 3M, pins deadline to u64::MAX.
-   let mut liab_acc = env.get_account(&liab).expect("liab ata").clone();
-   liab_acc.data[64..72].copy_from_slice(&orig_bal.max(3_000_000).to_le_bytes());
-   env.upsert(liab, liab_acc);
-   let r_ok = env.run_ix(rollback_bet_with_netting_ix(
-      bet_b,
-      mm.program_id,
-      mm.encumbrance(),
-      liab,
-      np,
-   ));
-   assert!(r_ok.program_result.is_ok(), "late rollback failed: {:?}", r_ok);
+   assert!(r_short.program_result.is_ok(), "late rollback without buffer should succeed: {:?}", r_short);
    assert!(!read_bet_cranked(&env, &bet_b));
    assert_eq!(read_bet_deadline(&env, &bet_b), u64::MAX);
    assert_eq!(read_fixed_cell(&env, &np, 1), 6_000_000);
    assert_eq!(read_netting_peak(&env, &np), 3_000_000);
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 3_000_000);
+   // Vault is temporarily in deficit until MM tops up / collateral shortfall is pulled.
+   assert_eq!(read_token_balance(&env, &liab), 2_000_000);
+   assert!(read_token_balance(&env, &liab) < read_encumbrance(&env, &encumbrance_pda()) as u64);
+
+   // Restore liability balance to cover encumbrance.
+   let mut liab_acc = env.get_account(&liab).expect("liab ata").clone();
+   liab_acc.data[64..72].copy_from_slice(&orig_bal.max(3_000_000).to_le_bytes());
+   env.upsert(liab, liab_acc);
+   assert!(read_token_balance(&env, &liab) >= read_encumbrance(&env, &encumbrance_pda()) as u64);
 
    // Cannot crank a rolled-back ticket.
    let r_crank_rb = env.run_ix(crank_live_netting_ix(
       bet_b,
       &[(mm.program_id, mm.encumbrance(), np)],
    ));
-   assert!(r_crank_rb.program_result.is_err());
+   assert_program_err(&r_crank_rb, ProgramError::InvalidInstructionData);
 
    // Settle both bets (A=Won 2M, B=RolledBack 1M) -> exact zero!
    let er = event_result_pda(&eid, &market_operator(), 1);
@@ -383,7 +396,7 @@ fn mode0_ontime_rollback_pins_deadline_and_blocks_later_crank() {
       bet_a,
       &[(mm.program_id, mm.encumbrance(), np)],
    ));
-   assert!(r_crank.program_result.is_err(), "crank on rolled-back ticket must fail");
+   assert_program_err(&r_crank, ProgramError::InvalidInstructionData);
 }
 
 #[test]
@@ -395,7 +408,6 @@ fn mode0_pregame_crank_rejected() {
       player: 0,
       mkt: 51,
       period: 1,
-      is_pregame: true,
       operator: market_operator(),
       mint: mint_pubkey(),
    };
@@ -436,7 +448,7 @@ fn mode0_pregame_crank_rejected() {
       bet,
       &[(mm.program_id, mm.encumbrance(), np)],
    ));
-   assert!(r_crank.program_result.is_err(), "pregame crank must fail");
+   assert_program_err(&r_crank, ProgramError::InvalidInstructionData);
 }
 
 #[test]
@@ -449,7 +461,6 @@ fn mode0_dyn2d_live_crank_and_settle_to_zero() {
       player: 0,
       mkt: 201, // basketball spread
       period: 0,
-      is_pregame: false,
       operator: market_operator(),
       mint: mint_pubkey(),
    };
@@ -529,7 +540,6 @@ fn mode0_sep1d_live_crank_and_settle_to_zero() {
       player: 0,
       mkt: 1401, // basketball total 200.5
       period: 0,
-      is_pregame: false,
       operator: market_operator(),
       mint: mint_pubkey(),
    };
@@ -605,7 +615,6 @@ fn mode0_fight_grid_live_crank_and_settle_to_zero() {
       player: 0,
       mkt: 1, // fight moneyline
       period: 0,
-      is_pregame: false,
       operator: market_operator(),
       mint: mint_pubkey(),
    };
@@ -694,7 +703,307 @@ fn crank_live_netting_rejects_unnetted_and_mode1_tickets() {
 
    env.set_clock_unix_timestamp((deadline + 1) as i64);
    let r_crank = env.run_ix(crank_live_netting_ix(bet, &[]));
-   assert!(r_crank.program_result.is_err(), "crank must reject ticket with zero Mode 0 netted fillers");
+   assert_program_err(&r_crank, ProgramError::InvalidInstructionData);
    assert_eq!(read_bet_deadline(&env, &bet), deadline, "deadline must remain intact");
    assert!(!read_bet_cranked(&env, &bet));
+}
+
+/// Regression (Fix 2): Full live cashout of a cranked Mode 0 ticket → `rollback_bet(co)` restores
+/// the live reserve and clears `co.mode0_live_cranked = false` → `revert_cashout` must copy
+/// `mode0_live_cranked = false` back onto `orig` so settlement unwinds `NettingPda` and
+/// `encumbrance` to exact zero and `close_netting_account` succeeds.
+#[test]
+fn fix2_mode0_cranked_full_cashout_revert_preserves_cranked_flag_and_closes_netting() {
+   let (mut env, mm, eid, mid, np, bet_a, bet_b) = setup_live_pair();
+   let set_delay_ix = env.agg_ix(
+      SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+      30u32.to_le_bytes().to_vec(),
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+      ],
+   );
+   assert!(env.run_ix(set_delay_ix).program_result.is_ok());
+
+   // Advance past rollback_deadline and crank bet_a (sets bet_a.mode0_live_cranked = true).
+   env.set_clock_unix_timestamp((DEADLINE + 1) as i64);
+   assert!(env
+      .run_ix(crank_live_netting_ix(
+         bet_a,
+         &[(mm.program_id, mm.encumbrance(), np)],
+      ))
+      .program_result
+      .is_ok());
+   assert!(read_bet_cranked(&env, &bet_a));
+
+   // 100% live cashout of bet_a (copies mode0_live_cranked = true onto co, sets bet_a = CashedOut).
+   let co_id = 9901u64;
+   let co = cashout_pda_for(&mm.program_id, co_id);
+   let escrow = cashout_escrow_pda_for(&user(), 7101, false);
+   let escrow_ata = bet_token_ata(&escrow);
+   upsert_cashout_accounts(&mut env, co, escrow);
+   let co_data = FillCashoutIxData {
+      orig_bet_id: 7101,
+      cashout_id: co_id,
+      amount: 1_000_000,
+      min_payout: 1,
+      event_state_sequence: 2,
+      event_game_state: EventGameState::zeroed(),
+   };
+   assert!(env
+      .run_ix(fill_cashout_instruction(
+         &co_data, bet_a, co, escrow, escrow_ata, &mid,
+      ))
+      .program_result
+      .is_ok());
+
+   // Rollback co with netting PDA -> restores live reserve & sets co.mode0_live_cranked = false.
+   let r_rb = env.run_ix(rollback_bet_with_netting_ix(
+      co,
+      mm.program_id,
+      mm.encumbrance(),
+      liability_token_ata(),
+      np,
+   ));
+   assert!(r_rb.program_result.is_ok(), "rollback co failed: {:?}", r_rb);
+
+   // Revert cashout -> bet_a MUST inherit mode0_live_cranked = false and rollback_deadline = u64::MAX.
+   let r_rev = env.run_ix(revert_cashout_instruction(bet_a, co, escrow, escrow_ata));
+   assert!(r_rev.program_result.is_ok(), "revert_cashout failed: {:?}", r_rev);
+   let bet_a_hdr = BetAccountData::decode_header(&env.get_account(&bet_a).unwrap().data).unwrap();
+   assert!(!bet_a_hdr.mode0_live_cranked, "orig must inherit mode0_live_cranked = false");
+   assert_eq!(bet_a_hdr.rollback_deadline, u64::MAX);
+   assert!(matches!(bet_a_hdr.result, BetResult::RolledBack));
+
+   // Post final result (1-0) and settle both bets -> netting and encumbrance must reach exact zero!
+   let er = event_result_pda(&eid, &market_operator(), 1);
+   env.upsert(er, system_owned_empty());
+   assert!(env
+      .run_ix(post_event_result_instruction(
+         market_operator(),
+         &eid,
+         market_operator(),
+         1,
+         EventResultStatus::Final,
+         1,
+         0,
+      ))
+      .program_result
+      .is_ok());
+   settle_live_netted(&mut env, bet_a, 7101, er, &eid, np);
+   settle_live_netted(&mut env, bet_b, 7102, er, &eid, np);
+   assert_eq!(read_netting_peak(&env, &np), 0);
+   assert_eq!(read_netting_cancel_payout(&env, &np), 0);
+   assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
+   assert!(env
+      .run_ix(close_netting_account_instruction(
+         &mm,
+         &eid,
+         1,
+         market_operator(),
+         mint_pubkey(),
+      ))
+      .program_result
+      .is_ok());
+}
+
+/// Regression (Fix 1.1): Multi-filler partial live cashout where `cashout` gets 0 stake on the
+/// Mode 0 netted filler while `orig` keeps it. After deadline, `orig` is cranked (`cranked = true`),
+/// `cashout` cannot be cranked (`eligible_count == 0`), and `EventSeqPDA` invalidates only the
+/// cashout. `revert_cashout` with `[event_seq_pda]` must succeed without wrongly rolling back
+/// `orig`, preserving `orig.mode0_live_cranked = true` and unwinding cleanly on settle.
+#[test]
+fn fix1_1_multifiller_partial_live_cashout_vacuous_crank_revert_via_event_seq() {
+   let mut env = Env::new();
+   let eid = event_id_soccer();
+   let mid = live_ou025(eid);
+   // MM A (Mode 0 netted, 22_000) fills first 100M as fillers[0]; MM B (unnetted, 20_000) fills
+   // second 100M as fillers[1] (total stake = 200M).
+   let body_a = oracle_body_two_outcome(22_000, 18_000);
+   let body_b = oracle_body_two_outcome(20_000, 20_000);
+   let mm_a = MmKeys::default_mm();
+   let mm_b = MmKeys::extra(1);
+   env.bootstrap_mm_with_markets(&[(mid, body_a.as_slice())]);
+   env.bootstrap_extra_mm(&mm_b, &[(mid, body_b.as_slice())]);
+   env.approve_netting_operator(market_operator(), true);
+
+   env.patch_event_state_sequence(&eid, 2);
+   env.patch_event_state_sequence_at(&mm_b, &eid, 2);
+
+   let np = netting_pda_for_scope(&mm_a.program_id, &eid, 1, &market_operator(), &mint_pubkey());
+   env.upsert(np, system_owned_empty());
+   assert!(env
+      .run_ix(create_netting_account_instruction(
+         &mm_a,
+         &eid,
+         1,
+         market_operator(),
+         mint_pubkey(),
+         NettingKind::FixedScorelineGrid,
+      ))
+      .program_result
+      .is_ok());
+
+   let set_delay_ix = env.agg_ix(
+      SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR,
+      30u32.to_le_bytes().to_vec(),
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new(config_pda(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+      ],
+   );
+   assert!(env.run_ix(set_delay_ix).program_result.is_ok());
+
+   env.set_clock_unix_timestamp(FILL_TS as i64);
+   let bet_id = 7201u64;
+   let bet = bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let stake = 200_000_000u64;
+   let fill = FillBetIxData {
+      bet_id,
+      market_id: mid,
+      side: 0,
+      amount: stake,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 2,
+      event_game_state: EventGameState::zeroed(),
+   };
+   let r_fill = env.run_ix(fill_bet_instruction_mms(
+      &fill,
+      bet,
+      &[(&mm_a, np), (&mm_b, fill_bet_netting_placeholder())],
+      &mid,
+   ));
+   assert!(r_fill.program_result.is_ok(), "multi-filler fill failed: {:?}", r_fill);
+
+   // Partial live cashout of 1 atom: floor(100M * 1 / 200M) == 0 on fillers[0] (MM A netted),
+   // remainder 1 on fillers[1] (MM B unnetted).
+   let co_id = 7201u64;
+   let co = cashout_pda_for(&mm_a.program_id, co_id);
+   let escrow = cashout_escrow_pda_for(&user(), bet_id, false);
+   let escrow_ata = bet_token_ata(&escrow);
+   upsert_cashout_accounts(&mut env, co, escrow);
+   env.set_clock_unix_timestamp((FILL_TS + 10) as i64);
+   let orig_hdr = BetAccountData::decode_header(&env.get_account(&bet).unwrap().data).unwrap();
+   let co_data = FillRfqCashoutIxData {
+      orig_bet_id: bet_id,
+      cashout_id: co_id,
+      amount: 1,
+      min_payout: 1,
+      max_payment: 1,
+      offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: RFQ_MAKER_SALT,
+      event_state_sequence: 2,
+      event_game_state: EventGameState::zeroed(),
+   };
+   let co_sig = sign_rfq_cashout_quote(
+      &user(),
+      bet_id,
+      co_id,
+      co_data.amount,
+      co_data.max_payment,
+      co_data.offer_expiry,
+      co_data.event_state_sequence,
+      &co_data.event_game_state,
+      &mid,
+      0,
+      orig_hdr.amount,
+      orig_hdr.payout,
+      orig_hdr.timestamp,
+   );
+   let r_co = env.run_ix(fill_rfq_cashout_instruction(
+      &co_data, &co_sig, bet, co, escrow, escrow_ata, &mid,
+   ));
+   assert!(r_co.program_result.is_ok(), "partial cashout failed: {:?}", r_co);
+
+   // [C-06]: cranking orig while a live CashoutEscrow is open must fail with InvalidCashout.
+   env.set_clock_unix_timestamp((DEADLINE + 1) as i64);
+   let r_crank_orig = env.run_ix(crank_live_netting_ix(
+      bet,
+      &[(mm_a.program_id, mm_a.encumbrance(), np)],
+   ));
+   assert_spamm_err(&r_crank_orig, SpammError::InvalidCashout);
+   assert!(!read_bet_cranked(&env, &bet));
+
+   let r_crank_co = env.run_ix(crank_live_netting_ix(co, &[]));
+   assert_spamm_err(&r_crank_co, SpammError::InvalidCashout);
+
+   // Post EventSeqPDA valid at FILL_TS (orig valid), invalid at FILL_TS + 10 (cashout invalid).
+   let es = event_seq_pda(&eid, &market_operator());
+   env.upsert(es, system_owned_empty());
+   assert!(env
+      .run_ix(post_event_seq_instruction(
+         market_operator(),
+         &eid,
+         market_operator(),
+         &[(2, FILL_TS)],
+      ))
+      .program_result
+      .is_ok());
+
+   // Claim is blocked by EventSeqPDA -> CashoutMustRevert.
+   let r_claim = env.run_ix(claim_cashout_escrow_instruction_with_event_seqs(
+      escrow,
+      escrow_ata,
+      bet,
+      co,
+      &[es],
+   ));
+   assert_spamm_err(&r_claim, SpammError::CashoutMustRevert);
+
+   // Revert via EventSeqPDA in fixed slot 17 succeeds with matching mode0_live_cranked = false.
+   let r_rev = env.run_ix(revert_cashout_instruction_with_event_seq(
+      bet,
+      co,
+      escrow,
+      escrow_ata,
+      es,
+   ));
+   assert!(r_rev.program_result.is_ok(), "revert_cashout failed: {:?}", r_rev);
+   let restored = BetAccountData::decode_header(&env.get_account(&bet).unwrap().data).unwrap();
+   assert!(matches!(restored.result, BetResult::Pending));
+   assert!(!restored.mode0_live_cranked, "orig must remain mode0_live_cranked = false until cranked");
+   assert_eq!(restored.amount, stake);
+
+   // Now that the live escrow is closed, cranking orig succeeds cleanly.
+   let r_crank_after = env.run_ix(crank_live_netting_ix(
+      bet,
+      &[(mm_a.program_id, mm_a.encumbrance(), np)],
+   ));
+   assert!(r_crank_after.program_result.is_ok(), "crank orig after revert failed: {:?}", r_crank_after);
+   assert!(read_bet_cranked(&env, &bet));
+
+   // Post final result (0-0 -> HalfLost on Over 0.25) and settle -> both MMs unwind to exact 0!
+   let er = event_result_pda(&eid, &market_operator(), 1);
+   env.upsert(er, system_owned_empty());
+   assert!(env
+      .run_ix(post_event_result_instruction(
+         market_operator(),
+         &eid,
+         market_operator(),
+         1,
+         EventResultStatus::Final,
+         0,
+         0,
+      ))
+      .program_result
+      .is_ok());
+   let mut settle_ix = settle_bet_instruction_mms_with_result(
+      user(),
+      user_collateral_ata(),
+      bet,
+      bet_id,
+      er,
+      &[(&mm_a, np), (&mm_b, fill_bet_netting_placeholder())],
+   );
+   // Slot 12 is event_seq_pda (slot 11 is result_pda).
+   settle_ix.accounts[12] = AccountMeta::new_readonly(es, false);
+   let r_settle = env.run_ix(settle_ix);
+   assert!(r_settle.program_result.is_ok(), "settle multi-filler failed: {:?}", r_settle);
+   assert_eq!(read_netting_peak(&env, &np), 0);
+   assert_eq!(read_netting_cancel_payout(&env, &np), 0);
+   assert_eq!(read_encumbrance(&env, &mm_a.encumbrance()), 0);
+   assert_eq!(read_encumbrance(&env, &mm_b.encumbrance()), 0);
 }

@@ -6,6 +6,7 @@ use std::fmt;
 
 use pinocchio::Address;
 use spamm_aggregator::{
+   helpers::sha256_parts,
    instructions::portfolio::snapshot_and_delta::{
       DELTA_OP_ADD_EXISTING, DELTA_OP_ADD_NEW, DELTA_OP_REMOVE, DELTA_OP_ROLLBACK_EXISTING,
       DELTA_OP_ROLLBACK_NEW,
@@ -13,10 +14,13 @@ use spamm_aggregator::{
    state::{
       ACTIVE_BOOK_HEADER_LEN, ACTIVE_BOOK_LEGS_DISCRIMINATOR, ACTIVE_BOOK_LEGS_HEADER_LEN,
       ACTIVE_BOOK_ROWS_DISCRIMINATOR, ActiveBookHeader, ActiveBookLegsHeader, BOOK_LEG_LEN,
-      BOOK_ROW_FLAG_IS_MULTI_EVENT, BOOK_ROW_FLAG_IS_PARLAY, BOOK_ROW_LEN, BookLeg, BookRow,
-      EventId, LOG_OP_ADD, LOG_OP_REMOVE, LOG_OP_ROLLBACK, MAX_BOOK_OPERATORS, TICKET_KIND_PARLAY,
-      compute_book_row_mod_max_profit, compute_book_row_ticket_type_hash, fold_log_hash,
-      fold_rollback_log_hash, read_book_leg, read_book_operator, read_book_row,
+      BOOK_ROW_FLAG_IS_MULTI_EVENT, BOOK_ROW_FLAG_IS_NEGATED, BOOK_ROW_FLAG_IS_PARLAY,
+      BOOK_ROW_LEN, BookLeg, BookRow, CachedIsland, EventId, ISLAND_FLAG_DIRTY,
+      ISLAND_FLAG_VALID, LOG_OP_ADD, LOG_OP_REMOVE, LOG_OP_ROLLBACK, MAX_BOOK_OPERATORS,
+      MAX_CACHED_ISLANDS, NO_ISLAND_ID, TICKET_KIND_NEGATED_PARLAY, TICKET_KIND_PARLAY,
+      canonical_book_leg_odds, compute_book_row_mod_max_profit,
+      compute_book_row_ticket_type_hash, fold_log_hash, fold_rollback_log_hash, read_book_leg,
+      read_book_operator, read_book_row, read_cached_island,
    },
 };
 use zeropod::{Layout, ZeroPod};
@@ -96,7 +100,7 @@ pub enum DeltaEvent {
 }
 
 impl DeltaEvent {
-   /// Convert a decoded `NV1L` `sol_log_data` event into a `DeltaEvent`.
+   /// Convert a decoded `NV1L` event (from `emit_mode1_log` or `NRB1` ring buffer) into a `DeltaEvent`.
    pub fn from_NV1L(ev: &Mode1LogEvent) -> Result<Self, String> {
       match ev.op {
          LOG_OP_ADD => Ok(Self::Add {
@@ -129,6 +133,7 @@ pub struct BookMirror {
    pub rows: Vec<BookRow>,
    pub legs: Vec<BookLeg>,
    pub row_by_hash: HashMap<[u8; 32], usize>,
+   pub cached_islands: Vec<CachedIsland>,
    pub allocated_rows_bytes: usize,
    pub allocated_legs_bytes: usize,
    pub synced_seq: u64,
@@ -142,6 +147,7 @@ impl BookMirror {
          rows: Vec::new(),
          legs: Vec::new(),
          row_by_hash: HashMap::new(),
+         cached_islands: Vec::new(),
          allocated_rows_bytes: 0,
          allocated_legs_bytes: 0,
          synced_seq: 0,
@@ -210,16 +216,99 @@ impl BookMirror {
          legs.push(leg);
       }
 
+      let mut cached_islands = Vec::with_capacity(MAX_CACHED_ISLANDS);
+      for s in 0..MAX_CACHED_ISLANDS {
+         let ci = read_cached_island(rows_data, s)
+            .map_err(|e| format!("read_cached_island({s}): {e:?}"))?;
+         cached_islands.push(ci);
+      }
+
       Ok(Self {
          operators,
          rows,
          legs,
          row_by_hash,
+         cached_islands,
          allocated_rows_bytes: rows_data.len(),
          allocated_legs_bytes: legs_data.len(),
          synced_seq: hdr.synced_seq(),
          synced_log_hash: ZeroPod::own(hdr.synced_log_hash()),
       })
+   }
+
+   fn mark_island_dirty(&mut self, island_id: u16) {
+      if island_id != NO_ISLAND_ID {
+         if let Some(ci) = self.cached_islands.get_mut(island_id as usize) {
+            ci.flags |= ISLAND_FLAG_DIRTY;
+         }
+      }
+   }
+
+   /// Return clean, carryable cached islands `(slot, sorted_row_indices, cap_c)` whose rows and
+   /// operators are still valid and untouched since the last finalized proof.
+   pub fn clean_carryable_islands(
+      &self,
+      approved_operators: &HashSet<Address>,
+   ) -> Vec<(u16, Vec<u16>, u64)> {
+      if self.cached_islands.is_empty() {
+         return Vec::new();
+      }
+      let mut by_slot: HashMap<u16, Vec<u16>> = HashMap::new();
+      for (gi, row) in self.rows.iter().enumerate() {
+         if (row.stake | row.reserved_profit) == 0 || row.island_id == NO_ISLAND_ID {
+            continue;
+         }
+         by_slot.entry(row.island_id).or_default().push(gi as u16);
+      }
+      let mut out = Vec::new();
+      for (slot, ci) in self.cached_islands.iter().enumerate() {
+         if ci.flags != ISLAND_FLAG_VALID || ci.live_rows == 0 {
+            continue;
+         }
+         let mut ops_ok = true;
+         let mut mask = ci.op_mask;
+         while mask != 0 {
+            let op_i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let approved = self
+               .operators
+               .get(op_i)
+               .map(|a| approved_operators.contains(a))
+               .unwrap_or(false);
+            if !approved {
+               ops_ok = false;
+               break;
+            }
+         }
+         if !ops_ok {
+            continue;
+         }
+         let Some(rows) = by_slot.get(&(slot as u16)) else {
+            continue;
+         };
+         if rows.len() != ci.live_rows as usize {
+            continue;
+         }
+         let mut rows_le = Vec::with_capacity(rows.len() * 2);
+         for &r in rows {
+            rows_le.extend_from_slice(&r.to_le_bytes());
+         }
+         if sha256_parts(&[&rows_le]) == ci.rows_hash {
+            out.push((slot as u16, rows.clone(), ci.cap_c));
+         }
+      }
+      out
+   }
+
+   pub fn free_cache_slots(&self) -> usize {
+      if self.cached_islands.is_empty() {
+         return MAX_CACHED_ISLANDS;
+      }
+      self
+         .cached_islands
+         .iter()
+         .filter(|ci| ci.flags == 0 || (ci.flags & ISLAND_FLAG_DIRTY) != 0)
+         .count()
    }
 
    fn get_or_add_op(&mut self, op: Address) -> u8 {
@@ -255,13 +344,14 @@ impl BookMirror {
                   operator_idx: op_idx,
                   side: l.side,
                   rollback_deadline: l.rollback_deadline,
-                  odds_scaled: l.odds_scaled,
+                  odds_scaled: canonical_book_leg_odds(*kind, l.odds_scaled),
                });
             }
-            let tth = compute_book_row_ticket_type_hash(*kind, &blegs, &sim_ops).unwrap();
-            if !self.row_by_hash.contains_key(&tth) && seen_new.insert(tth) {
-               extra_rows += 1;
-               extra_legs += legs.len();
+            if let Ok(tth) = compute_book_row_ticket_type_hash(*kind, &blegs, &sim_ops) {
+               if !self.row_by_hash.contains_key(&tth) && seen_new.insert(tth) {
+                  extra_rows += 1;
+                  extra_legs += legs.len();
+               }
             }
          }
       }
@@ -278,6 +368,18 @@ impl BookMirror {
       events: &[DeltaEvent],
       max_chunk_bytes: usize,
    ) -> Vec<Vec<u8>> {
+      self
+         .try_apply_events_and_encode_deltas(events, max_chunk_bytes)
+         .expect("BookMirror::apply_events_and_encode_deltas failed")
+   }
+
+   /// Fallible variant of `apply_events_and_encode_deltas` for daemon/RPC callers so a book
+   /// mismatch returns `Err` instead of panicking the process.
+   pub fn try_apply_events_and_encode_deltas(
+      &mut self,
+      events: &[DeltaEvent],
+      max_chunk_bytes: usize,
+   ) -> Result<Vec<Vec<u8>>, String> {
       let mut chunks = Vec::new();
       let mut cur = Vec::new();
 
@@ -300,11 +402,11 @@ impl BookMirror {
                      operator_idx: op_idx,
                      side: l.side,
                      rollback_deadline: l.rollback_deadline,
-                     odds_scaled: l.odds_scaled,
+                     odds_scaled: canonical_book_leg_odds(*kind, l.odds_scaled),
                   });
                }
-               let tth =
-                  compute_book_row_ticket_type_hash(*kind, &blegs, &self.operators).unwrap();
+               let tth = compute_book_row_ticket_type_hash(*kind, &blegs, &self.operators)
+                  .map_err(|e| format!("BookMirror::Add hash failed: {e:?}"))?;
 
                self.synced_log_hash = fold_log_hash(
                   &self.synced_log_hash,
@@ -316,17 +418,27 @@ impl BookMirror {
                self.synced_seq += 1;
 
                if let Some(&row_idx) = self.row_by_hash.get(&tth) {
+                  let old_isl = self.rows[row_idx].island_id;
+                  self.mark_island_dirty(old_isl);
                   let row = &mut self.rows[row_idx];
-                  row.stake += *stake;
-                  row.reserved_profit += *reserved_profit;
+                  row.island_id = NO_ISLAND_ID;
+                  row.stake = row
+                     .stake
+                     .checked_add(*stake)
+                     .ok_or_else(|| "BookMirror::Add stake overflow".to_string())?;
+                  row.reserved_profit = row
+                     .reserved_profit
+                     .checked_add(*reserved_profit)
+                     .ok_or_else(|| "BookMirror::Add reserved_profit overflow".to_string())?;
                   let start = row.leg_start as usize;
                   let end = start + row.num_legs as usize;
                   let (mod_max, _) = compute_book_row_mod_max_profit(
                      row.stake,
                      row.reserved_profit,
+                     (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0,
                      &self.legs[start..end],
                   )
-                  .unwrap();
+                  .map_err(|e| format!("BookMirror::Add mod_max failed: {e:?}"))?;
                   row.modified_win_max_profit = mod_max;
 
                   let mut op_bytes = Vec::with_capacity(19);
@@ -338,11 +450,20 @@ impl BookMirror {
                } else {
                   let leg_start = self.legs.len() as u32;
                   self.legs.extend_from_slice(&blegs);
-                  let (mod_max, is_multi) =
-                     compute_book_row_mod_max_profit(*stake, *reserved_profit, &blegs).unwrap();
+                  let is_negated = *kind == TICKET_KIND_NEGATED_PARLAY;
+                  let (mod_max, is_multi) = compute_book_row_mod_max_profit(
+                     *stake,
+                     *reserved_profit,
+                     is_negated,
+                     &blegs,
+                  )
+                  .map_err(|e| format!("BookMirror::Add new mod_max failed: {e:?}"))?;
                   let mut flags = 0u8;
-                  if *kind == TICKET_KIND_PARLAY {
+                  if *kind == TICKET_KIND_PARLAY || *kind == TICKET_KIND_NEGATED_PARLAY {
                      flags |= BOOK_ROW_FLAG_IS_PARLAY;
+                  }
+                  if is_negated {
+                     flags |= BOOK_ROW_FLAG_IS_NEGATED;
                   }
                   if is_multi {
                      flags |= BOOK_ROW_FLAG_IS_MULTI_EVENT;
@@ -356,7 +477,7 @@ impl BookMirror {
                      leg_start,
                      num_legs: blegs.len() as u8,
                      flags,
-                     _pad: [0u8; 2],
+                     island_id: NO_ISLAND_ID,
                   });
                   self.row_by_hash.insert(tth, row_idx);
 
@@ -396,18 +517,18 @@ impl BookMirror {
                      operator_idx: op_idx,
                      side: l.side,
                      rollback_deadline: l.rollback_deadline,
-                     odds_scaled: l.odds_scaled,
+                     odds_scaled: canonical_book_leg_odds(*kind, l.odds_scaled),
                   });
                }
-               let tth =
-                  compute_book_row_ticket_type_hash(*kind, &blegs, &self.operators).unwrap();
-               self.apply_remove_by_hash(tth, *stake, *reserved_profit)
+               let tth = compute_book_row_ticket_type_hash(*kind, &blegs, &self.operators)
+                  .map_err(|e| format!("BookMirror::Remove hash failed: {e:?}"))?;
+               self.try_apply_remove_by_hash(tth, *stake, *reserved_profit)?
             }
             DeltaEvent::RemoveByHash {
                ticket_type_hash,
                stake,
                reserved_profit,
-            } => self.apply_remove_by_hash(*ticket_type_hash, *stake, *reserved_profit),
+            } => self.try_apply_remove_by_hash(*ticket_type_hash, *stake, *reserved_profit)?,
             DeltaEvent::Rollback {
                from_ticket_type_hash,
                kind,
@@ -418,7 +539,7 @@ impl BookMirror {
                let old_row_idx = *self
                   .row_by_hash
                   .get(from_ticket_type_hash)
-                  .expect("BookMirror::Rollback old target row must exist");
+                  .ok_or_else(|| "BookMirror::Rollback old target row not found".to_string())?;
                let mut blegs = Vec::with_capacity(legs.len());
                for l in legs {
                   let op_idx = self.get_or_add_op(l.operator);
@@ -430,21 +551,29 @@ impl BookMirror {
                      operator_idx: op_idx,
                      side: l.side,
                      rollback_deadline: l.rollback_deadline,
-                     odds_scaled: l.odds_scaled,
+                     odds_scaled: canonical_book_leg_odds(*kind, l.odds_scaled),
                   });
                }
-               let to_tth =
-                  compute_book_row_ticket_type_hash(*kind, &blegs, &self.operators).unwrap();
-               assert_ne!(
-                  to_tth, *from_ticket_type_hash,
-                  "BookMirror::Rollback to_tth must differ from from_tth"
-               );
+               let to_tth = compute_book_row_ticket_type_hash(*kind, &blegs, &self.operators)
+                  .map_err(|e| format!("BookMirror::Rollback hash failed: {e:?}"))?;
+               if to_tth == *from_ticket_type_hash {
+                  return Err("BookMirror::Rollback to_tth must differ from from_tth".to_string());
+               }
 
                // Decrement old row.
                {
+                  let old_isl = self.rows[old_row_idx].island_id;
+                  self.mark_island_dirty(old_isl);
                   let old_row = &mut self.rows[old_row_idx];
-                  old_row.stake = old_row.stake.saturating_sub(*stake);
-                  old_row.reserved_profit -= *reserved_profit;
+                  old_row.island_id = NO_ISLAND_ID;
+                  old_row.stake = old_row
+                     .stake
+                     .checked_sub(*stake)
+                     .ok_or_else(|| "BookMirror::Rollback stake underflow".to_string())?;
+                  old_row.reserved_profit = old_row
+                     .reserved_profit
+                     .checked_sub(*reserved_profit)
+                     .ok_or_else(|| "BookMirror::Rollback reserved_profit underflow".to_string())?;
                   if old_row.stake == 0 && old_row.reserved_profit == 0 {
                      old_row.modified_win_max_profit = 0;
                   } else {
@@ -453,9 +582,10 @@ impl BookMirror {
                      let (mod_max, _) = compute_book_row_mod_max_profit(
                         old_row.stake,
                         old_row.reserved_profit,
+                        (old_row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0,
                         &self.legs[start..end],
                      )
-                     .unwrap();
+                     .map_err(|e| format!("BookMirror::Rollback old mod_max failed: {e:?}"))?;
                      old_row.modified_win_max_profit = mod_max;
                   }
                }
@@ -470,17 +600,27 @@ impl BookMirror {
                self.synced_seq += 1;
 
                if let Some(&new_row_idx) = self.row_by_hash.get(&to_tth) {
+                  let new_isl = self.rows[new_row_idx].island_id;
+                  self.mark_island_dirty(new_isl);
                   let new_row = &mut self.rows[new_row_idx];
-                  new_row.stake += *stake;
-                  new_row.reserved_profit += *reserved_profit;
+                  new_row.island_id = NO_ISLAND_ID;
+                  new_row.stake = new_row
+                     .stake
+                     .checked_add(*stake)
+                     .ok_or_else(|| "BookMirror::Rollback stake overflow".to_string())?;
+                  new_row.reserved_profit = new_row
+                     .reserved_profit
+                     .checked_add(*reserved_profit)
+                     .ok_or_else(|| "BookMirror::Rollback reserved_profit overflow".to_string())?;
                   let start = new_row.leg_start as usize;
                   let end = start + new_row.num_legs as usize;
                   let (mod_max, _) = compute_book_row_mod_max_profit(
                      new_row.stake,
                      new_row.reserved_profit,
+                     (new_row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0,
                      &self.legs[start..end],
                   )
-                  .unwrap();
+                  .map_err(|e| format!("BookMirror::Rollback existing mod_max failed: {e:?}"))?;
                   new_row.modified_win_max_profit = mod_max;
 
                   let mut op_bytes = Vec::with_capacity(21);
@@ -493,11 +633,20 @@ impl BookMirror {
                } else {
                   let leg_start = self.legs.len() as u32;
                   self.legs.extend_from_slice(&blegs);
-                  let (mod_max, is_multi) =
-                     compute_book_row_mod_max_profit(*stake, *reserved_profit, &blegs).unwrap();
+                  let is_negated = *kind == TICKET_KIND_NEGATED_PARLAY;
+                  let (mod_max, is_multi) = compute_book_row_mod_max_profit(
+                     *stake,
+                     *reserved_profit,
+                     is_negated,
+                     &blegs,
+                  )
+                  .map_err(|e| format!("BookMirror::Rollback new mod_max failed: {e:?}"))?;
                   let mut flags = 0u8;
-                  if *kind == TICKET_KIND_PARLAY {
+                  if *kind == TICKET_KIND_PARLAY || *kind == TICKET_KIND_NEGATED_PARLAY {
                      flags |= BOOK_ROW_FLAG_IS_PARLAY;
+                  }
+                  if is_negated {
+                     flags |= BOOK_ROW_FLAG_IS_NEGATED;
                   }
                   if is_multi {
                      flags |= BOOK_ROW_FLAG_IS_MULTI_EVENT;
@@ -511,7 +660,7 @@ impl BookMirror {
                      leg_start,
                      num_legs: blegs.len() as u8,
                      flags,
-                     _pad: [0u8; 2],
+                     island_id: NO_ISLAND_ID,
                   });
                   self.row_by_hash.insert(to_tth, new_row_idx);
 
@@ -547,22 +696,31 @@ impl BookMirror {
       if !cur.is_empty() {
          chunks.push(cur);
       }
-      chunks
+      Ok(chunks)
    }
 
-   fn apply_remove_by_hash(
+   fn try_apply_remove_by_hash(
       &mut self,
       tth: [u8; 32],
       stake: u64,
       reserved_profit: u64,
-   ) -> Vec<u8> {
+   ) -> Result<Vec<u8>, String> {
       let row_idx = *self
          .row_by_hash
          .get(&tth)
-         .expect("BookMirror::Remove target row must exist");
+         .ok_or_else(|| "BookMirror::Remove target row not found".to_string())?;
+      let old_isl = self.rows[row_idx].island_id;
+      self.mark_island_dirty(old_isl);
       let row = &mut self.rows[row_idx];
-      row.stake = row.stake.saturating_sub(stake);
-      row.reserved_profit -= reserved_profit;
+      row.island_id = NO_ISLAND_ID;
+      row.stake = row
+         .stake
+         .checked_sub(stake)
+         .ok_or_else(|| "BookMirror::Remove stake underflow".to_string())?;
+      row.reserved_profit = row
+         .reserved_profit
+         .checked_sub(reserved_profit)
+         .ok_or_else(|| "BookMirror::Remove reserved_profit underflow".to_string())?;
       if row.stake == 0 && row.reserved_profit == 0 {
          row.modified_win_max_profit = 0;
       } else {
@@ -571,9 +729,10 @@ impl BookMirror {
          let (mod_max, _) = compute_book_row_mod_max_profit(
             row.stake,
             row.reserved_profit,
+            (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0,
             &self.legs[start..end],
          )
-         .unwrap();
+         .map_err(|e| format!("BookMirror::Remove mod_max failed: {e:?}"))?;
          row.modified_win_max_profit = mod_max;
       }
 
@@ -591,7 +750,7 @@ impl BookMirror {
       op_bytes.extend_from_slice(&(row_idx as u16).to_le_bytes());
       op_bytes.extend_from_slice(&stake.to_le_bytes());
       op_bytes.extend_from_slice(&reserved_profit.to_le_bytes());
-      op_bytes
+      Ok(op_bytes)
    }
 
    /// Mirror on-chain `compact_active_book`.
@@ -618,6 +777,7 @@ impl BookMirror {
             leg_copy.operator_idx = op_remap[old_op];
             new_legs.push(leg_copy);
          }
+         row.island_id = NO_ISLAND_ID;
          row.leg_start = new_start;
          let idx = new_rows.len();
          self.row_by_hash.insert(row.ticket_type_hash, idx);
@@ -626,6 +786,11 @@ impl BookMirror {
       self.rows = new_rows;
       self.legs = new_legs;
       self.operators = new_ops;
+      self.cached_islands.clear();
+      let target_rows_len = ACTIVE_BOOK_HEADER_LEN + self.rows.len() * BOOK_ROW_LEN;
+      let target_legs_len = ACTIVE_BOOK_LEGS_HEADER_LEN + self.legs.len() * BOOK_LEG_LEN;
+      self.allocated_rows_bytes = self.allocated_rows_bytes.min(target_rows_len);
+      self.allocated_legs_bytes = self.allocated_legs_bytes.min(target_legs_len);
    }
 
    pub fn live_row_indices(&self) -> Vec<usize> {

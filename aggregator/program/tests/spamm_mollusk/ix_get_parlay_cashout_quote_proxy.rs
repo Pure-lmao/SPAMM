@@ -30,6 +30,7 @@ fn get_parlay_cashout_quote_proxy_two_leg_success() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let fill = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 15_000,

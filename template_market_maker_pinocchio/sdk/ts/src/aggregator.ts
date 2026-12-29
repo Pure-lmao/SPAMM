@@ -2,36 +2,50 @@ import type { Address } from '@solana/kit';
 import type { Instruction } from '@solana/instructions';
 
 import {
+   getAbortDeltaStageIx as aggGetAbortDeltaStageIx,
    getAbortProofSessionIx as aggGetAbortProofSessionIx,
    getApplyLogDeltaIx as aggGetApplyLogDeltaIx,
+   getCacheLastIslandIx as aggGetCacheLastIslandIx,
+   getCarryCleanIslandsIx as aggGetCarryCleanIslandsIx,
    getCloseActiveBookIx as aggGetCloseActiveBookIx,
    getCloseMmMintVaultIx,
    getCloseNettingAccountIx,
+   getCloseProofSessionIx as aggGetCloseProofSessionIx,
+   getCommitStagedDeltasIx as aggGetCommitStagedDeltasIx,
    getCompactActiveBookIx as aggGetCompactActiveBookIx,
    getCreateNettingAccountIx,
    getDeregisterMmIx,
    getFinalizeProofSessionIx as aggGetFinalizeProofSessionIx,
    getGrowActiveBookIx as aggGetGrowActiveBookIx,
+   getGrowMode1LogBufIx as aggGetGrowMode1LogBufIx,
+   getGrowProofSessionIx as aggGetGrowProofSessionIx,
    getInitMmMintVaultIx,
+   getMigrateBetMode0ToMode1Ix as aggGetMigrateBetMode0ToMode1Ix,
+   getMigrateBetMode1ToMode0Ix as aggGetMigrateBetMode1ToMode0Ix,
+   getMigrateParlayMode0ToMode1Ix as aggGetMigrateParlayMode0ToMode1Ix,
+   getMigrateParlayMode1ToMode0Ix as aggGetMigrateParlayMode1ToMode0Ix,
    getRegisterMmIx,
+   getSetNettingRouteFreezeIx as aggGetSetNettingRouteFreezeIx,
    getSetVaultPortfolioModeIx as aggGetSetVaultPortfolioModeIx,
    getSnapshotPortfolioIx as aggGetSnapshotPortfolioIx,
+   getStageLogDeltaIx as aggGetStageLogDeltaIx,
    getStartIslandIx as aggGetStartIslandIx,
    getStartProofSessionIx as aggGetStartProofSessionIx,
    getStepVerifyTreeIx as aggGetStepVerifyTreeIx,
    getWithdrawFromLiabilityAccountIx,
 } from 'spamm-aggregator-sdk';
 
-import { PINOCCHIO_TEMPLATE_MM_PROGRAM_ID } from './constants.js';
+import { PINOCCHIO_TEMPLATE_MM_PROGRAM_ID } from './constants';
 import type {
+   CarryCleanIslandsIxData,
    DeltaOp,
    EventId,
    GrowActiveBookIxData,
    NettingKind,
    StartIslandIxData,
    TreeOp,
-} from './types.js';
-import { assertU64 } from './validate.js';
+} from './types';
+import { assertU64 } from './validate';
 
 const PROGRAM = PINOCCHIO_TEMPLATE_MM_PROGRAM_ID;
 
@@ -90,12 +104,81 @@ export function getCloseNettingIx(
    return getCloseNettingAccountIx(eventId, period, operator, mint, mmAdmin, PROGRAM);
 }
 
+export function getSetNettingRouteFreezeIx(
+   eventId: EventId,
+   period: number,
+   operator: Address,
+   mint: Address,
+   frozen: boolean,
+   authority: Address,
+): Promise<Instruction> {
+   return aggGetSetNettingRouteFreezeIx(
+      eventId,
+      period,
+      operator,
+      mint,
+      frozen,
+      authority,
+      PROGRAM,
+   );
+}
+
+export function getMigrateBetMode0ToMode1Ix(params: {
+   authority: Address;
+   ticketAccount: Address;
+   cashoutEscrowPda: Address;
+   nettingPda: Address;
+   mint: Address;
+   fillerIndex: number;
+}): Promise<Instruction> {
+   return aggGetMigrateBetMode0ToMode1Ix({ ...params, mmProgram: PROGRAM });
+}
+
+export function getMigrateBetMode1ToMode0Ix(params: {
+   authority: Address;
+   ticketAccount: Address;
+   cashoutEscrowPda: Address;
+   nettingPda: Address;
+   mint: Address;
+   fillerIndex: number;
+}): Promise<Instruction> {
+   return aggGetMigrateBetMode1ToMode0Ix({ ...params, mmProgram: PROGRAM });
+}
+
+export function getMigrateParlayMode0ToMode1Ix(params: {
+   authority: Address;
+   ticketAccount: Address;
+   cashoutEscrowPda: Address;
+   nettingPda: Address;
+   mint: Address;
+}): Promise<Instruction> {
+   return aggGetMigrateParlayMode0ToMode1Ix({ ...params, mmProgram: PROGRAM });
+}
+
+export function getMigrateParlayMode1ToMode0Ix(params: {
+   authority: Address;
+   ticketAccount: Address;
+   cashoutEscrowPda: Address;
+   nettingPda: Address;
+   mint: Address;
+}): Promise<Instruction> {
+   return aggGetMigrateParlayMode1ToMode0Ix({ ...params, mmProgram: PROGRAM });
+}
+
 export function getSetVaultPortfolioModeIx(
    mmAdmin: Address,
    mint: Address,
-   portfolioMode: 0 | 1,
+   portfolioMode: 0 | 1 | 2,
 ): Promise<Instruction> {
    return aggGetSetVaultPortfolioModeIx(mmAdmin, PROGRAM, mint, portfolioMode);
+}
+
+export function getGrowMode1LogBufIx(
+   payer: Address,
+   mint: Address,
+   addBytes: number,
+): Promise<Instruction> {
+   return aggGetGrowMode1LogBufIx(payer, PROGRAM, mint, addBytes);
 }
 
 export function getGrowActiveBookIx(
@@ -106,8 +189,21 @@ export function getGrowActiveBookIx(
    return aggGetGrowActiveBookIx(payer, PROGRAM, mint, data);
 }
 
-export function getCompactActiveBookIx(authority: Address, mint: Address): Promise<Instruction> {
-   return aggGetCompactActiveBookIx(authority, PROGRAM, mint);
+export function getCompactActiveBookIx(
+   authority: Address,
+   rentRecipient: Address,
+   mint: Address,
+   maxRows?: number,
+   maxLegs?: number,
+): Promise<Instruction> {
+   return aggGetCompactActiveBookIx(
+      authority,
+      rentRecipient,
+      PROGRAM,
+      mint,
+      maxRows,
+      maxLegs,
+   );
 }
 
 export function getCloseActiveBookIx(
@@ -130,8 +226,55 @@ export function getApplyLogDeltaIx(
    return aggGetApplyLogDeltaIx(authority, PROGRAM, mint, ops);
 }
 
+export function getStageLogDeltaIx(
+   payer: Address,
+   mint: Address,
+   ops: readonly DeltaOp[],
+): Promise<Instruction> {
+   return aggGetStageLogDeltaIx(payer, PROGRAM, mint, ops);
+}
+
+export function getCommitStagedDeltasIx(
+   authority: Address,
+   payer: Address,
+   mint: Address,
+   maxOps?: number,
+): Promise<Instruction> {
+   return aggGetCommitStagedDeltasIx(
+      authority,
+      payer,
+      PROGRAM,
+      mint,
+      maxOps,
+   );
+}
+
+export function getAbortDeltaStageIx(
+   authority: Address,
+   payer: Address,
+   mint: Address,
+): Promise<Instruction> {
+   return aggGetAbortDeltaStageIx(authority, payer, PROGRAM, mint);
+}
+
 export function getStartProofSessionIx(payer: Address, mint: Address): Promise<Instruction> {
    return aggGetStartProofSessionIx(payer, PROGRAM, mint);
+}
+
+export function getGrowProofSessionIx(
+   payer: Address,
+   mint: Address,
+   addBytes: number,
+): Promise<Instruction> {
+   return aggGetGrowProofSessionIx(payer, PROGRAM, mint, addBytes);
+}
+
+export function getCloseProofSessionIx(
+   authority: Address,
+   rentRecipient: Address,
+   mint: Address,
+): Promise<Instruction> {
+   return aggGetCloseProofSessionIx(authority, rentRecipient, PROGRAM, mint);
 }
 
 export function getStartIslandIx(
@@ -150,12 +293,35 @@ export function getStepVerifyTreeIx(
    return aggGetStepVerifyTreeIx(authority, PROGRAM, mint, ops);
 }
 
+export function getCarryCleanIslandsIx(
+   authority: Address,
+   mint: Address,
+   data: CarryCleanIslandsIxData,
+): Promise<Instruction> {
+   return aggGetCarryCleanIslandsIx(authority, PROGRAM, mint, data);
+}
+
+export function getCacheLastIslandIx(
+   authority: Address,
+   mint: Address,
+   slot?: number,
+): Promise<Instruction> {
+   return aggGetCacheLastIslandIx(authority, PROGRAM, mint, slot);
+}
+
 export function getFinalizeProofSessionIx(
    authority: Address,
    payer: Address,
    mint: Address,
+   maxRows?: number,
 ): Promise<Instruction> {
-   return aggGetFinalizeProofSessionIx(authority, payer, PROGRAM, mint);
+   return aggGetFinalizeProofSessionIx(
+      authority,
+      payer,
+      PROGRAM,
+      mint,
+      maxRows,
+   );
 }
 
 export function getAbortProofSessionIx(
@@ -168,5 +334,5 @@ export function getAbortProofSessionIx(
 
 export function getWithdrawLiabilityIx(amount: bigint, mmAdmin: Address, mint: Address): Promise<Instruction> {
    assertU64(amount, 'amount');
-   return getWithdrawFromLiabilityAccountIx(amount, mmAdmin, PROGRAM, mint);
+   return getWithdrawFromLiabilityAccountIx(mmAdmin, PROGRAM, mint, amount);
 }

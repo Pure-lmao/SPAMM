@@ -6,19 +6,20 @@
 //! 3. Unwind each filler's encumbrance.
 //! 4. Close the bet PDA; rent to the original feepayer.
 //!
-//! Accounts: **12** then **5 × N** (`N` = `num_fillers` on the bet)
+//! Accounts: **13** then **5 × N** (`N` = `num_fillers` on the bet)
 //! 0. `signer` (signer)
 //! 1. `bet_account` (writable)
 //! 2. `bet_feepayer` (writable)
 //! 3. `user` (readonly) — ticket owner; on a cashout ticket this is the filling MM program
 //! 4. `user_ata` (writable) — user ATA, or filling-MM **liability** ATA on cashout settle
 //! 5. `config_pda` (readonly)
-//! 6. `mint` (readonly)
-//! 7. `token_program` (readonly)
-//! 8. `cashout_escrow_pda` (readonly) — unused for this ticket (or system program)
-//! 9. `dest_encumbrance` (writable on cashout) — filling MM encumbrance when settling a cashout; ignored otherwise
-//! 10. `result_pda` (readonly) — `EventResultPda` / `MarketResultPda`, or system program if `RolledBack`
-//! 11. `event_seq_pda` (readonly) — `EventSeqPDA` for live non-`RolledBack` bets, or system program for pregame / `RolledBack`
+//! 6. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 7. `mint` (readonly)
+//! 8. `token_program` (readonly)
+//! 9. `cashout_escrow_pda` (readonly) — unused for this ticket (or system program)
+//! 10. `dest_encumbrance` (writable on cashout) — filling MM encumbrance when settling a cashout; ignored otherwise
+//! 11. `result_pda` (readonly) — `EventResultPda` / `MarketResultPda`, or system program if `RolledBack`
+//! 12. `event_seq_pda` (readonly) — `EventSeqPDA` for live non-`RolledBack` bets, or system program for pregame / `RolledBack`
 //!
 //! Per filler:
 //! 0. `mm_address` (readonly)
@@ -48,17 +49,18 @@ use crate::{
    },
    errors::SpammError,
    helpers::{
-      bump_open_cashout_tickets, calc_potential_profit,
-      cashout_helpers::require_no_live_cashout_escrow, close_pda_return_rent,
-      freebet_helpers::require_not_promo, get_portfolio_mode, verify_bet_pda,
+      bump_open_cashout_tickets, calc_potential_profit, close_pda_return_rent,
+      freebet_helpers::require_not_promo, verify_bet_pda,
       verify_cashout_pda, verify_config_pda, verify_mint, verify_mm_config_pda,
-      verify_mm_encumbrance_pda, verify_netting_pda, verify_signer, verify_token_account,
-      verify_token_program,
+      verify_mm_encumbrance_pda, verify_netting_pda, verify_self_program, verify_signer,
+      verify_token_account, verify_token_program, verify_vault_liability_ata,
    },
    state::{
       BetAccountData, BetAccountHeader, BetFiller, CASHOUT_ACCOUNT_DISCRIMINATOR,
       CashoutAccountData, MM_ENCUMBRANCE_PDA_SEED, MarketId, MmEncumbrancePdaData,
-      PORTFOLIO_MODE_STREAMING, account_bet::BetResult,
+      account_bet::{
+         BetResult, NETTING_ROUTE_MODE0_NETTED, NETTING_ROUTE_MODE1_STREAMING,
+      },
       account_netting::apply_settle_single_netting,
       account_portfolio::{compute_single_ticket_type_hash, record_mode1_settle},
       evaluate_result_account, verify_bet_valid_in_event_seq,
@@ -151,13 +153,14 @@ pub(crate) fn resolve_single_settle_result(
    if stored_result == BetResult::RolledBack {
       return Ok(BetResult::RolledBack);
    }
-   if !market_id.is_pregame {
+   if event_state_sequence >= 2 {
       verify_bet_valid_in_event_seq(
          event_seq_pda,
          &market_id.operator,
          &market_id.event_id,
          event_state_sequence,
          timestamp,
+         true,
       )?;
    }
    evaluate_result_account(result_pda, market_id, side)
@@ -206,6 +209,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       user,
       user_ata,
       our_config_pda,
+      aggregator_program,
       mint,
       token_program,
       cashout_escrow_pda,
@@ -217,6 +221,7 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       log!("settle_bet: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
+   verify_self_program(aggregator_program)?;
 
    verify_signer(&signer)?;
    verify_config_pda(&our_config_pda, true)?;
@@ -230,7 +235,11 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       escrow_bet_id,
    } = decode_settle_bet_ticket(bet_account, &mut fillers_buf, None)?;
    verify_mint(&mint, &header.market_id.mint)?;
-   require_no_live_cashout_escrow(cashout_escrow_pda, &escrow_owner, escrow_bet_id, false)?;
+   if unlikely(header.has_live_escrow) {
+      log!("settle_bet: live cashout escrow exists");
+      return Err(SpammError::InvalidCashout.into());
+   }
+   let _ = (cashout_escrow_pda, escrow_owner, escrow_bet_id);
    header.result = resolve_single_settle_result(
       header.result,
       result_pda,
@@ -251,10 +260,12 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
          log!("settle_bet: cashout dest encumbrance invalid");
          return Err(ProgramError::InvalidAccountData);
       }
-      verify_token_account(true, &user_ata, dest_encumbrance, &mint, &token_program, true)?;
+      verify_vault_liability_ata(true, &user_ata, dest_encumbrance, &mint, &token_program)?;
    } else {
       require_not_promo(header.promo_type)?;
-      verify_token_account(true, &user_ata, &user, &mint, &token_program, false)?;
+      if header.result != BetResult::Lost {
+         verify_token_account(true, &user_ata, &user, &mint, &token_program, false)?;
+      }
    };
 
    let (_, per_filler_paid) = settle_fillers(
@@ -267,7 +278,13 @@ pub fn process(accounts: &mut [AccountView]) -> ProgramResult {
       filler_accounts,
    )?;
 
-   unwind_fillers_encumbrance_after_settle(&header, fillers, &per_filler_paid, filler_accounts)?;
+   unwind_fillers_encumbrance_after_settle(
+      our_config_pda,
+      &header,
+      fillers,
+      &per_filler_paid,
+      filler_accounts,
+   )?;
 
    if is_cashout {
       bump_open_cashout_tickets(dest_encumbrance, -1)?;
@@ -307,15 +324,16 @@ pub(crate) fn unwind_encumbrance(mm_encumbrance_pda: &mut AccountView, delta: u6
    let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
    let view = MmEncumbrancePdaData::view_checked_mut(enc_data.as_mut())?;
    let next = view
-      .encumbrance()
+      .encumbrance_mode0()
       .checked_sub(delta)
       .ok_or(ProgramError::ArithmeticOverflow)?;
-   view.set_encumbrance(next)?;
+   view.set_encumbrance_mode0(next)?;
    Ok(())
 }
 
 /// After token CPI, unwind each filler's encumbrance / netting book (Mode 0 or Mode 1).
 pub(crate) fn unwind_fillers_encumbrance_after_settle(
+   our_config_pda: &AccountView,
    header: &BetAccountHeader,
    fillers: &[BetFiller],
    per_filler_paid: &[u64; MAX_NUMBER_OF_MMS],
@@ -334,7 +352,7 @@ pub(crate) fn unwind_fillers_encumbrance_after_settle(
       }
       let profit = filler.reserved_profit;
       let base = i * ACCOUNTS_PER_FILLER;
-      if get_portfolio_mode(&filler_accounts[base + 2])? == PORTFOLIO_MODE_STREAMING {
+      if filler.netting_route == NETTING_ROUTE_MODE1_STREAMING {
          if unlikely(!address_eq(filler_accounts[base + 4].address(), &SYSTEM_ID)) {
             log!("settle_bet: Mode 1 filler must pass system program as netting");
             return Err(SpammError::PortfolioModeMismatch.into());
@@ -345,15 +363,17 @@ pub(crate) fn unwind_fillers_encumbrance_after_settle(
             header.rollback_deadline,
          );
          record_mode1_settle(
+            our_config_pda,
             &mut filler_accounts[base + 2],
             &tth,
             filler.amount,
             profit,
             per_filler_paid[i],
+            filler.mode1_fill_seq,
          )?;
          continue;
       }
-      let drop = if filler.is_potentially_netted {
+      let drop = if filler.netting_route == NETTING_ROUTE_MODE0_NETTED {
          if !verify_netting_pda(
             &filler_accounts[base + 4],
             &filler_accounts[base],
@@ -371,7 +391,7 @@ pub(crate) fn unwind_fillers_encumbrance_after_settle(
             header.side,
             filler.amount,
             profit,
-            !header.market_id.is_pregame && !header.mode0_live_cranked,
+            header.event_state_sequence >= 2 && !header.mode0_live_cranked,
          )?
       } else {
          if unlikely(!address_eq(filler_accounts[base + 4].address(), &SYSTEM_ID)) {
@@ -444,7 +464,7 @@ pub(crate) fn settle_fillers<'a>(
       let Some(enc_bump) = verify_mm_encumbrance_pda(mm_enc, mm, mint.address()) else {
          return Err(ProgramError::InvalidAccountData);
       };
-      verify_token_account(true, mm_liab, mm_enc, mint, token_program, true)?;
+      verify_vault_liability_ata(true, mm_liab, mm_enc, mint, token_program)?;
 
       let (stake_back, profit_paid) = filler_payout_amounts(header.result, &filler)?;
       total_mm_profit = total_mm_profit

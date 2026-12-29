@@ -89,7 +89,8 @@ fn get_quote_parlay(data: &[u8]) -> ProgramResult {
    hdr[0] = GET_QUOTE_PARLAY_IX_DISCRIMINATOR;
    hdr[1..].copy_from_slice(&data[..GET_QUOTE_PARLAY_IX_HEADER_LEN - 1]);
    // SAFETY: hdr is exactly GET_QUOTE_PARLAY_IX_HEADER_LEN.
-   let get_quote_parlay_view = unsafe { GetQuoteParlayIxHeader::view_unchecked(&hdr) };
+   let get_quote_parlay_view =
+      GetQuoteParlayIxHeader::view(&hdr).map_err(|_| ProgramError::InvalidInstructionData)?;
    let h = GetQuoteParlayIxHeader::own(get_quote_parlay_view);
    let n = h.num_legs as usize;
    if n < 2 || n > MAX_ADV_LEGS {

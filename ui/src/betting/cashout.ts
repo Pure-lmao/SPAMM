@@ -325,7 +325,8 @@ export async function quoteAndSignRfqParlayCashout(params: {
       amount: params.amount,
       minPayout,
       maxPayment,
-      offerExpiry: quote.offerExpiry,
+      offerExpiry: BigInt(quote.offerExpiry),
+      makerSalt: BigInt(quote.makerSalt),
       numLegs: params.parlay.numLegs,
       snapshots,
       signature: decodeRfqSignatureBase64(quote.signature),
@@ -347,7 +348,7 @@ export async function quoteAndSignRfqParlayCashout(params: {
 
 export function cashoutNeedsDelay(row: WalletBetRow): boolean {
    if (row.kind === "single") {
-      return cashoutRequiresDelay(row.data.marketId.isPregame, row.data.eventStateSequence, row.data.eventStateSequence);
+      return cashoutRequiresDelay(row.data.eventStateSequence, row.data.eventStateSequence);
    }
    const parlay = row.account;
    if (parlay == null) {
@@ -364,9 +365,10 @@ export async function loadEscrowForOrigBet(
    rpc: Rpc<SolanaRpcApi>,
    user: Address,
    origBetId: bigint,
+   isParlay = false,
 ): Promise<CashoutEscrowAccountData | null> {
    try {
-      return await getCashoutEscrowData(rpc, { user, origBetId });
+      return await getCashoutEscrowData(rpc, { user, origBetId, isParlay });
    } catch {
       return null;
    }
@@ -394,7 +396,7 @@ export function escrowClaimReady(
    liveCashoutDelay: number = DEFAULT_LIVE_CASHOUT_DELAY,
    nowUnix: number = Math.floor(Date.now() / 1000),
 ): boolean {
-   return nowUnix >= escrow.timestamp + liveCashoutDelay;
+   return nowUnix >= Number(escrow.timestamp) + liveCashoutDelay;
 }
 
 export async function buildSignClaimCashoutTx(params: {

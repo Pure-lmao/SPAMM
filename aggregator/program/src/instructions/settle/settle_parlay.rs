@@ -1,22 +1,24 @@
 //! Settle the graded parlay and move funds from the filler's liability ATA, then close bet PDA.
 //!
-//! Accounts: **16**
+//! Accounts: **17** fixed + trailing `event_seq_pdas` (`17..`).
 //! 0. `signer` (signer)
 //! 1. `bet_account` (writable)
 //! 2. `bet_feepayer` (writable)
 //! 3. `user` (readonly) — ticket owner; on a cashout ticket this is the filling MM program
 //! 4. `user_ata` (writable) — user ATA, or filling-MM **liability** ATA on cashout settle
 //! 5. `config_pda` (readonly)
-//! 6. `mint` (readonly)
-//! 7. `token_program` (readonly)
-//! 8. `mm_address` (readonly) — ticket `filler_address`
-//! 9. `mm_config_pda` (readonly)
-//! 10. `mm_encumbrance_pda` (writable)
-//! 11. `mm_liability_token_account` (writable)
-//! 12. `cashout_escrow_pda` (readonly) — unused for this ticket (or system program)
-//! 13. `dest_encumbrance` (writable on cashout) — filling MM encumbrance when settling a cashout; ignored otherwise
-//! 14. `mm_netting_pda` (writable) — Mode 0 SGP netting PDA if netted, else system program
-//! 15. `result_pda` (readonly) — `EventResultPda` / `MarketResultPda` for early-loss fast path, else system program
+//! 6. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 7. `mint` (readonly)
+//! 8. `token_program` (readonly)
+//! 9. `mm_address` (readonly) — ticket `filler_address`
+//! 10. `mm_config_pda` (readonly)
+//! 11. `mm_encumbrance_pda` (writable)
+//! 12. `mm_liability_token_account` (writable)
+//! 13. `cashout_escrow_pda` (readonly) — unused for this ticket (or system program)
+//! 14. `dest_encumbrance` (writable on cashout) — filling MM encumbrance when settling a cashout; ignored otherwise
+//! 15. `mm_netting_pda` (writable) — Mode 0 SGP netting PDA if netted, else system program
+//! 16. `result_pda` (readonly) — `EventResultPda` / `MarketResultPda` for early-loss fast path, else system program
+//! 17.. `event_seq_pdas` (readonly, optional) — unique `EventSeqPDA`s for live non-`RolledBack` legs
 //!
 //! Data: empty for already-folded ticket settlement, or 1 byte `[losing_leg_idx]` for early-loss fast path.
 
@@ -35,24 +37,22 @@ use crate::{
    constants::MAX_RFQ_PARLAY_LEGS,
    errors::SpammError,
    helpers::{
-      bump_open_cashout_tickets, cashout_helpers::require_no_live_cashout_escrow,
-      close_pda_return_rent,
+      bump_open_cashout_tickets, close_pda_return_rent,
       freebet_helpers::{require_is_freebet, require_not_promo},
-      get_portfolio_mode,
       parlay_helpers::{
          compute_modified_cashout_parlay_settlement_from_account,
          compute_modified_parlay_settlement_from_account, compute_parlay_tth_from_account,
          read_parlay_leg_settle_meta, unwind_parlay_mode0_sgp,
       },
       verify_cashout_parlay_pda, verify_config_pda, verify_mint, verify_mm_config_pda,
-      verify_mm_encumbrance_pda, verify_parlay_pda, verify_signer, verify_token_account,
-      verify_token_program,
+      verify_mm_encumbrance_pda, verify_parlay_pda, verify_self_program, verify_signer,
+      verify_token_account, verify_token_program, verify_vault_liability_ata,
    },
    state::{
       CASHOUT_PARLAY_ACCOUNT_DISCRIMINATOR, CASHOUT_PARLAY_ACCOUNT_SEED, CashoutParlayAccountData,
       EventId, MM_ENCUMBRANCE_PDA_SEED, MmEncumbrancePdaData, PARLAY_BET_ACCOUNT_SEED,
-      PORTFOLIO_MODE_STREAMING, ParlayBetAccountData, PromoType,
-      account_bet::BetResult,
+      ParlayBetAccountData, PromoType,
+      account_bet::{BetResult, NETTING_ROUTE_MODE0_NETTED, NETTING_ROUTE_MODE1_STREAMING},
       account_portfolio::record_mode1_settle,
       evaluate_result_account, verify_bet_valid_in_event_seq,
    },
@@ -71,14 +71,17 @@ pub(crate) struct SettleParlayTicket {
    pub(crate) filler_address: Address,
    pub(crate) bet_result: BetResult,
    pub(crate) num_legs: u8,
+   pub(crate) is_negated: bool,
    pub(crate) netting_mode_flags: u8,
    pub(crate) netted_grid_profit: u64,
+   pub(crate) mode1_fill_seq: u64,
    pub(crate) rollback_deadline: u64,
    pub(crate) late_rolled_back_mask: u64,
    pub(crate) account_seed: &'static [u8],
    pub(crate) escrow_owner: Address,
    pub(crate) escrow_bet_id: u64,
    pub(crate) mint: Address,
+   pub(crate) has_live_escrow: bool,
 }
 
 /// Single authoritative decode of the parlay/cashout ticket for settle paths.
@@ -111,20 +114,23 @@ pub(crate) fn decode_settle_parlay_ticket(
          feepayer: *h.feepayer(),
          amount: h.amount(),
          payout: h.payout(),
-         timestamp: h.timestamp(),
+         timestamp: h.orig_timestamp(),
          promo_type: PromoType::None,
          promo_account: Address::default(),
          filler_address: *h.original_filler_address(),
          bet_result: BetResult::own(h.result()),
          num_legs: h.num_legs(),
+         is_negated: h.is_negated(),
          netting_mode_flags: h.netting_mode_flags(),
          netted_grid_profit: h.netted_grid_profit(),
+         mode1_fill_seq: h.mode1_fill_seq(),
          rollback_deadline: h.rollback_deadline(),
          late_rolled_back_mask: h.late_rolled_back_mask(),
          account_seed: CASHOUT_PARLAY_ACCOUNT_SEED,
          escrow_owner: *h.orig_owner(),
          escrow_bet_id: h.orig_bet_id(),
          mint,
+         has_live_escrow: h.has_live_escrow(),
       }
    } else {
       let bet_account_data = bet_account.try_borrow()?;
@@ -142,14 +148,17 @@ pub(crate) fn decode_settle_parlay_ticket(
          filler_address: *header.filler_address(),
          bet_result: BetResult::own(header.result()),
          num_legs: header.num_legs(),
+         is_negated: header.is_negated(),
          netting_mode_flags: header.netting_mode_flags(),
          netted_grid_profit: header.netted_grid_profit(),
+         mode1_fill_seq: header.mode1_fill_seq(),
          rollback_deadline: header.rollback_deadline(),
          late_rolled_back_mask: header.late_rolled_back_mask(),
          account_seed: PARLAY_BET_ACCOUNT_SEED,
          escrow_owner: *header.owner(),
          escrow_bet_id: header.bet_id(),
          mint,
+         has_live_escrow: header.has_live_escrow(),
       }
    };
    Ok((ticket, is_cashout))
@@ -163,6 +172,7 @@ pub fn process<'a>(accounts: &'a mut [AccountView], data: &[u8]) -> ProgramResul
       user,
       user_ata,
       our_config_pda,
+      aggregator_program,
       mint,
       token_program,
       mm_address,
@@ -178,6 +188,7 @@ pub fn process<'a>(accounts: &'a mut [AccountView], data: &[u8]) -> ProgramResul
       log!("settle_parlay: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
+   verify_self_program(aggregator_program)?;
    settle_parlay_core(
       signer,
       bet_account,
@@ -222,7 +233,7 @@ fn verify_parlay_live_event_seqs(
       // SAFETY: layout validated by caller.
       let (mid, _side, seq, leg_res) =
          unsafe { read_parlay_leg_settle_meta(acc_data, is_cashout, leg_i) };
-      if mid.is_pregame || leg_res == BetResult::RolledBack {
+      if seq < 2 || leg_res == BetResult::RolledBack {
          continue;
       }
       let op = mid.operator;
@@ -248,7 +259,7 @@ fn verify_parlay_live_event_seqs(
             k
          }
       };
-      verify_bet_valid_in_event_seq(&event_seq_pdas[idx], &op, &eid, seq, timestamp)?;
+      verify_bet_valid_in_event_seq(&event_seq_pdas[idx], &op, &eid, seq, timestamp, true)?;
    }
    if unlikely(event_seq_pdas.len() != seen_count) {
       log!("settle_parlay: event_seq_pdas count mismatch");
@@ -263,6 +274,7 @@ fn verify_parlay_live_event_seqs(
 fn resolve_parlay_settle_result(
    bet_account: &AccountView,
    is_cashout: bool,
+   is_negated: bool,
    stored_result: BetResult,
    num_legs: u8,
    timestamp: u64,
@@ -292,6 +304,10 @@ fn resolve_parlay_settle_result(
       }
       return Ok(stored_result);
    }
+   if unlikely(is_negated) {
+      log!("settle_parlay: negated parlay does not support 1-leg early-loss fast path");
+      return Err(ProgramError::InvalidInstructionData);
+   }
    if unlikely(data.len() != 1) {
       return Err(ProgramError::InvalidInstructionData);
    }
@@ -308,7 +324,7 @@ fn resolve_parlay_settle_result(
       log!("settle_parlay: rolled back leg cannot trigger early loss");
       return Err(ProgramError::InvalidInstructionData);
    }
-   if !market_id.is_pregame {
+   if leg_seq >= 2 {
       if unlikely(event_seq_pdas.len() != 1) {
          log!("settle_parlay: early-loss live leg requires 1 EventSeqPDA");
          return Err(ProgramError::NotEnoughAccountKeys);
@@ -319,6 +335,7 @@ fn resolve_parlay_settle_result(
          &market_id.event_id,
          leg_seq,
          timestamp,
+         true,
       )?;
    } else if unlikely(!event_seq_pdas.is_empty()) {
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -380,19 +397,23 @@ pub(crate) fn settle_parlay_core(
       filler_address,
       bet_result,
       num_legs,
+      is_negated,
       netting_mode_flags,
       netted_grid_profit,
+      mode1_fill_seq,
       rollback_deadline,
       late_rolled_back_mask,
       account_seed: _account_seed,
-      escrow_owner,
-      escrow_bet_id,
+      escrow_owner: _escrow_owner,
+      escrow_bet_id: _escrow_bet_id,
       mint: _bet_mint,
+      has_live_escrow,
    } = ticket;
 
    let bet_result = resolve_parlay_settle_result(
       bet_account,
       is_cashout,
+      is_negated,
       bet_result,
       num_legs,
       timestamp,
@@ -418,23 +439,13 @@ pub(crate) fn settle_parlay_core(
    }
 
    if !expect_freebet {
-      let Some(escrow) = cashout_escrow_pda else {
+      let Some(_escrow) = cashout_escrow_pda else {
          return Err(ProgramError::NotEnoughAccountKeys);
       };
-      require_no_live_cashout_escrow(escrow, &escrow_owner, escrow_bet_id, true)?;
-   }
-
-   if is_cashout {
-      let Some(dest) = dest_encumbrance else {
-         return Err(ProgramError::NotEnoughAccountKeys);
-      };
-      if verify_mm_encumbrance_pda(dest, user, mint.address()).is_none() {
-         log!("settle_parlay: cashout dest encumbrance invalid");
-         return Err(ProgramError::InvalidInstructionData);
+      if unlikely(has_live_escrow) {
+         log!("settle_parlay: live cashout escrow exists");
+         return Err(SpammError::InvalidCashout.into());
       }
-      verify_token_account(true, profit_dest_ata, dest, mint, token_program, true)?;
-   } else {
-      verify_token_account(true, profit_dest_ata, user, mint, token_program, false)?;
    }
 
    if unlikely(!address_eq(&filler_address, mm_address.address())) {
@@ -455,13 +466,12 @@ pub(crate) fn settle_parlay_core(
       return Err(ProgramError::InvalidInstructionData);
    };
 
-   verify_token_account(
+   verify_vault_liability_ata(
       true,
       &mm_liability_token_account,
       mm_encumbrance_pda,
       &mint,
       &token_program,
-      true,
    )?;
 
    let potential_profit = payout
@@ -493,6 +503,26 @@ pub(crate) fn settle_parlay_core(
    let profit_paid = user_return
       .checked_sub(stake_back)
       .ok_or(ProgramError::ArithmeticOverflow)?;
+
+   if is_cashout {
+      let Some(dest) = dest_encumbrance else {
+         return Err(ProgramError::NotEnoughAccountKeys);
+      };
+      if verify_mm_encumbrance_pda(dest, user, mint.address()).is_none() {
+         log!("settle_parlay: cashout dest encumbrance invalid");
+         return Err(ProgramError::InvalidInstructionData);
+      }
+      verify_vault_liability_ata(true, profit_dest_ata, dest, mint, token_program)?;
+   } else {
+      let need_profit_dest = if address_eq(stake_dest_ata.address(), profit_dest_ata.address()) {
+         user_return > 0
+      } else {
+         profit_paid > 0
+      };
+      if need_profit_dest {
+         verify_token_account(true, profit_dest_ata, user, mint, token_program, false)?;
+      }
+   }
 
    let encumbrance_pda_bump_seed = [valid_mm_encumbrance_pda_bump];
    let encumbrance_pda_signer_seeds = [
@@ -541,7 +571,7 @@ pub(crate) fn settle_parlay_core(
       }
    }
 
-   if get_portfolio_mode(mm_encumbrance_pda)? == PORTFOLIO_MODE_STREAMING {
+   if netting_mode_flags == NETTING_ROUTE_MODE1_STREAMING {
       if unlikely(!address_eq(mm_netting_pda.address(), &SYSTEM_ID)) {
          log!("settle_parlay: Mode 1 vault must pass system program as netting");
          return Err(SpammError::PortfolioModeMismatch.into());
@@ -554,20 +584,23 @@ pub(crate) fn settle_parlay_core(
                raw.as_ref(),
                is_cashout,
                num_legs,
+               is_negated,
                rollback_deadline,
                late_rolled_back_mask,
             )?
          }
       };
       record_mode1_settle(
+         our_config_pda,
          mm_encumbrance_pda,
          &tth,
          amount,
          potential_profit,
          actual_paid,
+         mode1_fill_seq,
       )?;
    } else {
-      let encumbrance_drop = if netting_mode_flags == 1 {
+      let encumbrance_drop = if netting_mode_flags == NETTING_ROUTE_MODE0_NETTED {
          let unnetted_part = payout
             .checked_sub(netted_grid_profit)
             .ok_or(ProgramError::ArithmeticOverflow)?;
@@ -595,10 +628,10 @@ pub(crate) fn settle_parlay_core(
          let mut enc_data = mm_encumbrance_pda.try_borrow_mut()?;
          let view = MmEncumbrancePdaData::view_checked_mut(enc_data.as_mut())?;
          let next = view
-            .encumbrance()
+            .encumbrance_mode0()
             .checked_sub(encumbrance_drop)
             .ok_or(ProgramError::ArithmeticOverflow)?;
-         view.set_encumbrance(next)?;
+         view.set_encumbrance_mode0(next)?;
       }
    }
 

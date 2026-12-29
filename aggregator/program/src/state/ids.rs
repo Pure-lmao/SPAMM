@@ -119,7 +119,6 @@ pub struct MarketId {
    pub player: u64,
    pub mkt: u16,
    pub period: u8,
-   pub is_pregame: bool,
    /// Address responsible for grading bets on this market.
    pub operator: Address,
    /// SPL mint this market settles in.
@@ -131,7 +130,6 @@ assert_wire_fields!(MarketId;
    player: 8,
    mkt: 2,
    period: 1,
-   is_pregame: 1,
    operator: ADDRESS_LEN,
    mint: ADDRESS_LEN,
 );
@@ -202,17 +200,11 @@ impl MarketId {
    }
 
    #[inline(always)]
-   pub fn is_pregame(&self) -> bool {
-      self.is_pregame
-   }
-
-   #[inline(always)]
    pub fn eq(&self, other: &Self) -> bool {
       self.event_id.eq(&other.event_id)
          && self.player == other.player
          && self.mkt == other.mkt
          && self.period == other.period
-         && self.is_pregame == other.is_pregame
          && self.operator == other.operator
          && self.mint == other.mint
    }

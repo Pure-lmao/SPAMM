@@ -64,6 +64,7 @@ export async function placeAuction(wallet: BotWallet, legs: readonly Leg[], amou
          betId: nextBetId(),
          amount,
          minOddsScaled,
+         isNegated: false,
          numLegs: legs.length,
          legs: legs.map(parlayLeg),
       };

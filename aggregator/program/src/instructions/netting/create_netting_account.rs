@@ -1,17 +1,17 @@
 //! Create a Mode 0 liability netting account for `(mm_program, event_id, period, operator, mint)`.
-//! Requires `operator` to be approved on `config_pda` and the `(mm, mint)` vault to be in Mode 0.
+//! Requires `operator` to be approved on `config_pda` and the `(mm, mint)` vault to have Mode 0 enabled.
 //!
 //! Accounts (8):
 //! 0. `mm_admin` (writable signer)
 //! 1. `mm_program` (readonly)
 //! 2. `mm_config_pda` (readonly)
 //! 3. `config_pda` (readonly) — pause-checked and approved-operator checked
-//! 4. `mm_encumbrance_pda` (readonly) — checked `portfolio_mode == 0`
+//! 4. `mm_encumbrance_pda` (readonly) — checked Mode 0 enabled
 //! 5. `netting_pda` (writable)
 //! 6. `rent_sysvar` (readonly)
 //! 7. `system_program` (readonly)
 //!
-//! Data: [`CreateNettingIxData`] — event_id, period, operator, mint, netting_kind (1|2|3).
+//! Data: [`CreateNettingIxData`] — event_id, period, operator, mint, netting_kind (1|2|3|4; 4 = FightGrid).
 
 use pinocchio::{
    AccountView, ProgramResult, address::address_eq, cpi::{Seed, Signer},
@@ -28,7 +28,7 @@ use crate::{
       verify_mm_program_executable, verify_rent_sysvar, verify_signer, verify_system_program,
    },
    state::{
-      CreateNettingIxData, NETTING_PDA_SEED, NettingKind, PORTFOLIO_MODE_GRIDS,
+      CreateNettingIxData, NETTING_PDA_SEED, NettingKind, is_mode0_enabled,
       init_netting_account_bytes, initial_netting_alloc_len, sport_family,
    },
 };
@@ -74,8 +74,8 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       log!("create_netting_account: invalid mm encumbrance pda");
       return Err(ProgramError::InvalidAccountOwner);
    }
-   if unlikely(get_portfolio_mode(mm_encumbrance_pda)? != PORTFOLIO_MODE_GRIDS) {
-      log!("create_netting_account: vault is not in Mode 0");
+   if unlikely(!is_mode0_enabled(get_portfolio_mode(mm_encumbrance_pda)?)) {
+      log!("create_netting_account: vault does not have Mode 0 enabled");
       return Err(SpammError::PortfolioModeMismatch.into());
    }
 

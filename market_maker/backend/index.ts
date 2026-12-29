@@ -104,7 +104,6 @@ async function runMarketMakerCycle() {
                player: BigInt(market.player_id),
                mkt: market.id,
                period: market.period_id,
-               isPregame: true,
                operator: address(market.operator),
                mint: address(market.mint),
             }));

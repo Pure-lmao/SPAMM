@@ -1,6 +1,6 @@
 import { validateEventId, validateMarketId, validateU16 } from 'spamm-aggregator-sdk';
 
-import type { EventId, MarketId } from './types.js';
+import type { EventId, MarketId } from './types';
 
 export function assertEventId(eventId: EventId): void {
    validateEventId(eventId, 'eventId');

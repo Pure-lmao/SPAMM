@@ -17,7 +17,7 @@ use super::fixtures::*;
 use super::mm_keys::MmKeys;
 
 /// Fixed accounts before the first MM group on `fill_bet` / `fill_parlay` (through `clock_sysvar`).
-pub const FILL_MM_GROUP_OFFSET: usize = 11;
+pub const FILL_MM_GROUP_OFFSET: usize = 12;
 /// `fill_bet` accounts per MM after the fixed prefix.
 pub const FILL_BET_MM_ACCOUNTS: usize = 9;
 
@@ -48,6 +48,7 @@ pub fn fill_bet_metas_one_mm(
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
@@ -99,6 +100,7 @@ pub fn fill_bet_fixed_metas_for(
       AccountMeta::new(user_ata, false),
       AccountMeta::new(bet_pda, false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
@@ -158,6 +160,7 @@ pub fn fill_parlay_metas_with_netting(
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
@@ -234,6 +237,7 @@ pub fn fill_rfq_bet_metas(
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
@@ -317,6 +321,7 @@ pub fn fill_rfq_parlay_metas_for(
       AccountMeta::new(user_collateral_ata(), false),
       AccountMeta::new(bet_pda, false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(rent_sysvar_pubkey(), false),

@@ -1,7 +1,7 @@
 //! Create the event-state PDA: `["event_state", event_id]`. Initial `sequence = 0` with zeroed `game_state`
 //! means the account exists but no operator game state has been entered yet. The operator uses
 //! `update_event_state` to advance to `sequence = 1` (pregame setup, e.g. PG / 0-0), then to `sequence >= 2`
-//! when the match is underway and live markets have `is_pregame == false`.
+//! when the match is underway (live).
 //!
 //! On-chain layout: **[`EVENT_STATE_HEADER_LEN`] header** then optional MM-chosen body.
 //!
@@ -19,14 +19,14 @@ use pinocchio::{
    error::ProgramError, hint::unlikely,
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
+use pinocchio_system::ID as SYSTEM_ID;
 
 use crate::{
    mm_helpers::{find_event_state_pda, verify_mm_config_auth},
    state::InitEventIxPayload,
 };
 use spamm_aggregator::{
-   helpers::{get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
+   helpers::{create_pda_account, get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
    state::{
       EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, EventGameState,
       EventStateData,
@@ -58,7 +58,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    verify_mm_config_auth(feepayer, config_pda, program_id)?;
 
    if unlikely(
-      event_state_pda.lamports() > 0 || event_state_pda.data_len() > 0,
+      event_state_pda.data_len() != 0 || !event_state_pda.owned_by(&SYSTEM_ID),
    ) {
       log!("init_event: event state pda must be empty");
       return Err(ProgramError::InvalidAccountData);
@@ -84,14 +84,14 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       ];
       let signers = [Signer::from(&signers_seeds)];
 
-      CreateAccount {
-         from: feepayer,
-         to: event_state_pda,
-         lamports: get_rent(rent_sysvar, es_space)?,
-         space: es_space,
-         owner: program_id,
-      }
-      .invoke_signed(&signers)?;
+      create_pda_account(
+         feepayer,
+         event_state_pda,
+         get_rent(rent_sysvar, es_space)?,
+         es_space,
+         program_id,
+         &signers,
+      )?;
    }
 
    {

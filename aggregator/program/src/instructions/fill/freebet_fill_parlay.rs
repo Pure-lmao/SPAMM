@@ -1,8 +1,8 @@
 //! Freebet auction fill for a parlay. Stake from issuer ATA.
 //!
-//! Accounts: **13** then **7 + 2 × L** (`L` = `num_legs`).
+//! Accounts: **14** then **7 + 2 × L** (`L` = `num_legs`).
 //!
-//! **Fixed (13)**
+//! **Fixed (14)**
 //! 0. `feepayer` (writable signer)
 //! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
@@ -11,11 +11,12 @@
 //! 5. `freebet_pda` (writable) — marked used after a successful fill
 //! 6. `bet_pda` (writable)
 //! 7. `config_pda` (readonly)
-//! 8. `mint` (readonly)
-//! 9. `token_program` (readonly)
-//! 10. `rent_sysvar` (readonly)
-//! 11. `system_program` (readonly)
-//! 12. `clock_sysvar` (readonly)
+//! 8. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 9. `mint` (readonly)
+//! 10. `token_program` (readonly)
+//! 11. `rent_sysvar` (readonly)
+//! 12. `system_program` (readonly)
+//! 13. `clock_sysvar` (readonly)
 //!
 //! **MM (7 + 2 × L)**
 //! 0. `mm_program` (readonly)
@@ -34,11 +35,11 @@ use pinocchio::{AccountView, ProgramResult, error::ProgramError};
 use pinocchio_log::log;
 
 use crate::{
-   helpers::freebet_helpers::{decode_and_verify_freebet_for_ix, mark_freebet_used},
-   instructions::{
-      fill_bet::FillBetStake,
-      fill_parlay::decode_and_run_fill_parlay,
+   helpers::{
+      freebet_helpers::{decode_and_verify_freebet_for_ix, mark_freebet_used},
+      verify_self_program,
    },
+   instructions::{fill_bet::FillBetStake, fill_parlay::decode_and_run_fill_parlay},
    state::{PromoType, split_freebet_id_prefix},
 };
 
@@ -55,6 +56,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       freebet_pda,
       bet_pda,
       config_pda,
+      aggregator_program,
       mint,
       token_program,
       rent_sysvar,
@@ -65,6 +67,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       log!("freebet_fill_parlay: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
+   verify_self_program(aggregator_program)?;
 
    let (freebet_id, ix_body) = split_freebet_id_prefix(data)?;
    let (fb, issuer_bump) = decode_and_verify_freebet_for_ix(freebet_pda, issuer_pda, freebet_id)?;
@@ -89,6 +92,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          promo_type: PromoType::Freebet,
          promo_account: *freebet_pda.address(),
          freebet: Some(&fb),
+         boost: None,
       },
    )?;
    mark_freebet_used(freebet_pda)?;

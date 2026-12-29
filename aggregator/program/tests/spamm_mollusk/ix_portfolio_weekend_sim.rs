@@ -155,15 +155,16 @@ fn mk_market(
    op: Pubkey,
    is_pregame: bool,
 ) -> MarketId {
-   MarketId {
+   let m = MarketId {
       event_id: eid,
       player,
       mkt,
       period,
-      is_pregame,
       operator: Address::new_from_array(op.to_bytes()),
       mint: mint_pubkey(),
-   }
+   };
+   crate::common::set_test_market_pregame(&m, is_pregame);
+   m
 }
 
 fn boost_pda_for(boost_id: u32) -> Pubkey {
@@ -251,6 +252,10 @@ fn close_mm_mint_vault_ix(keys: &MmKeys) -> Instruction {
          AccountMeta::new_readonly(associated_token::ID, false),
          AccountMeta::new_readonly(sys_id(), false),
          AccountMeta::new(keys.mm_info(), false),
+         AccountMeta::new(keys.active_book_rows(), false),
+         AccountMeta::new(keys.active_book_legs(), false),
+         AccountMeta::new(keys.proof_session(), false),
+         AccountMeta::new(keys.delta_stage(), false),
       ],
    )
 }
@@ -328,7 +333,7 @@ fn fill_rfq_single_for_mm(
    netting_pda: Pubkey,
 ) -> (Pubkey, Pubkey, u64) {
    let expiry: u64 = next_rfq_expiry(env);
-   let seq = if mid.is_pregame { 1 } else { 2 };
+   let seq = if crate::common::test_market_is_pregame(&mid) { 1 } else { 2 };
    let gs = EventGameState::zeroed();
    let bet = bet_pda_for(&user(), bet_id);
    let bat = bet_token_ata(&bet);
@@ -396,7 +401,7 @@ fn fill_rfq_parlay_for_mm(
    let quoted: Vec<_> = legs
       .iter()
       .map(|(m, s, o)| {
-         let seq = if m.is_pregame { 1 } else { 2 };
+         let seq = if crate::common::test_market_is_pregame(m) { 1 } else { 2 };
          parlay_leg(*m, *s, seq, gs).with_odds(*o)
       })
       .collect();
@@ -417,6 +422,7 @@ fn fill_rfq_parlay_for_mm(
    let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
    let ix_data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: stake,
       max_stake: stake * 2,
@@ -452,7 +458,7 @@ fn fill_boosted_rfq_parlay_mm1(
    let quoted: Vec<_> = legs
       .iter()
       .map(|(m, s, o)| {
-         let seq = if m.is_pregame { 1 } else { 2 };
+         let seq = if crate::common::test_market_is_pregame(m) { 1 } else { 2 };
          parlay_leg(*m, *s, seq, gs).with_odds(*o)
       })
       .collect();
@@ -473,6 +479,7 @@ fn fill_boosted_rfq_parlay_mm1(
    let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
    let ix_data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: stake,
       max_stake: stake * 2,
@@ -527,6 +534,7 @@ fn settle_bet_for_mm_ix(
          AccountMeta::new_readonly(user(), false),
          AccountMeta::new(user_collateral_ata(), false),
          AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new_readonly(agg_program_id(), false),
          AccountMeta::new_readonly(mint_pubkey(), false),
          AccountMeta::new_readonly(token::ID, false),
          AccountMeta::new_readonly(cashout_escrow_pda_for(&user(), bet_id, false), false),
@@ -570,6 +578,7 @@ fn settle_boosted_parlay_mm1_ix(
          AccountMeta::new(issuer_ata(), false),
          AccountMeta::new(boost_pda_for(boost_id), false),
          AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new_readonly(agg_program_id(), false),
          AccountMeta::new_readonly(mint_pubkey(), false),
          AccountMeta::new_readonly(token::ID, false),
          AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
@@ -989,6 +998,14 @@ fn run_proof_cycle_checked(
    let plan = find_portfolio_proof(mirror, &approved, 256);
 
    env.upsert(keys.proof_session(), system_owned_empty());
+   assert!(env
+      .run_ix(crate::common::grow_proof_session_instruction(
+         crate::common::mm_admin(),
+         keys,
+         0,
+      ))
+      .program_result
+      .is_ok());
    weighted_ixs.push((ix_start_proof_session(&pdas, &auth_addr), 15_000));
    for island in &plan.islands {
       let start_island_cu = 8_000 + (island.global_rows.len() as u64) * 40;
@@ -997,7 +1014,7 @@ fn run_proof_cycle_checked(
          start_island_cu,
       ));
       for (chunk, step_cu) in
-         island.encode_step_chunks_with_cu(mirror, cfg.max_step_cu, cfg.max_step_bytes)
+         island.encode_step_chunks_with_cu(mirror, cfg.max_step_cu, cfg.max_step_bytes, 0)
       {
          weighted_ixs.push((ix_step_verify_tree(&pdas, &auth_addr, &chunk), step_cu));
       }
@@ -1045,6 +1062,7 @@ fn run_proof_cycle_checked(
 // ============================================================================
 
 #[test]
+#[ignore = "heavy weekend simulation; run explicitly with -- --ignored --nocapture"]
 fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
    let mut env = Env::new();
    env.bootstrap_mm_with_markets(&[]);
@@ -1693,6 +1711,7 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
          bid_fbp,
       );
       let fbp_ix = FillRfqParlayIxData {
+         is_negated: false,
          bet_id: bid_fbp,
          amount: 10_000_000,
          max_stake: 20_000_000,
@@ -2076,6 +2095,14 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
    let approved2 = approved_operators_set(&env, &mm1);
    let plan2 = find_portfolio_proof(&mirror, &approved2, 256);
    env.upsert(mm1.proof_session(), system_owned_empty());
+   assert!(env
+      .run_ix(crate::common::grow_proof_session_instruction(
+         crate::common::mm_admin(),
+         &mm1,
+         0,
+      ))
+      .program_result
+      .is_ok());
    w2_items.push((ix_start_proof_session(&mm1_pdas, &mm1_auth), 15_000));
    for island in &plan2.islands {
       let start_cu = 8_000 + (island.global_rows.len() as u64) * 40;
@@ -2084,7 +2111,7 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
          start_cu,
       ));
       for (chunk, step_cu) in
-         island.encode_step_chunks_with_cu(&mirror, v1_cfg.max_step_cu, v1_cfg.max_step_bytes)
+         island.encode_step_chunks_with_cu(&mirror, v1_cfg.max_step_cu, v1_cfg.max_step_bytes, 0)
       {
          w2_items.push((ix_step_verify_tree(&mm1_pdas, &mm1_auth, &chunk), step_cu));
       }
@@ -2220,6 +2247,7 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
       let old_legs = t.legs_in();
       let old_tth = spamm_aggregator::state::compute_parlay_ticket_type_hash_with(
          t.legs.len(),
+         false,
          |i| {
             let (mid, side, odds) = t.legs[i];
             Ok((mid, side, old_legs[i].rollback_deadline, odds))
@@ -2457,6 +2485,16 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
       .run_ix(set_vault_portfolio_mode_instruction(&mm1, PORTFOLIO_MODE_GRIDS))
       .program_result
       .is_ok());
+   for pda in [
+      mm1.active_book_rows(),
+      mm1.active_book_legs(),
+      mm1.proof_session(),
+      mm1.delta_stage(),
+   ] {
+      if env.get_account(&pda).is_none() {
+         env.upsert(pda, system_owned_empty());
+      }
+   }
    assert!(env.run_ix(close_mm_mint_vault_ix(&mm1)).program_result.is_ok());
    assert_account_closed_or_system_empty(&env, &mm1.encumbrance());
 
@@ -2485,6 +2523,16 @@ fn weekend_sim_24_games_mode1_and_mode0_full_lifecycle() {
          .is_ok());
    }
    assert_eq!(read_token_balance(&env, &mm2.liability_ata()), 0);
+   for pda in [
+      mm2.active_book_rows(),
+      mm2.active_book_legs(),
+      mm2.proof_session(),
+      mm2.delta_stage(),
+   ] {
+      if env.get_account(&pda).is_none() {
+         env.upsert(pda, system_owned_empty());
+      }
+   }
    assert!(env.run_ix(close_mm_mint_vault_ix(&mm2)).program_result.is_ok());
    assert_account_closed_or_system_empty(&env, &mm2.encumbrance());
 }

@@ -113,6 +113,12 @@ impl ConfigPdaData {
    }
 
    #[inline(always)]
+   pub fn write_authority(data: &mut [u8], authority: &Address) -> Result<(), ProgramError> {
+      Self::view_checked_mut(data)?.set_authority(*authority)?;
+      Ok(())
+   }
+
+   #[inline(always)]
    pub fn write_live_cashout_delay(data: &mut [u8], delay: u32) -> Result<(), ProgramError> {
       Self::view_checked_mut(data)?.set_live_cashout_delay(delay)?;
       Ok(())

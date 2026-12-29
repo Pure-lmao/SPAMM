@@ -17,6 +17,7 @@ use crate::{
    state::{
       MarketId,
       account_bet::BetResult,
+      account_event_seq::{EVENT_SEQ_DISCRIMINATOR, EventSeqPdaHeader},
       ids::{BOXING, SOCCER, SportFamily, num_sides_for_mkt, sport_family},
    },
 };
@@ -598,8 +599,8 @@ pub fn read_result_pda_finalized_at(result_pda: &AccountView) -> Result<u64, Pro
    match data[0] {
       EVENT_RESULT_DISCRIMINATOR => Ok(EventResultPdaData::decode(data)?.finalized_at),
       MARKET_RESULT_DISCRIMINATOR => Ok(MarketResultPdaData::decode(data)?.finalized_at),
-      super::account_event_seq::EVENT_SEQ_DISCRIMINATOR => {
-         Ok(super::account_event_seq::EventSeqPdaHeader::decode(data)?.updated_at)
+      EVENT_SEQ_DISCRIMINATOR => {
+         Ok(EventSeqPdaHeader::decode(data)?.updated_at)
       }
       _ => Err(ProgramError::InvalidAccountData),
    }

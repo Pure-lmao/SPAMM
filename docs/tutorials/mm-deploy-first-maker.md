@@ -200,7 +200,7 @@ only your program can move collateral out.
 
 Registration is an aggregator instruction. It appends your program to `MmListPda` and
 creates `MmInfo` with `blacklisted = 1`, `open_vaults = 0`, and 20 empty RFQ salt slots.
-`init_mm_mint_vault` then creates the encumbrance PDA and its liability ATA.
+`init_mm_mint_vault` then creates the encumbrance PDA and its liability ATA (defaulting to Mode 0; you can later switch an empty vault to Mode 1 or Mode 2 Hybrid with `set_vault_portfolio_mode`). To tear down an empty vault later, call `close_mm_mint_vault` before `deregister_mm`.
 
 ```ts
 // mm-tutorial/03-register.ts
@@ -302,7 +302,6 @@ export const marketId = {
    player: 0n,
    mkt: 0,
    period: 1,
-   isPregame: true,
    operator: address(TEMPLATE_MM),
    mint,
 };
@@ -355,7 +354,6 @@ MM must quote at least that.
 import { readFile } from 'node:fs/promises';
 import { address } from '@solana/kit';
 import {
-   getAta,
    getBetData,
    getFillBetIx,
    getMmEncumbranceData,
@@ -366,7 +364,6 @@ import { eventId, marketId } from './05-list-market.ts';
 
 const mint = address((await readFile('.mm-tutorial-mint', 'utf8')).trim());
 const admin = await adminSigner();
-const [userAta] = [await getAta(admin.address, mint)];
 
 const fill = {
    betId: 1n,
@@ -396,15 +393,12 @@ console.log('fill:', await send([ix], admin));
 const bet = await getBetData(rpc, { user: admin.address, betId: 1n });
 const enc = await getMmEncumbranceData(rpc, address(TEMPLATE_MM), mint);
 console.log('bet result:', bet.result, 'payout:', bet.payout);
-console.log('encumbrance:', enc.encumbrance);
+console.log('encumbrance mode 0:', enc.encumbranceMode0, 'mode 1:', enc.encumbranceMode1);
 ```
 
 ```bash
 bun run mm-tutorial/06-fill.ts
 ```
-
-`userAta` is used by the builder internally; the line above is only a reminder that
-the bet is paid from the user's ATA.
 
 ## Verification
 
@@ -414,8 +408,8 @@ You are done when all of these hold:
 - The MM encumbrance PDA exists and `open_vaults === 1`.
 - `getBetData(...).result` is `Pending (0)` and `payout` equals
   `amount × odds / 10_000` (2,000,000 base units for the example).
-- `getMmEncumbranceData(...).encumbrance` increased by the reserved profit
-  (1,000,000 base units at 2.00).
+- `getMmEncumbranceData(...).encumbranceMode0` (or `encumbranceMode1` in Mode 1) increased by the total payout
+  (`stake + reserved_profit`, i.e., `2,000,000` base units at 2.00x).
 - The MM collateral ATA decreased by `stake + reserved profit`; the liability ATA holds
   at least that amount.
 
@@ -436,8 +430,9 @@ The only difference is the program ID and the activation step:
 1. Generate a program keypair and deploy:
    `solana program deploy --url devnet --program-id target/deploy/<name>-keypair.json target/deploy/<name>.so`.
 2. Update the template SDK's `PINOCCHIO_TEMPLATE_MM_PROGRAM_ID` and derive the config
-   PDA with `getMmConfigPda(newId)`; the Rust program derives it from the runtime
-   program ID, so no Rust edit is required for `["config"]`.
+   PDA with `getMmConfigPda(newId)`; in `template_market_maker_pinocchio`, also update
+   the hardcoded `ID` and `CONFIG_PDA` constants in `program/src/constants.rs` (or use
+   `template_market_maker_rfq` for dynamic PDA derivation).
 3. Call `register_mm` and `init_mm_mint_vault` with the new ID.
 4. Ask the aggregator authority to call `set_mm_blacklist(newId, false)`.
 5. Create event state/market data PDAs and fund the collateral ATA with devnet USDC

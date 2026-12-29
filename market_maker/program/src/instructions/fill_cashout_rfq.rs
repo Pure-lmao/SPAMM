@@ -28,6 +28,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    verify_invoked_via_aggregator(config_pda, program_id)?;
 
    transfer_mm_collateral(
+      program_id,
       mm_config_pda,
       mm_token_account,
       payment_dest,

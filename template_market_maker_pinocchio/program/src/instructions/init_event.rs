@@ -3,11 +3,11 @@ use pinocchio::{
    Address, ProgramResult,
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
+use pinocchio_system::ID as SYSTEM_ID;
 
 use crate::checks::admin_is;
 use spamm_aggregator::{
-   helpers::{get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
+   helpers::{create_pda_account, get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
    state::{
       EventGameState, EventId, EventStateData, EVENT_STATE_DISCRIMINATOR,
       EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED,
@@ -35,7 +35,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       log!("init_event: admin");
       return Err(ProgramError::IncorrectAuthority);
    }
-   if unlikely(event_state.lamports() > 0 || event_state.data_len() > 0) {
+   if unlikely(event_state.data_len() != 0 || !event_state.owned_by(&SYSTEM_ID)) {
       log!("init_event: account must be empty");
       return Err(ProgramError::InvalidAccountData);
    }
@@ -54,14 +54,14 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       Seed::from(&bump_seed as &[u8]),
    ];
    let signers = [Signer::from(&signer_seeds)];
-   CreateAccount {
-      from: feepayer,
-      to: event_state,
-      lamports: get_rent(rent_sysvar, space)?,
+   create_pda_account(
+      feepayer,
+      event_state,
+      get_rent(rent_sysvar, space)?,
       space,
-      owner: program_id,
-   }
-   .invoke_signed(&signers)?;
+      program_id,
+      &signers,
+   )?;
 
    let mut body = event_state.try_borrow_mut()?;
    let initial = EventStateData {

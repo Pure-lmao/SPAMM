@@ -5,7 +5,7 @@
 //! 1. `config_pda` (writable)
 //! 2. `rfq_signer` (readonly) — new ed25519 pubkey written into the config header
 
-use pinocchio::{AccountView, error::ProgramError, hint::unlikely, ProgramResult};
+use pinocchio::{AccountView, Address, ProgramResult, error::ProgramError, hint::unlikely};
 use pinocchio_log::log;
 use zeropod::Layout;
 
@@ -17,7 +17,7 @@ use spamm_aggregator::{
 
 pub const SET_RFQ_SIGNER_IX_DISCRIMINATOR: u8 = 101;
 
-pub fn process(program_id: &pinocchio::Address, accounts: &mut [AccountView]) -> ProgramResult {
+pub fn process(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
    let [admin, config_pda, rfq_signer] = accounts else {
       log!("set_rfq_signer: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);

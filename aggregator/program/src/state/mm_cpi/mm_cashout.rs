@@ -156,6 +156,7 @@ pub struct GetCashoutQuoteParlayIxHeader {
    pub payout: u64,
    /// Floor on the payment; the MM returns 0 if it cannot meet it.
    pub min_payout: u64,
+   pub is_negated: bool,
    pub num_legs: u8,
 }
 
@@ -164,6 +165,7 @@ assert_wire_fields!(GetCashoutQuoteParlayIxHeader;
    amount: 8,
    payout: 8,
    min_payout: 8,
+   is_negated: 1,
    num_legs: 1,
 );
 
@@ -240,6 +242,7 @@ pub fn write_get_cashout_quote_parlay_ix(
    amount: u64,
    payout: u64,
    min_payout: u64,
+   is_negated: bool,
    num_legs: usize,
    legs: &[ParlayLegSel],
 ) -> Result<(), ProgramError> {
@@ -252,6 +255,7 @@ pub fn write_get_cashout_quote_parlay_ix(
       amount,
       payout,
       min_payout,
+      is_negated,
       num_legs: num_legs as u8,
    };
    zeropod::write(&header, &mut out[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN])?;
@@ -276,11 +280,13 @@ pub fn write_cashout_quote_parlay_from_bet(
    if out.len() != expected || num_legs < 2 || num_legs > MAX_RFQ_PARLAY_LEGS || snapshots.len() < num_legs {
       return Err(ProgramError::InvalidInstructionData);
    }
+   let is_negated = ParlayBetAccountData::header_view(bet)?.is_negated();
    let header = GetCashoutQuoteParlayIxHeader {
       instruction_discriminator: GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR,
       amount,
       payout,
       min_payout,
+      is_negated,
       num_legs: num_legs as u8,
    };
    zeropod::write(&header, &mut out[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN])?;

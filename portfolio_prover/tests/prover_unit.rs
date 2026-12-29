@@ -1,13 +1,12 @@
 use std::collections::HashSet;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use pinocchio::Address;
 use portfolio_prover::{
-   BookMirror, DeltaEvent, FinderConfig, MirrorLegInput, Mode1LogEvent,
-   RunCycleConfig, build_proof_plan_from_state, decode_NV1L_bytes, derive_vault_pdas,
-   encode_NV1L_event, find_portfolio_proof, find_portfolio_proof_with_config,
-   order_and_verify_log_gap, parse_NV1L_from_log_messages,
+   BookMirror, DeltaEvent, FinderConfig, InnerInstructionEvent, MirrorLegInput, Mode1LogEvent,
+   RunCycleConfig, build_proof_plan_from_state, decode_NV1L_bytes,
+   decode_emit_mode1_log_ix_data, derive_vault_pdas, encode_NV1L_event, find_portfolio_proof,
+   find_portfolio_proof_with_config, order_and_verify_log_gap,
+   parse_NV1L_from_inner_instructions,
 };
 use spamm_aggregator::{
    ID as PROGRAM_ID,
@@ -224,33 +223,49 @@ fn NV1L_log_parsing_filtering_dedup_and_hash_verification() {
    let h2 = fold_log_hash(&h1, LOG_OP_ADD, &tth2, 150, 300);
    let h3 = fold_log_hash(&h2, LOG_OP_REMOVE, &tth1, 100, 200);
 
-   // Simulate out-of-order + duplicate + unrelated vault log lines.
-   let logs = vec![
-      "Program log: irrelevant".to_string(),
-      format!(
-         "Program data: {}",
-         BASE64_STD.encode(encode_NV1L_event(&ev3).unwrap())
-      ),
-      format!(
-         "Program data: {}",
-         BASE64_STD.encode(encode_NV1L_event(&ev_other_vault).unwrap())
-      ),
-      format!(
-         "Program data: {}",
-         BASE64_STD.encode(encode_NV1L_event(&ev1).unwrap())
-      ),
-      format!(
-         "Program data: {}",
-         BASE64_STD.encode(encode_NV1L_event(&ev2).unwrap())
-      ),
-      format!(
-         "Program data: {}",
-         BASE64_STD.encode(encode_NV1L_event(&ev2).unwrap())
-      ),
+   let agg_id = Address::new_from_array([99u8; 32]);
+   let other_prog = Address::new_from_array([88u8; 32]);
+   let wrap = |ev: &Mode1LogEvent| {
+      let mut data = vec![spamm_aggregator::instructions::portfolio::emit_mode1_log::EMIT_MODE1_LOG_IX_DISCRIMINATOR];
+      data.extend_from_slice(&encode_NV1L_event(ev).unwrap());
+      data
+   };
+
+   // Simulate out-of-order + duplicate + unrelated program + unrelated vault inner instructions.
+   let inner_ixs = vec![
+      InnerInstructionEvent {
+         program_id: other_prog,
+         data: wrap(&ev1),
+      },
+      InnerInstructionEvent {
+         program_id: agg_id,
+         data: vec![1, 2, 3],
+      },
+      InnerInstructionEvent {
+         program_id: agg_id,
+         data: wrap(&ev3),
+      },
+      InnerInstructionEvent {
+         program_id: agg_id,
+         data: wrap(&ev_other_vault),
+      },
+      InnerInstructionEvent {
+         program_id: agg_id,
+         data: wrap(&ev1),
+      },
+      InnerInstructionEvent {
+         program_id: agg_id,
+         data: wrap(&ev2),
+      },
+      InnerInstructionEvent {
+         program_id: agg_id,
+         data: wrap(&ev2),
+      },
    ];
 
-   let parsed = parse_NV1L_from_log_messages(&logs, Some(&enc_a));
+   let parsed = parse_NV1L_from_inner_instructions(&inner_ixs, &agg_id, Some(&enc_a));
    assert_eq!(parsed.len(), 4);
+   assert!(decode_emit_mode1_log_ix_data(&inner_ixs[1].data).is_err());
 
    let ordered = order_and_verify_log_gap(parsed.clone(), 0, [0u8; 32], 3, h3).unwrap();
    assert_eq!(ordered.len(), 3);
@@ -329,7 +344,7 @@ fn hydrate_book_mirror_from_onchain_accounts_and_apply_NV1L() {
          leg_start: 0,
          num_legs: 1,
          flags: 0,
-         _pad: [0; 2],
+         island_id: u16::MAX,
       },
    )
    .unwrap();
@@ -344,7 +359,7 @@ fn hydrate_book_mirror_from_onchain_accounts_and_apply_NV1L() {
          leg_start: 1,
          num_legs: 1,
          flags: 0,
-         _pad: [0; 2],
+         island_id: u16::MAX,
       },
    )
    .unwrap();
@@ -565,7 +580,7 @@ fn rollout_lb_and_tolerance_match_exact_4game_16parlay_book() {
    assert_eq!(prod.total_c, gross_payout);
 
    // CU-aware chunker splits cleanly without dropping ops.
-   let chunks = prod.islands[0].encode_step_chunks_for_cu(&book, 120_000, 800);
+   let chunks = prod.islands[0].encode_step_chunks_for_cu(&book, 120_000, 800, 0);
    assert!(!chunks.is_empty());
 }
 
@@ -618,10 +633,10 @@ fn offline_plan_json_and_signed_legacy_tx_verify() {
    ];
 
    let mut enc_data = vec![0u8; MM_ENCUMBRANCE_PDA_LEN];
-   let mut enc_struct = MmEncumbrancePdaData::new(255);
+   let mut enc_struct = MmEncumbrancePdaData::new(255, Address::default(), Address::default());
    enc_struct.portfolio_mode = PORTFOLIO_MODE_STREAMING;
-   enc_struct.encumbrance = 4_000;
-   enc_struct.open_total_payout = 4_000;
+   enc_struct.encumbrance_mode1 = 4_000;
+   enc_struct.open_total_payout_mode1 = 4_000;
    enc_struct.seq = 2;
    enc_struct.log_hash = h2;
    zeropod::write(&enc_struct, &mut enc_data).unwrap();
@@ -632,10 +647,12 @@ fn offline_plan_json_and_signed_legacy_tx_verify() {
    let (plan, _) = build_proof_plan_from_state(
       &pdas,
       &authority,
+      &authority,
       &approved,
       &enc_data,
       None,
       None,
+      0,
       &NV1L,
       &RunCycleConfig::default(),
    )
@@ -920,4 +937,402 @@ fn NV1L_rollback_roundtrip_and_book_mirror_delta_ops() {
    assert_eq!(mirror.rows[0].reserved_profit, 0);
    assert_eq!(mirror.rows[1].stake, 1_500);
    assert_eq!(mirror.rows[1].reserved_profit, 1_500);
+}
+
+#[test]
+fn ring_buffer_decode_roundtrip_wrap_and_eviction() {
+   use portfolio_prover::indexer::{decode_ring_buffer, encode_NV1L_event};
+   use spamm_aggregator::state::{
+      MODE1_LOG_BUF_HEADER_LEN, MODE1_LOG_BUF_MAGIC, Mode1LogBufferHeader,
+      try_append_mode1_ring_record,
+   };
+
+   let enc_pda = addr(9);
+   let op = addr(2);
+   // Uninitialized (base len only) => Ok(None).
+   let base_only = vec![0u8; MM_ENCUMBRANCE_PDA_LEN];
+   assert_eq!(decode_ring_buffer(&base_only, &enc_pda).unwrap(), None);
+
+   // Initialize a small 300-byte ring (holds 2 singles at 128B each, forces wrap + eviction on 3rd).
+   let cap = 300usize;
+   let ring_start = MM_ENCUMBRANCE_PDA_LEN + MODE1_LOG_BUF_HEADER_LEN;
+   let mut data = vec![0u8; ring_start + cap];
+   let hdr = unsafe {
+      Mode1LogBufferHeader::view_unchecked_mut(&mut data[MM_ENCUMBRANCE_PDA_LEN..ring_start])
+   };
+   hdr.set_magic(&MODE1_LOG_BUF_MAGIC).unwrap();
+   hdr.set_capacity(cap as u32).unwrap();
+
+   let (oldest, newest, empty_events) = decode_ring_buffer(&data, &enc_pda).unwrap().unwrap();
+   assert_eq!(oldest, 0);
+   assert_eq!(newest, 0);
+   assert!(empty_events.is_empty());
+
+   let make_single = |seq: u64, side: u8| {
+      let ev_id = soccer_event(seq + 10, 1);
+      let leg = vec![make_leg(ev_id, 1, side, op, 0, 0)];
+      let tth = hash_legs(TICKET_KIND_SINGLE, &leg);
+      Mode1LogEvent {
+         op: LOG_OP_ADD,
+         encumbrance_pda: enc_pda,
+         seq,
+         stake: 1_000,
+         reserved_profit: 1_000,
+         ticket_type_hash: tth,
+         from_ticket_type_hash: [0u8; 32],
+         kind: TICKET_KIND_SINGLE,
+         legs: leg,
+      }
+   };
+
+   let e1 = make_single(1, 0);
+   let e2 = make_single(2, 1);
+   let e3 = make_single(3, 0);
+   let e4 = Mode1LogEvent {
+      op: LOG_OP_REMOVE,
+      encumbrance_pda: enc_pda,
+      seq: 4,
+      stake: 1_000,
+      reserved_profit: 1_000,
+      ticket_type_hash: e1.ticket_type_hash,
+      from_ticket_type_hash: [0u8; 32],
+      kind: TICKET_KIND_SINGLE,
+      legs: Vec::new(),
+   };
+
+   for ev in [&e1, &e2, &e3, &e4] {
+      let raw_nv1l = encode_NV1L_event(ev).unwrap();
+      try_append_mode1_ring_record(&mut data, &raw_nv1l, ev.seq);
+   }
+
+   let (oldest, newest, decoded) = decode_ring_buffer(&data, &enc_pda).unwrap().unwrap();
+   assert_eq!(oldest, 3);
+   assert_eq!(newest, 4);
+   assert_eq!(decoded, vec![e3, e4]);
+
+   // Verify corrupted record length is rejected loudly.
+   let hdr = Mode1LogBufferHeader::view_checked(&data).unwrap();
+   let head = hdr.head_offset() as usize;
+   data[ring_start + head] = 0xFF;
+   data[ring_start + head + 1] = 0xFF;
+   assert!(decode_ring_buffer(&data, &enc_pda).is_err());
+}
+
+#[test]
+fn canonical_book_odds_applied_on_remove_and_rollback() {
+   let op = addr(61);
+   let ev = soccer_event(420, 1);
+   let non_zero_odds = 25_000u32;
+
+   // ADD a single with non-zero odds_scaled; BookMirror canonicalizes it to 0.
+   let mut mirror = BookMirror::new();
+   let leg_add = make_leg(ev, 0, 0, op, 1_700_000_600, non_zero_odds);
+   mirror.apply_events_and_encode_deltas(
+      &[DeltaEvent::Add {
+         kind: TICKET_KIND_SINGLE,
+         stake: 1_000,
+         reserved_profit: 1_500,
+         legs: vec![leg_add.clone()],
+      }],
+      4096,
+   );
+   assert_eq!(mirror.rows.len(), 1);
+   assert_eq!(mirror.legs[0].odds_scaled, 0);
+   let from_tth = mirror.rows[0].ticket_type_hash;
+
+   // Rollback target single also carries non-zero odds_scaled; must canonicalize to 0.
+   let leg_rb = make_leg(ev, 0, 0, op, u64::MAX, non_zero_odds);
+   let expected_to_tth = hash_legs(
+      TICKET_KIND_SINGLE,
+      &[make_leg(ev, 0, 0, op, u64::MAX, 0)],
+   );
+   let rb_events = [DeltaEvent::Rollback {
+      from_ticket_type_hash: from_tth,
+      kind: TICKET_KIND_SINGLE,
+      stake: 1_000,
+      reserved_profit: 1_500,
+      legs: vec![leg_rb.clone()],
+   }];
+   assert_eq!(mirror.needed_growth_for_events(&rb_events), mirror.needed_growth_for_events(&rb_events));
+   mirror.apply_events_and_encode_deltas(&rb_events, 4096);
+   assert_eq!(mirror.rows.len(), 2);
+   assert_eq!(mirror.rows[1].ticket_type_hash, expected_to_tth);
+   assert_eq!(mirror.legs[1].odds_scaled, 0);
+
+   // Remove the rolled-back single using non-zero input odds_scaled; must match row 1!
+   mirror.apply_events_and_encode_deltas(
+      &[DeltaEvent::Remove {
+         kind: TICKET_KIND_SINGLE,
+         stake: 1_000,
+         reserved_profit: 1_500,
+         legs: vec![leg_rb],
+      }],
+      4096,
+   );
+   assert_eq!(mirror.rows[1].stake, 0);
+   assert_eq!(mirror.rows[1].reserved_profit, 0);
+}
+
+#[test]
+fn grow_proof_session_steps_emitted_for_large_row_counts() {
+   use portfolio_prover::compute_grow_proof_session_steps;
+   use spamm_aggregator::state::{
+      MAX_SINGLE_REALLOC_BYTES, PROOF_SESSION_BASE_LEN, proof_session_len_for_rows,
+   };
+
+   // Small book fits inside a single create reallocation.
+   assert!(compute_grow_proof_session_steps(0, 100).is_empty());
+
+   // Large book (> MAX_SINGLE_REALLOC_BYTES) emits chunked grow steps summing to exact needed len.
+   let large_rows = 8_000usize;
+   let needed = proof_session_len_for_rows(large_rows);
+   assert!(needed > MAX_SINGLE_REALLOC_BYTES);
+
+   let fresh_steps = compute_grow_proof_session_steps(0, large_rows);
+   assert!(fresh_steps.len() >= 2);
+   assert!(PROOF_SESSION_BASE_LEN + fresh_steps[0] as usize <= MAX_SINGLE_REALLOC_BYTES);
+   for &s in &fresh_steps {
+      assert!(s as usize <= MAX_SINGLE_REALLOC_BYTES);
+   }
+   let total_fresh: usize = PROOF_SESSION_BASE_LEN + fresh_steps.iter().map(|&s| s as usize).sum::<usize>();
+   assert_eq!(total_fresh, needed);
+
+   // Growing an existing ProofSessionPda only adds the delta.
+   let existing = PROOF_SESSION_BASE_LEN + 2_000;
+   let grow_steps = compute_grow_proof_session_steps(existing, large_rows);
+   for &s in &grow_steps {
+      assert!(s as usize <= MAX_SINGLE_REALLOC_BYTES);
+   }
+   assert_eq!(
+      existing + grow_steps.iter().map(|&s| s as usize).sum::<usize>(),
+      needed
+   );
+}
+
+#[test]
+fn encode_step_chunks_with_cu_splits_large_leaf_into_leaf_grid_chunks() {
+   use portfolio_prover::FinderTreeOp;
+   use spamm_aggregator::{
+      instructions::portfolio::proof_session::TREE_OP_LEAF_GRID_CHUNK,
+      state::{
+         LEAF_CHUNK_KIND_EVENT_GRID, MAX_LEAF_CHUNK_CELLS, netting_grids::FIXED_GRID_CELLS,
+      },
+   };
+
+   let op = addr(62);
+   let ev = soccer_event(808, 1);
+   let mut book = BookMirror::new();
+   book.apply_events_and_encode_deltas(
+      &[
+         DeltaEvent::Add {
+            kind: TICKET_KIND_SINGLE,
+            stake: 1_000,
+            reserved_profit: 1_000,
+            legs: vec![make_leg(ev, 0, 0, op, 0, 0)],
+         },
+         DeltaEvent::Add {
+            kind: TICKET_KIND_SINGLE,
+            stake: 1_000,
+            reserved_profit: 1_000,
+            legs: vec![make_leg(ev, 0, 1, op, 0, 0)],
+         },
+      ],
+      4096,
+   );
+
+   let island = portfolio_prover::IslandProof {
+      global_rows: vec![0, 1],
+      row_weights: vec![10_000, 10_000],
+      cap_c: 2_000,
+      ops: vec![FinderTreeOp::LeafEventGrid {
+         local_row: 0,
+         leg_idx: 0,
+      }],
+   };
+
+   // Force a tight CU budget so the full LeafEventGrid (80_000+ CU) splits into LeafGridChunk ops
+   // across multiple step_verify_tree payloads.
+   let chunks = island.encode_step_chunks_with_cu(&book, 35_000, 800, 0);
+   assert_eq!(chunks.len(), 2);
+
+   let mut next_cell = 0u16;
+   for (bytes, _) in &chunks {
+      assert_eq!(bytes.len(), 9);
+      assert_eq!(bytes[0], TREE_OP_LEAF_GRID_CHUNK);
+      assert_eq!(bytes[1], LEAF_CHUNK_KIND_EVENT_GRID);
+      let cell_start = u16::from_le_bytes([bytes[5], bytes[6]]);
+      let cell_end = u16::from_le_bytes([bytes[7], bytes[8]]);
+      assert_eq!(cell_start, next_cell);
+      assert!(cell_end > cell_start);
+      assert!((cell_end - cell_start) as usize <= MAX_LEAF_CHUNK_CELLS);
+      next_cell = cell_end;
+   }
+   assert_eq!(next_cell as usize, FIXED_GRID_CELLS);
+}
+
+#[test]
+fn select_checkpoint_sig_skips_tx_above_target() {
+   use portfolio_prover::indexer::select_checkpoint_sig;
+
+   let tx_seqs = vec![
+      ("sig_above".to_string(), vec![11]),
+      ("sig_target_and_above".to_string(), vec![10, 11]),
+      ("sig_older".to_string(), vec![9]),
+   ];
+   assert_eq!(
+      select_checkpoint_sig(&tx_seqs, 10).as_deref(),
+      Some("sig_older")
+   );
+
+   let tx_seqs_mixed_only = vec![("sig_mixed".to_string(), vec![10, 11])];
+   assert_eq!(select_checkpoint_sig(&tx_seqs_mixed_only, 10), None);
+
+   let tx_seqs_clean_target = vec![
+      ("sig_above".to_string(), vec![12, 11]),
+      ("sig_target".to_string(), vec![10]),
+      ("sig_older".to_string(), vec![9]),
+   ];
+   assert_eq!(
+      select_checkpoint_sig(&tx_seqs_clean_target, 10).as_deref(),
+      Some("sig_target")
+   );
+}
+
+#[test]
+fn simulate_compact_chunks_handles_dead_prefix_and_heavy_live_suffix() {
+   use portfolio_prover::runner::simulate_compact_chunks;
+
+   let mut book = BookMirror::new();
+   // 2,048 dead rows followed by 952 live 4-leg parlays (3,808 legs).
+   // Naive max(ceil(3000/2048), ceil(3808/2500)) == 2, but actual on-chain loop needs 3 chunks:
+   // chunk 1 processes 2,048 dead rows; chunk 2 processes 625 live rows (2,500 legs); chunk 3
+   // processes remaining 327 live rows (1,308 legs).
+   for i in 0..2_048u32 {
+      let ev = soccer_event(10_000 + i as u64, 1);
+      book.rows.push(spamm_aggregator::state::BookRow {
+         ticket_type_hash: [0u8; 32],
+         stake: 0,
+         reserved_profit: 0,
+         modified_win_max_profit: 0,
+         leg_start: book.legs.len() as u32,
+         num_legs: 1,
+         flags: 0,
+         island_id: spamm_aggregator::state::NO_ISLAND_ID,
+      });
+      book.legs.push(spamm_aggregator::state::BookLeg {
+         event_id: ev,
+         player: 0,
+         mkt: 0,
+         period: 1,
+         operator_idx: 0,
+         side: 0,
+         rollback_deadline: 0,
+         odds_scaled: 0,
+      });
+   }
+   for i in 0..952u32 {
+      let start = book.legs.len() as u32;
+      for k in 0..4u64 {
+         let ev = soccer_event(20_000 + (i as u64) * 4 + k, 1);
+         book.legs.push(spamm_aggregator::state::BookLeg {
+            event_id: ev,
+            player: 0,
+            mkt: 0,
+            period: 1,
+            operator_idx: 0,
+            side: 0,
+            rollback_deadline: 0,
+            odds_scaled: 20_000,
+         });
+      }
+      book.rows.push(spamm_aggregator::state::BookRow {
+         ticket_type_hash: [1u8; 32],
+         stake: 1_000,
+         reserved_profit: 1_000,
+         modified_win_max_profit: 1_000,
+         leg_start: start,
+         num_legs: 4,
+         flags: 0,
+         island_id: spamm_aggregator::state::NO_ISLAND_ID,
+      });
+   }
+   assert_eq!(simulate_compact_chunks(&book, 2_048, 2_500), 3);
+}
+
+#[test]
+fn has_rollback_crossing_detects_both_clock_directions() {
+   use portfolio_prover::runner::has_rollback_crossing;
+
+   let ev = soccer_event(30_001, 1);
+   let mut book = BookMirror::new();
+   book.legs.push(spamm_aggregator::state::BookLeg {
+      event_id: ev,
+      player: 0,
+      mkt: 0,
+      period: 1,
+      operator_idx: 0,
+      side: 0,
+      rollback_deadline: 1_050,
+      odds_scaled: 20_000,
+   });
+   book.rows.push(spamm_aggregator::state::BookRow {
+      ticket_type_hash: [2u8; 32],
+      stake: 1_000,
+      reserved_profit: 1_000,
+      modified_win_max_profit: 1_000,
+      leg_start: 0,
+      num_legs: 1,
+      flags: 0,
+      island_id: spamm_aggregator::state::NO_ISLAND_ID,
+   });
+
+   assert!(has_rollback_crossing(&book, 1_000, 1_100));
+   assert!(has_rollback_crossing(&book, 1_100, 1_000));
+   assert!(!has_rollback_crossing(&book, 1_060, 1_100));
+   assert!(!has_rollback_crossing(&book, 900, 1_040));
+}
+
+#[test]
+fn book_mirror_compact_clears_island_id_and_try_apply_returns_err() {
+   let op = addr(73);
+   let ev = soccer_event(40_001, 1);
+   let mut book = BookMirror::new();
+   book
+      .try_apply_events_and_encode_deltas(
+         &[
+            DeltaEvent::Add {
+               kind: TICKET_KIND_SINGLE,
+               stake: 1_000,
+               reserved_profit: 1_000,
+               legs: vec![make_leg(ev, 0, 0, op, 0, 0)],
+            },
+            DeltaEvent::Add {
+               kind: TICKET_KIND_SINGLE,
+               stake: 2_000,
+               reserved_profit: 2_000,
+               legs: vec![make_leg(ev, 0, 1, op, 0, 0)],
+            },
+         ],
+         4096,
+      )
+      .unwrap();
+   book.rows[0].stake = 0;
+   book.rows[0].reserved_profit = 0;
+   book.rows[1].island_id = 3;
+
+   book.compact();
+   assert_eq!(book.rows.len(), 1);
+   assert_eq!(book.rows[0].island_id, spamm_aggregator::state::NO_ISLAND_ID);
+
+   // Removing more than available stake must return Err instead of panicking.
+   let err = book.try_apply_events_and_encode_deltas(
+      &[DeltaEvent::Remove {
+         kind: TICKET_KIND_SINGLE,
+         stake: 9_999_999,
+         reserved_profit: 1,
+         legs: vec![make_leg(ev, 0, 1, op, 0, 0)],
+      }],
+      4096,
+   );
+   assert!(err.is_err());
 }

@@ -20,6 +20,7 @@ import {
    DELTA_OP_REMOVE,
    DELTA_OP_ROLLBACK_EXISTING,
    DELTA_OP_ROLLBACK_NEW,
+   MAX_CACHED_ISLANDS,
    MAX_CLIQUE_GROUPS,
    MAX_ISLAND_ROWS,
    MAX_SINGLE_REALLOC_BYTES,
@@ -27,18 +28,20 @@ import {
    TREE_OP_LEAF_EVENT_GRID,
    TREE_OP_LEAF_EVENT_STAIRCASE,
    TREE_OP_LEAF_FIGHT_GRID,
+   TREE_OP_LEAF_GRID_CHUNK,
    TREE_OP_LEAF_SUM,
    TREE_OP_SPLIT_MARKET,
-} from '../constants.js';
+} from '../constants';
 
 import {
    GROW_ACTIVE_BOOK_IX_LEN,
+   type CarryCleanIslandsIxData,
    type DeltaAddNewLeg,
    type DeltaOp,
    type GrowActiveBookIxData,
    type StartIslandIxData,
    type TreeOp,
-} from '../types.js';
+} from '../types';
 
 
 import {
@@ -48,7 +51,7 @@ import {
    getEventIdEncoder,
    getU32BigintDecoder,
    getU32BigintEncoder,
-} from './shared.js';
+} from './shared';
 
 export const getGrowActiveBookIxDataEncoder = (): Encoder<GrowActiveBookIxData> =>
    getStructEncoder([
@@ -311,6 +314,16 @@ export function encodeStepVerifyTreeIxData(ops: readonly TreeOp[]): Uint8Array {
          chunks.push(encodeRowLegOp(TREE_OP_LEAF_EVENT_STAIRCASE, item.localRow, item.legIdx));
       } else if (item.op === 'leafFightGrid') {
          chunks.push(encodeRowLegOp(TREE_OP_LEAF_FIGHT_GRID, item.localRow, item.legIdx));
+      } else if (item.op === 'leafGridChunk') {
+         const buf = new Uint8Array(9);
+         const dv = new DataView(buf.buffer);
+         buf[0] = TREE_OP_LEAF_GRID_CHUNK;
+         buf[1] = item.kind & 0xff;
+         dv.setUint16(2, item.localRow, true);
+         buf[4] = item.legIdx & 0xff;
+         dv.setUint16(5, item.cellStart, true);
+         dv.setUint16(7, item.cellEnd, true);
+         chunks.push(buf);
       } else {
          if (item.groupMasks.length === 0 || item.groupMasks.length > MAX_CLIQUE_GROUPS) {
             throw new RangeError(`leafCliques group count must be in [1, ${MAX_CLIQUE_GROUPS}]`);
@@ -377,6 +390,19 @@ export function decodeStepVerifyTreeIxData(data: ReadonlyUint8Array): TreeOp[] {
          }
          ops.push({ op: 'leafFightGrid', localRow: dv.getUint16(off, true), legIdx: bytes[off + 2]! });
          off += 3;
+      } else if (tag === TREE_OP_LEAF_GRID_CHUNK) {
+         if (off + 8 > bytes.length) {
+            throw new RangeError('stepVerifyTree truncated leafGridChunk');
+         }
+         ops.push({
+            op: 'leafGridChunk',
+            kind: bytes[off]!,
+            localRow: dv.getUint16(off + 1, true),
+            legIdx: bytes[off + 3]!,
+            cellStart: dv.getUint16(off + 4, true),
+            cellEnd: dv.getUint16(off + 6, true),
+         });
+         off += 8;
       } else if (tag === TREE_OP_LEAF_CLIQUES) {
          if (off >= bytes.length) {
             throw new RangeError('stepVerifyTree truncated leafCliques count');
@@ -405,5 +431,39 @@ export function decodeStepVerifyTreeIxData(data: ReadonlyUint8Array): TreeOp[] {
       }
    }
    return ops;
+}
+
+export function encodeCarryCleanIslandsIxData(data: CarryCleanIslandsIxData): Uint8Array {
+   if (!Number.isInteger(data.islandId) || data.islandId < 0 || data.islandId >= MAX_CACHED_ISLANDS) {
+      throw new RangeError(`carryCleanIslands islandId must be in [0, ${MAX_CACHED_ISLANDS - 1}]`);
+   }
+   if (data.rowIndices.length === 0) {
+      throw new RangeError('carryCleanIslands rowIndices must be non-empty');
+   }
+   const out = new Uint8Array(2 + data.rowIndices.length * 2);
+   const dv = new DataView(out.buffer);
+   dv.setUint16(0, data.islandId, true);
+   for (let i = 0; i < data.rowIndices.length; i++) {
+      dv.setUint16(2 + i * 2, data.rowIndices[i]!, true);
+   }
+   return out;
+}
+
+export function decodeCarryCleanIslandsIxData(data: ReadonlyUint8Array): CarryCleanIslandsIxData {
+   if (data.length < 4 || (data.length & 1) !== 0) {
+      throw new RangeError(`carryCleanIslands data len ${data.length} invalid`);
+   }
+   const bytes = new Uint8Array(data);
+   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+   const islandId = dv.getUint16(0, true);
+   if (islandId >= MAX_CACHED_ISLANDS) {
+      throw new RangeError(`carryCleanIslands islandId ${islandId} >= ${MAX_CACHED_ISLANDS}`);
+   }
+   const count = (bytes.length - 2) / 2;
+   const rowIndices: number[] = [];
+   for (let i = 0; i < count; i++) {
+      rowIndices.push(dv.getUint16(2 + i * 2, true));
+   }
+   return { islandId, rowIndices };
 }
 

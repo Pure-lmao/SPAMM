@@ -13,10 +13,13 @@ import {
    STAGING_CONFIG_PDA_BUMP,
    STAGING_MM_LIST_BUMP,
    STAGING_MM_LIST_PDA,
-} from './constants.js';
+} from './constants';
 
 /** Cluster presets supported by the aggregator SDK. */
 export type Network = 'mainnet' | 'devnet' | 'staging';
+
+/** Explicit network preset or aggregator program address (avoids relying on global `activeNetwork`). */
+export type NetworkOrProgramId = Network | Address;
 
 /** Solana RPC cluster a {@link Network} is served by. */
 export type RpcCluster = 'mainnet' | 'devnet';
@@ -95,6 +98,24 @@ export function setActiveNetwork(network: Network): NetworkConfig {
 
 export function getAggregatorProgramId(network: Network = activeNetwork): Address {
    return NETWORK_CONFIGS[network].aggregatorProgramId;
+}
+
+export function resolveAggregatorProgramId(
+   networkOrProgramId?: NetworkOrProgramId,
+): Address {
+   if (networkOrProgramId === undefined) {
+      return getAggregatorProgramId();
+   }
+   switch (networkOrProgramId) {
+      case 'mainnet':
+         return NETWORK_CONFIGS.mainnet.aggregatorProgramId;
+      case 'devnet':
+         return NETWORK_CONFIGS.devnet.aggregatorProgramId;
+      case 'staging':
+         return NETWORK_CONFIGS.staging.aggregatorProgramId;
+      default:
+         return networkOrProgramId;
+   }
 }
 
 export function getNetworkConfig(network: Network = activeNetwork): NetworkConfig {

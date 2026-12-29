@@ -14,7 +14,7 @@ import {
    ADDRESS_LEN,
    MAX_PROMO_ALLOWED_MMS,
    MAX_PROMO_ALLOWED_OPERATORS,
-} from '../constants.js';
+} from '../constants';
 
 import {
    ISSUE_BOOST_IX_HEADER_LEN,
@@ -23,19 +23,19 @@ import {
    issueFreebetIxDataLen,
    type IssueBoostIxData,
    type IssueFreebetIxData,
-} from '../types.js';
+} from '../types';
 
 import {
    validateIssueBoostIxData,
    validateIssueFreebetIxData,
-} from '../validate.js';
+} from '../validate';
 
 import {
    decodeAddressList,
    getU32BigintDecoder,
    getU32BigintEncoder,
    writeAddressList,
-} from './shared.js';
+} from './shared';
 
 const getIssueFreebetIxHeaderEncoder = () =>
    getStructEncoder([

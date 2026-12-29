@@ -2,7 +2,7 @@
 name = "spamm_template_market_maker_anchor"
 version = "0.0.1"
 edition = "2021"
-license = "CC-BY-NC-4.0"
+license-file = "../../LICENSE"
 description = "Anchor template SPAMM."
 autotests = false
 
@@ -33,3 +33,9 @@ unexpected_cfgs = { level = "warn", check-cfg = [
    'cfg(target_os, values("solana"))',
    'cfg(feature, values("custom-heap", "custom-panic"))',
 ] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+overflow-checks = true

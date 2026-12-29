@@ -8,8 +8,8 @@ import {
    MAX_PARLAY_LEGS,
    SYSTEM_PROGRAM_ID,
    CLOCK_ID,
-} from '../constants.js';
-import { getAggregatorProgramId } from '../network.js';
+} from '../constants';
+import { resolveAggregatorProgramId, type NetworkOrProgramId } from '../network';
 import {
    getBetPda,
    getEventStatePda,
@@ -18,28 +18,28 @@ import {
    getParlayBetPda,
    maxProxyMmsForMarketQuotes,
    numSidesForMkt,
-} from '../helpers/index.js';
+} from '../helpers/index';
 import {
    type FillBetIxData,
    type FillCashoutIxData,
    type FillParlayCashoutIxData,
    type FillParlayIxData,
    type MarketId,
-} from '../types.js';
+} from '../types';
 import {
    validateFillBetIxData,
    validateFillCashoutIxData,
    validateFillParlayCashoutIxData,
    validateFillParlayIxData,
    validateMarketId,
-} from '../validate.js';
+} from '../validate';
 
 import {
    encodeAggregatorInstructionData,
    frontendMeta,
    ro,
    type FrontendAccount,
-} from './shared.js';
+} from './shared';
 
 
 export async function getGetCashoutQuoteProxyIx(
@@ -48,13 +48,15 @@ export async function getGetCashoutQuoteProxyIx(
    marketId: MarketId,
    mmPrograms: readonly Address[],
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   validateFillCashoutIxData(quote, 'quote', { isPregame: marketId.isPregame });
+   validateFillCashoutIxData(quote, 'quote');
    validateMarketId(marketId, 'marketId');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS_PROXY) {
       throw new RangeError(`mmPrograms.length must be in [1, ${MAX_NUMBER_OF_MMS_PROXY}]`);
    }
-   const [originalBetPda] = await getBetPda(user, quote.origBetId);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [originalBetPda] = await getBetPda(user, quote.origBetId, programAddress);
    const perMarketMakerAccounts: { address: Address; role: AccountRole }[] = [];
    for (const mmProgram of mmPrograms) {
       const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -68,7 +70,7 @@ export async function getGetCashoutQuoteProxyIx(
       );
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [ro(user), frontendMeta(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID), ro(originalBetPda), ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({ kind: 'getCashoutQuoteProxy', data: quote }),
    };
@@ -83,6 +85,7 @@ export async function getGetParlayCashoutQuoteProxyIx(
    origLegs: readonly { marketId: MarketId }[],
    mmPrograms: readonly Address[],
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateFillParlayCashoutIxData(quote, 'quote');
    if (origLegs.length !== quote.numLegs) {
@@ -91,7 +94,8 @@ export async function getGetParlayCashoutQuoteProxyIx(
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS_PROXY) {
       throw new RangeError(`mmPrograms.length must be in [1, ${MAX_NUMBER_OF_MMS_PROXY}]`);
    }
-   const [originalParlayPda] = await getParlayBetPda(user, quote.origBetId);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [originalParlayPda] = await getParlayBetPda(user, quote.origBetId, programAddress);
    const perMarketMakerAccounts: { address: Address; role: AccountRole }[] = [];
    for (const mmProgram of mmPrograms) {
       const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -103,7 +107,7 @@ export async function getGetParlayCashoutQuoteProxyIx(
       }
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [ro(user), frontendMeta(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID), ro(originalParlayPda), ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({ kind: 'getParlayCashoutQuoteProxy', data: quote }),
    };
@@ -120,11 +124,13 @@ export async function getGetQuoteProxyIx(
    user: Address,
    mmPrograms: readonly Address[],
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateFillBetIxData(quote, 'quote');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS_PROXY) {
       throw new RangeError(`mmPrograms.length must be in [1, ${MAX_NUMBER_OF_MMS_PROXY}]`);
    }
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const perMarketMakerAccounts: { address: Address; role: AccountRole }[] = [];
    for (const mmProgram of mmPrograms) {
       const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -138,7 +144,7 @@ export async function getGetQuoteProxyIx(
       );
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [ro(user), frontendMeta(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
@@ -162,6 +168,7 @@ export async function getGetMarketQuotesProxyIx(
    user: Address,
    mmPrograms: readonly Address[],
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateFillBetIxData(quote, 'quote');
    const numSides = numSidesForMkt(quote.marketId.mkt);
@@ -174,6 +181,7 @@ export async function getGetMarketQuotesProxyIx(
          `mmPrograms.length must be in [1, ${maxMms}] for ${numSides}-side market (mkt=${quote.marketId.mkt})`,
       );
    }
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const perMarketMakerAccounts: { address: Address; role: AccountRole }[] = [];
    for (const mmProgram of mmPrograms) {
       const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -187,7 +195,7 @@ export async function getGetMarketQuotesProxyIx(
       );
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [ro(user), frontendMeta(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
@@ -211,6 +219,7 @@ export async function getGetParlayQuoteProxyIx(
    user: Address,
    mmPrograms: readonly Address[],
    frontend: FrontendAccount = { address: SYSTEM_PROGRAM_ID },
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateFillParlayIxData(quote, 'quote');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS_PROXY) {
@@ -219,6 +228,7 @@ export async function getGetParlayQuoteProxyIx(
    if (quote.numLegs < 2 || quote.numLegs > MAX_PARLAY_LEGS) {
       throw new RangeError(`quote.numLegs must be in [2, ${MAX_PARLAY_LEGS}]`);
    }
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const perMarketMakerAccounts: { address: Address; role: AccountRole }[] = [];
    for (const mmProgram of mmPrograms) {
       const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -231,7 +241,7 @@ export async function getGetParlayQuoteProxyIx(
       }
    }
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [ro(user), frontendMeta(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({

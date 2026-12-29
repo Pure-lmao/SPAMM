@@ -133,3 +133,60 @@ fn force_close_pda_wrong_config_address() {
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidSeeds);
 }
+
+#[test]
+fn transfer_authority_success_and_rejects() {
+   let mut env = Env::new();
+   env.bootstrap_default_mm_spread();
+   let new_auth = wrong_signer();
+   let zero = solana_pubkey::Pubkey::default();
+
+   // Reject zero address.
+   let ix_zero = env.agg_ix(
+      spamm_aggregator::instructions::TRANSFER_AUTHORITY_IX_DISCRIMINATOR,
+      vec![],
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new_readonly(zero, false),
+         AccountMeta::new(config_pda(), false),
+      ],
+   );
+   assert_program_err(&env.run_ix(ix_zero), ProgramError::InvalidAccountData);
+
+   // Valid transfer from admin() to new_auth.
+   let ix_ok = env.agg_ix(
+      spamm_aggregator::instructions::TRANSFER_AUTHORITY_IX_DISCRIMINATOR,
+      vec![],
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new_readonly(new_auth, false),
+         AccountMeta::new(config_pda(), false),
+      ],
+   );
+   let r = env.run_ix(ix_ok);
+   assert_ok_record_cu("transfer_authority", &r);
+
+   // Old authority is now rejected.
+   let ix_old = env.agg_ix(
+      spamm_aggregator::instructions::TRANSFER_AUTHORITY_IX_DISCRIMINATOR,
+      vec![],
+      vec![
+         AccountMeta::new_readonly(admin(), true),
+         AccountMeta::new_readonly(admin(), false),
+         AccountMeta::new(config_pda(), false),
+      ],
+   );
+   assert_program_err(&env.run_ix(ix_old), ProgramError::IncorrectAuthority);
+
+   // New authority can transfer back to admin().
+   let ix_back = env.agg_ix(
+      spamm_aggregator::instructions::TRANSFER_AUTHORITY_IX_DISCRIMINATOR,
+      vec![],
+      vec![
+         AccountMeta::new_readonly(new_auth, true),
+         AccountMeta::new_readonly(admin(), false),
+         AccountMeta::new(config_pda(), false),
+      ],
+   );
+   assert!(env.run_ix(ix_back).program_result.is_ok());
+}

@@ -1,7 +1,7 @@
 //! Settle a graded freebet parlay.
 //! Stake → issuer ATA; profit → user ATA (both from filler's liability ATA).
 //!
-//! Accounts: **19**
+//! Accounts: **20** fixed + trailing `event_seq_pdas` (`20..`)
 //! 0. `signer` (signer)
 //! 1. `bet_account` (writable)
 //! 2. `bet_feepayer` (writable)
@@ -12,15 +12,17 @@
 //! 7. `issuer_ata` (writable)
 //! 8. `freebet_pda` (writable)
 //! 9. `config_pda` (readonly)
-//! 10. `mint` (readonly)
-//! 11. `token_program` (readonly)
-//! 12. `clock_sysvar` (readonly)
-//! 13. `mm_address` (readonly)
-//! 14. `mm_config_pda` (readonly)
-//! 15. `mm_encumbrance_pda` (writable)
-//! 16. `mm_liability_token_account` (writable)
-//! 17. `mm_netting_pda` (writable) — Mode 0 SGP netting PDA if netted, else system program
-//! 18. `result_pda` (readonly) — Result PDA for early-loss fast path, else system program
+//! 10. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 11. `mint` (readonly)
+//! 12. `token_program` (readonly)
+//! 13. `clock_sysvar` (readonly)
+//! 14. `mm_address` (readonly)
+//! 15. `mm_config_pda` (readonly)
+//! 16. `mm_encumbrance_pda` (writable)
+//! 17. `mm_liability_token_account` (writable)
+//! 18. `mm_netting_pda` (writable) — Mode 0 SGP netting PDA if netted, else system program
+//! 19. `result_pda` (readonly) — Result PDA for early-loss fast path, else system program
+//! 20.. `event_seq_pdas` (readonly, optional) — unique `EventSeqPDA`s for live non-`RolledBack` legs
 //!
 //! No cashout escrow / dest-encumbrance metas — freebets cannot be cashed out.
 //!
@@ -35,8 +37,8 @@ use crate::{
       freebet_helpers::{
          apply_freebet_settle_state, require_is_freebet, verify_freebet_settle_preamble,
       },
-      min_amount_for_decimals, verify_clock_sysvar, verify_config_pda, verify_signer,
-      verify_token_program,
+      min_amount_for_decimals, verify_clock_sysvar, verify_config_pda, verify_self_program,
+      verify_signer, verify_token_program,
    },
    instructions::settle::settle_parlay::{decode_settle_parlay_ticket, settle_parlay_core},
 };
@@ -55,6 +57,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       issuer_ata,
       freebet_pda,
       our_config_pda,
+      aggregator_program,
       mint,
       token_program,
       clock_sysvar,
@@ -71,6 +74,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    };
 
    verify_signer(signer)?;
+   verify_self_program(aggregator_program)?;
    verify_config_pda(our_config_pda, true)?;
    verify_token_program(token_program)?;
    verify_clock_sysvar(clock_sysvar)?;

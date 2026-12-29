@@ -30,6 +30,8 @@ pub struct CashoutEscrow {
    pub payment: u64,
    pub market_maker: Address,
    pub is_parlay: bool,
+   /// Canonical escrow ATA (`cashout_escrow_pda` / `mint`), verified once on creation.
+   pub escrow_ata: Address,
 }
 
 assert_wire_fields!(CashoutEscrow;
@@ -46,6 +48,7 @@ assert_wire_fields!(CashoutEscrow;
    payment: 8,
    market_maker: ADDRESS_LEN,
    is_parlay: 1,
+   escrow_ata: ADDRESS_LEN,
 );
 
 pub const CASHOUT_ESCROW_LEN: usize = match CashoutEscrow::SIZE {

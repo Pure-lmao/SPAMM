@@ -37,6 +37,7 @@ fn fill_parlay_two_legs_success() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -66,6 +67,7 @@ fn fill_parlay_num_legs_too_low() {
    env.upsert(bet, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 200,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -95,6 +97,7 @@ fn fill_parlay_paused() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 201,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -114,6 +117,7 @@ fn fill_parlay_wrong_mm_program() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 202,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -140,6 +144,7 @@ fn fill_parlay_amount_zero_rejected() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 210,
       amount: 0,
       min_odds_scaled: 15_000,
@@ -161,6 +166,7 @@ fn fill_parlay_num_legs_above_max_rejected() {
    // Build a valid 2-leg wire, then corrupt `num_legs` past MAX so host `write_wire`
    // does not panic on `legs[..n]`. Decode reports `InvalidParlayLegCount`.
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 211,
       amount: 1_000_000,
       min_odds_scaled: 15_000,
@@ -190,6 +196,7 @@ fn fill_parlay_leg_accounts_len_mismatch_rejected() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 212,
       amount: 2_000_000,
       min_odds_scaled: 15_000,
@@ -215,6 +222,7 @@ fn fill_parlay_side_invalid_rejected() {
    let l0 = parlay_leg(m1, 3, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 213,
       amount: 2_000_000,
       min_odds_scaled: 15_000,
@@ -234,6 +242,7 @@ fn fill_parlay_min_odds_at_scale_rejected() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 214,
       amount: 2_000_000,
       min_odds_scaled: ODDS_SCALE as u32,
@@ -259,6 +268,7 @@ fn fill_parlay_same_event_companion_ok() {
    let l0 = parlay_leg(m_spread, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m_ft, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 215,
       amount: 2_000_000,
       min_odds_scaled: 15_000,
@@ -290,6 +300,7 @@ fn fill_parlay_duplicate_market_id_rejected() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m1, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 216,
       amount: 2_000_000,
       min_odds_scaled: 15_000,
@@ -333,6 +344,7 @@ fn fill_parlay_five_legs_success() {
       .map(|(i, mid)| parlay_leg(*mid, (i % 2) as u8, 1, EventGameState::zeroed()))
       .collect();
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 221,
       amount: 2_000_000,
       min_odds_scaled: 15_000,
@@ -366,6 +378,7 @@ fn fill_parlay_mixed_operator_rejected() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2_other_operator, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 222,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -393,6 +406,7 @@ fn fill_parlay_min_odds_too_high_no_fill() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 50_000,
@@ -417,6 +431,7 @@ fn fill_parlay_insufficient_mm_liquidity() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -439,6 +454,7 @@ fn fill_parlay_replay_bet_id() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -452,6 +468,7 @@ fn fill_parlay_replay_bet_id() {
    let l0b = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1b = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload2 = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -472,6 +489,7 @@ fn fill_parlay_partial_fill() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 150_000_000,
       min_odds_scaled: 15_000,
@@ -503,6 +521,7 @@ fn fill_parlay_user_ata_insufficient() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -514,4 +533,65 @@ fn fill_parlay_user_ata_insufficient() {
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::Custom(1));
    env.assert_accounts_unchanged(&snap);
+}
+
+#[test]
+fn fill_parlay_negated_two_legs_success() {
+   let (mut env, m1, m2) = two_leg_setup();
+   let bet_id = 235;
+   let bet = parlay_bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
+   let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
+   let payload = FillParlayIxData {
+      is_negated: true,
+      bet_id,
+      amount: 5_000_000,
+      min_odds_scaled: 12_000,
+      num_legs: 2,
+      legs: parlay_legs_fill(&[l0, l1]),
+   };
+   let ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
+   let enc_before = read_encumbrance(&env, &encumbrance_pda());
+   let r = env.run_ix(ix);
+   assert!(r.program_result.is_ok(), "{:?}", r);
+   let pd = crate::common::decode_parlay_bet(&env, &bet);
+   assert_eq!(pd.amount, 5_000_000);
+   assert_eq!(pd.num_legs, 2);
+   // Naive complement of 4.0x (40_000) is floor(40_000 * 10_000 / 30_000) = 13_333.
+   let expected_odds = 13_333u32;
+   let expected_profit = (5_000_000u128 * (expected_odds as u128 - ODDS_SCALE) / ODDS_SCALE) as u64;
+   assert_eq!(pd.payout, 5_000_000 + expected_profit);
+   assert!(pd.header.is_negated);
+   for i in 0..2 {
+      assert_eq!(pd.legs[i].odds_scaled, 0);
+   }
+   assert_eq!(
+      read_encumbrance(&env, &encumbrance_pda()),
+      enc_before + (5_000_000 + expected_profit) as i64
+   );
+   record_cu_success("fill_parlay/negated_2_leg", &r);
+}
+
+#[test]
+fn fill_parlay_negated_invalid_bool_rejected() {
+   let (mut env, m1, m2) = two_leg_setup();
+   let bet_id = 236;
+   let bet = parlay_bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
+   let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
+   let payload = FillParlayIxData {
+      is_negated: false,
+      bet_id,
+      amount: 5_000_000,
+      min_odds_scaled: 12_000,
+      num_legs: 2,
+      legs: parlay_legs_fill(&[l0, l1]),
+   };
+   let mut ix = fill_parlay_instruction(&payload, bet, &[m1, m2]);
+   // Wire layout: disc(1) + bet_id(8) + amount(8) + min_odds(4) + is_negated(1) + num_legs(1)
+   ix.data[21] = 2;
+   let r = env.run_ix(ix);
+   assert_program_err(&r, ProgramError::InvalidInstructionData);
 }

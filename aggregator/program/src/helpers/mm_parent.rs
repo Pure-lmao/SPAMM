@@ -4,8 +4,7 @@ use pinocchio::{
 use pinocchio_log::log;
 
 use crate::{
-   helpers::derive_mm_info_pda,
-   state::{MM_INFO_DISCRIMINATOR, MM_INFO_LEN},
+   state::{MM_INFO_DISCRIMINATOR, MM_INFO_LEN, MmInfoHeader},
    ID,
 };
 
@@ -33,10 +32,9 @@ pub fn verify_invoked_via_aggregator(
       log!("verify_invoked_via_aggregator: mm_info pda discriminator mismatch");
       return Err(ProgramError::InvalidAccountData);
    }
-   let bump = data[1];
-   let expected = derive_mm_info_pda(mm_program_id, bump);
-   if unlikely(!address_eq(mm_info_pda.address(), &expected)) {
-      log!("verify_invoked_via_aggregator: mm_info pda address mismatch");
+   let stored_mm = MmInfoHeader::read_mm_program(data)?;
+   if unlikely(!address_eq(stored_mm, mm_program_id)) {
+      log!("verify_invoked_via_aggregator: mm_info pda mm_program mismatch");
       return Err(ProgramError::InvalidSeeds);
    }
    Ok(())

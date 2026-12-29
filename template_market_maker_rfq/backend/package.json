@@ -1,0 +1,22 @@
+{
+  "name": "spamm-template-market-maker-rfq-backend",
+  "version": "0.0.1",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "type": "module",
+  "private": true,
+  "packageManager": "bun@1.2.2",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "rfq": "bun src/index.ts",
+    "setup": "bun src/setup.ts"
+  },
+  "dependencies": {
+    "@solana/kit": "^8.2.0",
+    "spamm-aggregator-sdk": "file:../../aggregator/sdk/ts",
+    "spamm-template-market-maker-rfq-sdk": "file:../sdk/ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.7.2"
+  }
+}

@@ -23,7 +23,7 @@ function printUsage() {
 Options:
   --features <list>   Comma-separated Cargo features (e.g. staging, devnet, mainnet, staging,log)
   --url <url>         Solana cluster or RPC URL (default: mainnet-beta if mainnet, else devnet)
-  --keypair <path>    Deployer keypair JSON (default: aggregator/client/YLmo_admin_keypair.json)
+  --keypair <path>    Deployer keypair JSON (default: YL_dep_keypair.json)
   --program-id <id>   Override target program ID
   --dry-run           Print commands without executing`,
    );

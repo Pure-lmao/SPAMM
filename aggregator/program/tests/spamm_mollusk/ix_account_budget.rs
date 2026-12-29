@@ -128,6 +128,7 @@ fn fill_parlay_max_legs_safe_odds() {
       .map(|(i, mid)| parlay_leg(*mid, (i % 2) as u8, 1, EventGameState::zeroed()))
       .collect();
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 7103,
       amount: 2_000_000,
       min_odds_scaled: 10_001,
@@ -174,6 +175,7 @@ fn fill_rfq_parlay_forty_legs_safe_odds() {
    let bet = parlay_bet_pda_for(&user(), bet_id);
    env.upsert(bet, system_owned_empty());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -279,6 +281,7 @@ fn get_parlay_quote_proxy_two_leg_eight_mm_fits() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 0,
       amount: 2_000_000,
       min_odds_scaled: 10_001,

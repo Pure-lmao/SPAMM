@@ -24,6 +24,8 @@ use crate::{
    },
 };
 
+pub use crate::state::promo::{require_is_boost, require_is_freebet, require_not_promo};
+
 /// Owner, length, disc, stored auth, PDA seeds. Returns the bump (already read for seeds).
 /// Peeks fixed offsets instead of `FreebetIssuer::decode` so callers can verify the issuer PDA
 /// without a second full decode when `freebet_pda` is decoded separately in the same ix.
@@ -206,8 +208,6 @@ pub fn require_freebet_operator_allowed(fb: &FreebetAccountData, operator: &Addr
       Err(SpammError::FreebetOperatorNotAllowed.into())
    }
 }
-
-pub use crate::state::promo::{require_is_boost, require_is_freebet, require_not_promo};
 
 /// Settle-time freebet / issuer account checks before token moves.
 #[inline(never)]

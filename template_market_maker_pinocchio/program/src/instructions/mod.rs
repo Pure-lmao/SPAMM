@@ -20,6 +20,8 @@ use crate::instructions::{
    init_market::INIT_MARKET_IX_DISCRIMINATOR,
    create_token_account::CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR,
    init_program::INIT_PROGRAM_IX_DISCRIMINATOR,
+   pull_liability_shortfall::process as pull_liability_shortfall,
+   set_allow_rfq_without_pdas::SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR,
    set_rfq_signer::SET_RFQ_SIGNER_IX_DISCRIMINATOR,
    update_event_state::UPDATE_EVENT_STATE_IX_DISCRIMINATOR,
    update_market::UPDATE_MARKET_IX_DISCRIMINATOR,
@@ -32,6 +34,7 @@ use spamm_aggregator::{
       FILL_CASHOUT_PARLAY_RFQ_IX_DISCRIMINATOR, FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR, FILL_CASHOUT_RFQ_IX_DISCRIMINATOR,
       FILL_PARLAY_RFQ_IX_DISCRIMINATOR, FILL_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_CASHOUT_QUOTE_IX_DISCRIMINATOR,
       GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_QUOTE_IX_DISCRIMINATOR, GET_QUOTE_PARLAY_IX_DISCRIMINATOR,
+      PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR,
    },
 };
 
@@ -52,8 +55,10 @@ mod get_quote_parlay;
 mod init_event;
 mod init_market;
 mod init_program;
+mod pull_liability_shortfall;
 mod create_token_account;
 mod returns;
+mod set_allow_rfq_without_pdas;
 mod set_rfq_signer;
 mod token;
 mod update_event_state;
@@ -72,6 +77,9 @@ pub fn dispatch(
       INIT_PROGRAM_IX_DISCRIMINATOR => init_program::process(program_id, accounts, data),
       CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR => create_token_account::process(program_id, accounts, data),
       SET_RFQ_SIGNER_IX_DISCRIMINATOR => set_rfq_signer::process(program_id, accounts),
+      SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR => {
+         set_allow_rfq_without_pdas::process(program_id, accounts, data)
+      }
       INIT_EVENT_IX_DISCRIMINATOR => init_event::process(program_id, accounts, data),
       INIT_MARKET_IX_DISCRIMINATOR => init_market::process(program_id, accounts, data),
       CLOSE_EVENT_IX_DISCRIMINATOR => close_event::process(program_id, accounts, data),
@@ -86,6 +94,9 @@ pub fn dispatch(
 
       FILL_BET_RFQ_IX_DISCRIMINATOR => fill_bet_rfq(program_id, accounts, full_data),
       FILL_PARLAY_RFQ_IX_DISCRIMINATOR => fill_parlay_rfq(program_id, accounts, full_data),
+      PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR => {
+         pull_liability_shortfall(program_id, accounts, full_data)
+      }
 
       GET_CASHOUT_QUOTE_IX_DISCRIMINATOR => quote_ok(get_cashout_quote(program_id, accounts, full_data)),
       FILL_CASHOUT_QUOTE_IX_DISCRIMINATOR => fill_cashout_quote(program_id, accounts, full_data),

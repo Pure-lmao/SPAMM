@@ -106,12 +106,11 @@ pub fn decode_cashout(env: &Env, cashout_pda: &Pubkey) -> CashoutAccountHeader {
 
 pub fn read_encumbrance(env: &Env, enc_pda: &Pubkey) -> i64 {
    let acct = env.get_account(enc_pda).unwrap_or_else(|| panic!("missing encumbrance {enc_pda}"));
-   assert_eq!(
-      acct.data.len(),
-      MM_ENCUMBRANCE_PDA_LEN,
+   assert!(
+      acct.data.len() >= MM_ENCUMBRANCE_PDA_LEN,
       "encumbrance data len"
    );
-   MmEncumbrancePdaData::read_encumbrance(&acct.data).expect("read encumbrance") as i64
+   MmEncumbrancePdaData::read_total_encumbrance(&acct.data).expect("read encumbrance") as i64
 }
 
 pub fn read_token_balance(env: &Env, ata: &Pubkey) -> u64 {
@@ -188,22 +187,22 @@ pub fn read_mm_list_tail(env: &Env, mm_list_pda: &Pubkey) -> (u16, Vec<Pubkey>) 
 
 pub fn assert_encumbrance_discriminator(env: &Env, enc: &Pubkey) {
    let acct = env.get_account(enc).unwrap_or_else(|| panic!("missing enc {enc}"));
-   assert_eq!(acct.data.len(), MM_ENCUMBRANCE_PDA_LEN);
+   assert!(acct.data.len() >= MM_ENCUMBRANCE_PDA_LEN);
    assert_eq!(acct.owner, agg_program_id());
    assert_eq!(acct.data[0], MM_ENCUMBRANCE_PDA_DISCRIMINATOR);
 }
 
 pub fn read_encumbrance_mode(env: &Env, enc_pda: &Pubkey) -> u8 {
    let acct = env.get_account(enc_pda).unwrap_or_else(|| panic!("missing encumbrance {enc_pda}"));
-   assert_eq!(acct.data.len(), MM_ENCUMBRANCE_PDA_LEN);
+   assert!(acct.data.len() >= MM_ENCUMBRANCE_PDA_LEN);
    MmEncumbrancePdaData::read_portfolio_mode(&acct.data).expect("read portfolio_mode")
 }
 
 /// Mode 1 open_total_payout: sum of (stake + reserved_profit) over every open filler.
 pub fn read_open_total_payout(env: &Env, enc_pda: &Pubkey) -> u64 {
    let acct = env.get_account(enc_pda).unwrap_or_else(|| panic!("missing encumbrance {enc_pda}"));
-   assert_eq!(acct.data.len(), MM_ENCUMBRANCE_PDA_LEN);
-   MmEncumbrancePdaData::read_open_total_payout(&acct.data).expect("read open_total_payout")
+   assert!(acct.data.len() >= MM_ENCUMBRANCE_PDA_LEN);
+   MmEncumbrancePdaData::read_open_total_payout_mode1(&acct.data).expect("read open_total_payout")
 }
 
 fn read_u64_le(data: &[u8], off: usize) -> u64 {
@@ -287,7 +286,7 @@ pub fn assert_fill_bet_single_mm_economics(
    assert_eq!(b.payout, exp_payout);
    assert_eq!(b.fillers[0].amount, b.amount);
    assert_eq!(b.fillers[0].odds_scaled, odds_scaled);
-   assert!(!b.fillers[0].is_potentially_netted);
+   assert!(b.fillers[0].netting_route != 1);
    let exp_profit = calc_potential_profit(b.amount, odds_scaled).expect("profit calc");
 
    assert_eq!(
@@ -353,9 +352,11 @@ pub fn assert_parlay_after_fill(
    fa.copy_from_slice(p.filler_address.as_ref());
    assert_eq!(Pubkey::new_from_array(fa), mm_program_id());
    // Unnetted parlay: encumbrance reserves the full payout (stake pooled + MM profit).
-   assert_eq!(
-      read_encumbrance(env, enc_pda),
-      enc_before + exp_payout as i64
+   let enc_after = read_encumbrance(env, enc_pda);
+   assert_eq!(enc_after, enc_before + exp_payout as i64);
+   assert!(
+      read_token_balance(env, &liability_token_ata()) >= enc_after as u64,
+      "liability ATA below encumbrance after fill_parlay"
    );
    assert!(exp_payout >= exp_profit);
 }

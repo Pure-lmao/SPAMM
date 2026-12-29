@@ -1,5 +1,6 @@
 {
   "name": "spamm-market-maker-client",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "module": "index.ts",
   "type": "module",
   "devDependencies": {

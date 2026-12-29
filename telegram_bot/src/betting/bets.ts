@@ -405,7 +405,6 @@ async function historyLeg(sel: Record<string, unknown>, fallbackOp: string, fall
          eventId: { event: BigInt(Math.trunc(event)), league, sport: sport as MarketId["eventId"]["sport"] },
          mkt,
          period: numField(sel.period_id) ?? 0,
-         isPregame: true,
          player: BigInt(numField(sel.player_id) ?? 0),
          operator: address(operator),
          mint: address(mint),

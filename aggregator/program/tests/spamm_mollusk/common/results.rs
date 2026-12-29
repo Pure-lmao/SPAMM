@@ -236,7 +236,8 @@ pub fn rollback_bet_instruction_no_fillers(
    rollback_bet_instruction_with_fillers(authority, ticket_pda, parlay_leg_indices, &[])
 }
 
-/// `rollback_bet`: 4 fixed accounts + one `(mm_program, mm_encumbrance, mm_liability_ata)` triple
+/// `rollback_bet`: 6 fixed accounts (`authority, config, aggregator_program, ticket, clock, cashout_escrow [SYSTEM_ID]`)
+/// + one 4-account `(mm_program, mm_encumbrance, mm_liability_ata, mm_netting [SYSTEM_ID])` group
 /// per active filler, in ticket filler order.
 pub fn rollback_bet_instruction_with_fillers(
    authority: Pubkey,
@@ -247,16 +248,20 @@ pub fn rollback_bet_instruction_with_fillers(
    let mut data = Vec::with_capacity(1 + parlay_leg_indices.len());
    data.push(ROLLBACK_BET_IX_DISCRIMINATOR);
    data.extend_from_slice(parlay_leg_indices);
+   let sys = solana_sdk_ids::system_program::ID;
    let mut metas = vec![
       AccountMeta::new_readonly(authority, true),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new(ticket_pda, false),
       AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      AccountMeta::new_readonly(sys, false),
    ];
    for k in fillers {
       metas.push(AccountMeta::new_readonly(k.program_id, false));
       metas.push(AccountMeta::new(k.encumbrance(), false));
       metas.push(AccountMeta::new_readonly(k.liability_ata(), false));
+      metas.push(AccountMeta::new_readonly(sys, false));
    }
    Instruction::new_with_bytes(agg_program_id(), &data, metas)
 }
@@ -279,17 +284,44 @@ pub fn apply_results_to_parlay_instruction(
    Instruction::new_with_bytes(agg_program_id(), &data, metas)
 }
 
-pub fn close_old_result_instruction(
-   authority: Pubkey,
+pub fn close_old_event_result_instruction(
+   operator: Pubkey,
    result_pda: Pubkey,
+   event_id: &EventId,
+   period: u8,
 ) -> Instruction {
+   let mut data = Vec::with_capacity(1 + EventId::WIRE_SIZE + 1);
+   data.push(CLOSE_OLD_RESULT_IX_DISCRIMINATOR);
+   data.extend_from_slice(&event_id.as_wire_bytes());
+   data.push(period);
    Instruction::new_with_bytes(
       agg_program_id(),
-      &[CLOSE_OLD_RESULT_IX_DISCRIMINATOR],
+      &data,
       vec![
-         AccountMeta::new(authority, true),
+         AccountMeta::new(operator, true),
          AccountMeta::new_readonly(config_pda(), false),
          AccountMeta::new(result_pda, false),
+         AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+         AccountMeta::new_readonly(system_program_id(), false),
+      ],
+   )
+}
+
+pub fn close_old_event_seq_instruction(
+   operator: Pubkey,
+   event_seq_pda: Pubkey,
+   event_id: &EventId,
+) -> Instruction {
+   let mut data = Vec::with_capacity(1 + EventId::WIRE_SIZE);
+   data.push(CLOSE_OLD_RESULT_IX_DISCRIMINATOR);
+   data.extend_from_slice(&event_id.as_wire_bytes());
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &data,
+      vec![
+         AccountMeta::new(operator, true),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new(event_seq_pda, false),
          AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
          AccountMeta::new_readonly(system_program_id(), false),
       ],

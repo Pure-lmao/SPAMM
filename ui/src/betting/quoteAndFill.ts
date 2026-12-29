@@ -223,6 +223,7 @@ export async function runMmParlayQuoteFlow(params: {
             betId: QUOTE_PROBE_BET_ID,
             amount: params.amount,
             minOddsScaled: QUOTE_PROBE_MIN_ODDS,
+            isNegated: false,
             numLegs: params.legs.length,
             legs: [...params.legs],
          },

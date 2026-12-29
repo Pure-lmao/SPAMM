@@ -31,6 +31,7 @@ pub struct FillParlayIxHeader {
    pub bet_id: u64,
    pub amount: u64,
    pub min_odds_scaled: u32,
+   pub is_negated: bool,
    pub num_legs: u8,
 }
 
@@ -38,6 +39,7 @@ assert_wire_fields!(FillParlayIxHeader;
    bet_id: 8,
    amount: 8,
    min_odds_scaled: 4,
+   is_negated: 1,
    num_legs: 1,
 );
 
@@ -53,6 +55,7 @@ pub struct FillParlayView<'a> {
    pub bet_id: u64,
    pub amount: u64,
    pub min_odds_scaled: u32,
+   pub is_negated: bool,
    pub num_legs: u8,
    pub leg_bytes: &'a [u8],
 }
@@ -68,8 +71,8 @@ impl<'a> FillParlayView<'a> {
       if data.len() < FILL_PARLAY_IX_HEADER_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      // SAFETY: header length checked.
-      let fill_parlay_view = unsafe { FillParlayIxHeader::view_unchecked(&data[..FILL_PARLAY_IX_HEADER_LEN]) };
+      let fill_parlay_view = FillParlayIxHeader::view(&data[..FILL_PARLAY_IX_HEADER_LEN])
+         .map_err(|_| ProgramError::InvalidInstructionData)?;
       let header = FillParlayIxHeader::own(fill_parlay_view);
       let num = header.num_legs as usize;
       const LABEL: &str = "fill_parlay";
@@ -87,6 +90,7 @@ impl<'a> FillParlayView<'a> {
          bet_id: header.bet_id,
          amount: header.amount,
          min_odds_scaled: header.min_odds_scaled,
+         is_negated: header.is_negated,
          num_legs: header.num_legs,
          leg_bytes: &data[FILL_PARLAY_IX_HEADER_LEN..body_end],
       };
@@ -102,6 +106,7 @@ pub struct FillParlayIxData {
    pub bet_id: u64,
    pub amount: u64,
    pub min_odds_scaled: u32,
+   pub is_negated: bool,
    pub num_legs: u8,
    /// Capacity buffer; only `0..num_legs` are written on the wire.
    #[cfg(not(target_os = "solana"))]
@@ -132,6 +137,7 @@ impl FillParlayIxData {
          bet_id: self.bet_id,
          amount: self.amount,
          min_odds_scaled: self.min_odds_scaled,
+         is_negated: self.is_negated,
          num_legs: self.num_legs,
       };
       zeropod::write(&header, &mut out[..FILL_PARLAY_IX_HEADER_LEN])?;

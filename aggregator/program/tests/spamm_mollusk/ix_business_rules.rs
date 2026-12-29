@@ -14,7 +14,7 @@ use spamm_aggregator::state::{EventGameState, EventResultStatus, PromoState};
 use crate::common::{
    admin, assert_program_err, assert_spamm_err, bet_pda_for, bet_token_ata,
    bootstrap_issued_freebet,
-   cashout_escrow_placeholder, cashout_pda_for, claim_cashout_escrow_instruction,
+   cashout_escrow_placeholder, cashout_pda_for, claim_cashout_escrow_instruction_with_event_seqs,
    close_netting_account_instruction, config_pda, decode_bet, decode_freebet,
    encumbrance_pda, event_id_soccer, event_result_pda, expected_cashout_payment,
    fill_bet_instruction, fill_bet_instruction_mms_for, fill_bet_netting_placeholder,
@@ -82,7 +82,6 @@ fn open_bet(env: &mut Env, bet_id: u64, amount: u64) -> (solana_pubkey::Pubkey, 
 fn settle_cashed_out_ticket_invalid_cashout() {
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    env.patch_event_state_sequence(&event_id_soccer(), 2);
@@ -242,6 +241,7 @@ fn freebet_parlay_leg_count_boundary() {
    let bet_lo = parlay_bet_pda_for(&user(), 8019);
    env.upsert(bet_lo, system_owned_empty());
    let payload_lo = FillParlayIxData {
+      is_negated: false,
       bet_id: 8019,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -276,6 +276,7 @@ fn freebet_parlay_leg_count_boundary() {
    env.upsert(bet, system_owned_empty());
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let payload1 = FillParlayIxData {
+      is_negated: false,
       bet_id: 8020,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -306,6 +307,7 @@ fn freebet_parlay_mm_not_allowed() {
    let bet = parlay_bet_pda_for(&user(), 8021);
    env.upsert(bet, system_owned_empty());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 8021,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -670,7 +672,6 @@ fn pause_blocks_fill_cashout_withdraw_grade_and_settle() {
 fn claim_cashout_escrow_at_exact_delay() {
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    env.patch_event_state_sequence(&event_id_soccer(), 2);
@@ -726,20 +727,24 @@ fn claim_cashout_escrow_at_exact_delay() {
       ))
       .program_result
       .is_ok());
+   let es = crate::common::event_seq_pda(&mid.event_id, &mid.operator);
+   env.upsert(es, system_owned_empty());
    env.set_clock_unix_timestamp((1_000 + delay as i64) - 1);
-   let early = env.run_ix(claim_cashout_escrow_instruction(
+   let early = env.run_ix(claim_cashout_escrow_instruction_with_event_seqs(
       escrow,
       bet_token_ata(&escrow),
       bet,
       co,
+      &[es],
    ));
    assert_spamm_err(&early, SpammError::CashoutDelayNotElapsed);
    env.set_clock_unix_timestamp(1_000 + delay as i64);
-   let ok = env.run_ix(claim_cashout_escrow_instruction(
+   let ok = env.run_ix(claim_cashout_escrow_instruction_with_event_seqs(
       escrow,
       bet_token_ata(&escrow),
       bet,
       co,
+      &[es],
    ));
    assert!(ok.program_result.is_ok(), "{:?}", ok);
 }
@@ -821,7 +826,7 @@ fn two_user_netting_lifecycle_close() {
          AccountMeta::new_readonly(mollusk_svm_programs_token::token::ID, false),
       ],
    );
-   assert!(env.run_ix(wix).program_result.is_err());
+   assert_program_err(&env.run_ix(wix), ProgramError::InvalidInstructionData);
    let rpda = post_result_for_market(&mut env, &mid, 0, BetResult::Won);
    assert!(env
       .run_ix(settle_bet_instruction_with_result_and_netting(
@@ -855,7 +860,6 @@ fn two_user_netting_lifecycle_close() {
 fn get_cashout_quote_proxy_non_open_ticket() {
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
    env.patch_event_state_sequence(&event_id_soccer(), 2);

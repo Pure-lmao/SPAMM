@@ -4,7 +4,7 @@ Off-chain quotes are Ed25519 signatures over a deterministic binary preimage. On
 verification uses the same bytes, so a signer in any language can interoperate by
 following this page. The Rust source of truth is
 `aggregator/program/src/state/mm_cpi/rfq_message.rs`; the TypeScript encoders live in
-`aggregator/sdk/ts/src/codex.ts`.
+`aggregator/sdk/ts/src/codex/fill.ts`.
 
 The signature covers the **entire preimage**, including the network domain byte. It is
 not a Solana transaction signature and it is not wrapped in a `SignableMessage`.
@@ -15,20 +15,20 @@ Every preimage starts with two bytes:
 
 | Offset | Field | Value |
 | ---: | --- | --- |
-| 0 | `network_domain` | `1` mainnet, `2` devnet, `3` local |
+| 0 | `network_domain` | `1` mainnet, `2` devnet |
 | 1 | `kind` | `1` bet, `2` parlay, `3` cashout, `4` cashout parlay |
 
 A quote signed for one cluster or one kind cannot verify for another. The aggregator's
 devnet build emits domain `2` (`RFQ_NETWORK_DOMAIN`); a mainnet build emits `1`.
 
 All integers are little-endian. `Address` is 32 bytes in wire order (no base58 in the
-preimage). `MarketId` is the 87-byte wire form:
+preimage). `MarketId` is the 86-byte wire form:
 `event u64 || league u16 || sport u8 || player u64 || mkt u16 || period u8 ||
-is_pregame u8 || operator[32] || mint[32]`.
+operator[32] || mint[32]`.
 
 ## Kind `1` — single bet
 
-`RfqBetMessage`, **196 bytes**:
+`RfqBetMessage`, **199 bytes**:
 
 | Offset | Field | Size |
 | ---: | --- | ---: |
@@ -36,23 +36,23 @@ is_pregame u8 || operator[32] || mint[32]`.
 | 1 | `kind = 1` | 1 |
 | 2 | `user` | 32 |
 | 34 | `bet_id` | 8 |
-| 42 | `market_id` | 87 |
-| 129 | `event_game_state` | 8 |
-| 137 | `event_state_sequence` | 2 |
-| 139 | `side` | 1 |
-| 140 | `max_stake` | 8 |
-| 148 | `odds_scaled` | 4 |
-| 152 | `offer_expiry` | 4 |
-| 156 | `maker_salt` | 8 |
-| 164 | `mm_program_id` | 32 |
+| 42 | `market_id` | 86 |
+| 128 | `event_game_state` | 8 |
+| 136 | `event_state_sequence` | 2 |
+| 138 | `side` | 1 |
+| 139 | `max_stake` | 8 |
+| 147 | `odds_scaled` | 4 |
+| 151 | `offer_expiry` | 8 |
+| 159 | `maker_salt` | 8 |
+| 167 | `mm_program_id` | 32 |
 
 `side` uses the same encoding as the fill instruction: two-outcome markets
 `0` home / `1` away; three-sided markets `0` home / `1` away / `2` draw.
 
 ## Kind `2` — parlay
 
-`RfqParlayMessageHeader`, **99 bytes**, followed by `num_legs × 102` bytes of
-`ParlayLegQuoted`. Total = `99 + 102 × num_legs`.
+`RfqParlayMessageHeader`, **104 bytes**, followed by `num_legs × 101` bytes of
+`ParlayLegQuoted`. Total = `104 + 101 × num_legs`.
 
 | Offset | Field | Size |
 | ---: | --- | ---: |
@@ -62,28 +62,29 @@ is_pregame u8 || operator[32] || mint[32]`.
 | 34 | `bet_id` | 8 |
 | 42 | `max_stake` | 8 |
 | 50 | `odds_scaled` | 4 |
-| 54 | `offer_expiry` | 4 |
-| 58 | `maker_salt` | 8 |
-| 66 | `mm_program_id` | 32 |
-| 98 | `num_legs` | 1 |
-| 99 | legs | `102 × n` |
+| 54 | `offer_expiry` | 8 |
+| 62 | `maker_salt` | 8 |
+| 70 | `mm_program_id` | 32 |
+| 102 | `is_negated` | 1 |
+| 103 | `num_legs` | 1 |
+| 104 | legs | `101 × n` |
 
 Each leg is `ParlayLegQuoted`:
 
 | Relative offset | Field | Size |
 | ---: | --- | ---: |
-| 0 | `market_id` | 87 |
-| 87 | `side` | 1 |
-| 88 | `event_state_sequence` | 2 |
-| 90 | `event_game_state` | 8 |
-| 98 | `odds_scaled` | 4 |
+| 0 | `market_id` | 86 |
+| 86 | `side` | 1 |
+| 87 | `event_state_sequence` | 2 |
+| 89 | `event_game_state` | 8 |
+| 97 | `odds_scaled` | 4 |
 
-`num_legs` is 2–40 (`MAX_RFQ_PARLAY_LEGS`). `odds_scaled` in the header must equal the
-product of the leg odds after the program's integer rounding.
+`num_legs` is 2–40 (`MAX_RFQ_PARLAY_LEGS`). For non-negated parlays (`is_negated == false`),
+`odds_scaled` in the header must equal the product of the leg odds after the program's integer rounding.
 
 ## Kind `3` — single cashout
 
-`RfqCashoutMessage`, **228 bytes**:
+`RfqCashoutMessage`, **235 bytes**:
 
 | Offset | Field | Size |
 | ---: | --- | ---: |
@@ -94,22 +95,22 @@ product of the leg odds after the program's integer rounding.
 | 42 | `cashout_id` | 8 |
 | 50 | `amount` | 8 |
 | 58 | `max_payment` | 8 |
-| 66 | `offer_expiry` | 4 |
-| 70 | `maker_salt` | 8 |
-| 78 | `event_state_sequence` | 2 |
-| 80 | `event_game_state` | 8 |
-| 88 | `market_id` | 87 |
-| 175 | `side` | 1 |
-| 176 | `orig_amount` | 8 |
-| 184 | `orig_payout` | 8 |
-| 192 | `orig_timestamp` | 4 |
-| 196 | `mm_program_id` | 32 |
+| 66 | `offer_expiry` | 8 |
+| 74 | `maker_salt` | 8 |
+| 82 | `event_state_sequence` | 2 |
+| 84 | `event_game_state` | 8 |
+| 92 | `market_id` | 86 |
+| 178 | `side` | 1 |
+| 179 | `orig_amount` | 8 |
+| 187 | `orig_payout` | 8 |
+| 195 | `orig_timestamp` | 8 |
+| 203 | `mm_program_id` | 32 |
 
 ## Kind `4` — parlay cashout
 
-`RfqCashoutParlayMessageHeader`, **163 bytes**, followed by `num_legs × 102` bytes of
-`CashoutSnapshot`-equivalent leg data (the signed leg uses the same 102-byte
-`ParlayLegQuoted` layout).
+`RfqCashoutParlayMessageHeader`, **172 bytes**, followed by `num_legs × 101` bytes of
+`ParlayLegQuoted` (ticket identity merged with live cashout snapshot event state).
+Total = `172 + 101 × num_legs`.
 
 | Offset | Field | Size |
 | ---: | --- | ---: |
@@ -120,15 +121,16 @@ product of the leg odds after the program's integer rounding.
 | 42 | `cashout_id` | 8 |
 | 50 | `amount` | 8 |
 | 58 | `max_payment` | 8 |
-| 66 | `offer_expiry` | 4 |
-| 70 | `maker_salt` | 8 |
-| 78 | `filler_address` | 32 |
-| 110 | `orig_amount` | 8 |
-| 118 | `orig_payout` | 8 |
-| 126 | `orig_timestamp` | 4 |
-| 130 | `mm_program_id` | 32 |
-| 162 | `num_legs` | 1 |
-| 163 | legs | `102 × n` |
+| 66 | `offer_expiry` | 8 |
+| 74 | `maker_salt` | 8 |
+| 82 | `filler_address` | 32 |
+| 114 | `orig_amount` | 8 |
+| 122 | `orig_payout` | 8 |
+| 130 | `orig_timestamp` | 8 |
+| 138 | `mm_program_id` | 32 |
+| 170 | `is_negated` | 1 |
+| 171 | `num_legs` | 1 |
+| 172 | legs | `101 × n` |
 
 ## Signing and verifying
 
@@ -138,12 +140,11 @@ transport. The `FillRfq*` instructions append those 64 bytes to the instruction 
 
 ```ts
 import {
-   encodeRfqBetMessageBytes,
    signRfqBetQuote,
-   verifyRfqBetQuote,
+   verifyEd25519SignatureForAddress,
 } from 'spamm-aggregator-sdk';
 
-const message = encodeRfqBetMessageBytes({
+const quote = await signRfqBetQuote(rfqSigner, {
    networkDomain: 2, // devnet
    user,
    betId,
@@ -157,9 +158,11 @@ const message = encodeRfqBetMessageBytes({
    makerSalt,
    mmProgramId,
 });
-
-const signature = await signRfqBetQuote(message, mmSigner);
-const ok = await verifyRfqBetQuote(message, signature, rfqSigner);
+const ok = await verifyEd25519SignatureForAddress(
+   rfqSigner.address,
+   quote.signature,
+   quote.message,
+);
 ```
 
 The browser-side helper never exposes the MM key. The MM backend signs and returns

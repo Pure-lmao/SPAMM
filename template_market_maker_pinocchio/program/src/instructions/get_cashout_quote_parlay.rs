@@ -11,7 +11,7 @@ use spamm_aggregator::{
    constants::MAX_PARLAY_LEGS,
    helpers::verify_clock_sysvar,
    state::{
-      GetCashoutQuoteParlayIxHeader, ParlayLegQuoted, ParlayLegSel,
+      GetCashoutQuoteParlayIxHeader, ParlayLegSel,
       GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN,
       PARLAY_LEG_SEL_LEN,
    },
@@ -36,12 +36,18 @@ pub fn process(
    if unlikely(full_data.len() < GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN) {
       return set_cashout(0);
    }
-   // SAFETY: header length checked above.
-   let get_cashout_quote_parlay_view = unsafe {
-      GetCashoutQuoteParlayIxHeader::view_unchecked(&full_data[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN])
-   };
+   let get_cashout_quote_parlay_view =
+      match GetCashoutQuoteParlayIxHeader::view(&full_data[..GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN])
+      {
+         Ok(v) => v,
+         Err(_) => return set_cashout(0),
+      };
    let header = GetCashoutQuoteParlayIxHeader::own(get_cashout_quote_parlay_view);
    if unlikely(header.instruction_discriminator != GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR) {
+      return set_cashout(0);
+   }
+   if unlikely(header.is_negated) {
+      // Decline negated ("NO") parlay cashouts by default.
       return set_cashout(0);
    }
    let num_legs = header.num_legs;
@@ -61,7 +67,6 @@ pub fn process(
       return set_cashout(0);
    }
 
-   let mut legs = [ParlayLegQuoted::placeholder(); MAX_PARLAY_LEGS];
    for i in 0..n {
       let off = GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN + i * PARLAY_LEG_SEL_LEN;
       let slot = &full_data[off..off + PARLAY_LEG_SEL_LEN];
@@ -81,7 +86,6 @@ pub fn process(
          log!("get_cashout_quote_parlay: leg accounts");
          return set_cashout(0);
       }
-      legs[i] = leg.with_odds(0);
    }
 
    let max_payment = price::cashout_parlay::payment();

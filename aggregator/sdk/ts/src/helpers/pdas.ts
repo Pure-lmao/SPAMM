@@ -14,6 +14,7 @@ import {
    CASHOUT_ESCROW_SEED,
    CASHOUT_PARLAY_ACCOUNT_SEED,
    CONFIG_PDA_SEED,
+   DELTA_STAGE_SEED,
    EVENT_RESULT_SEED,
    EVENT_SEQ_SEED,
    EVENT_STATE_SEED,
@@ -30,16 +31,16 @@ import {
    PROOF_SESSION_SEED,
    SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    SPL_TOKEN_PROGRAM_ID,
-} from '../constants.js';
-import { getAggregatorProgramId } from '../network.js';
-import { BetResult, type EventId, type MarketId } from '../types.js';
+} from '../constants';
+import { resolveAggregatorProgramId, type NetworkOrProgramId } from '../network';
+import { BetResult, type EventId, type MarketId } from '../types';
 import {
    encodeBetIdLe,
    encodeEventIdWire,
    encodeFreebetIdLe,
    marketIdPdaSeeds,
-} from './encoding.js';
-import { marketUsesEventResult } from './sports.js';
+} from './encoding';
+import { marketUsesEventResult } from './sports';
 
 const addressEncoder = getAddressEncoder();
 
@@ -50,9 +51,11 @@ const addressEncoder = getAddressEncoder();
  *
  * @returns **`Promise<readonly [Address, ProgramDerivedAddressBump]>`** — config PDA address and bump.
  */
-export async function getConfigPda(): Promise<readonly [Address, ProgramDerivedAddressBump]> {
+export async function getConfigPda(
+   networkOrProgramId?: NetworkOrProgramId,
+): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [CONFIG_PDA_SEED],
    });
 }
@@ -65,9 +68,10 @@ export async function getConfigPda(): Promise<readonly [Address, ProgramDerivedA
  * @returns **`Promise<readonly [Address, ProgramDerivedAddressBump]>`** — MM list PDA address and bump.
  */
 export async function getMmListPda(
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [MM_LIST_PDA_SEED],
    });
 }
@@ -93,9 +97,10 @@ export async function getMmConfigPda(mmProgramId: Address): Promise<readonly [Ad
 export async function getMmEncumbrancePda(
    mmProgramId: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          MM_ENCUMBRANCE_PDA_SEED,
          addressEncoder.encode(mmProgramId),
@@ -113,9 +118,10 @@ export async function getNettingPda(
    period: number,
    operator: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          NETTING_PDA_SEED,
          addressEncoder.encode(mmProgramId),
@@ -132,9 +138,10 @@ export async function getEventResultPda(
    operator: Address,
    eventId: EventId,
    period: number,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          EVENT_RESULT_SEED,
          addressEncoder.encode(operator),
@@ -148,9 +155,10 @@ export async function getEventResultPda(
 export async function getEventSeqPda(
    operator: Address,
    eventId: EventId,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          EVENT_SEQ_SEED,
          addressEncoder.encode(operator),
@@ -161,18 +169,29 @@ export async function getEventSeqPda(
 
 /** Derives deduped `EventSeqPda`s in leg order for live non-`RolledBack` parlay legs. */
 export async function getParlayLiveEventSeqPdas(
-   legs: readonly { marketId: MarketId; result: BetResult }[],
+   legs: readonly {
+      marketId: MarketId;
+      result: BetResult;
+      eventStateSequence?: number;
+      origEventStateSequence?: number;
+   }[],
    earlyLossLegIdx?: number,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Address[]> {
    const targetLegs = earlyLossLegIdx !== undefined ? [legs[earlyLossLegIdx]!] : legs;
    const seen = new Set<string>();
    const out: Address[] = [];
    for (const leg of targetLegs) {
-      if (leg.marketId.isPregame || leg.result === BetResult.RolledBack) continue;
+      const seq = leg.eventStateSequence ?? leg.origEventStateSequence ?? 0;
+      if (seq < 2 || leg.result === BetResult.RolledBack) continue;
       const key = `${leg.marketId.operator}:${leg.marketId.eventId.sport}:${leg.marketId.eventId.league}:${leg.marketId.eventId.event}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const [pda] = await getEventSeqPda(leg.marketId.operator, leg.marketId.eventId);
+      const [pda] = await getEventSeqPda(
+         leg.marketId.operator,
+         leg.marketId.eventId,
+         networkOrProgramId,
+      );
       out.push(pda);
    }
    return out;
@@ -185,11 +204,12 @@ export async function getMarketResultPda(
    player: bigint,
    mkt: number,
    period: number,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    const mktLe = new Uint8Array(2);
    new DataView(mktLe.buffer).setUint16(0, mkt, true);
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          MARKET_RESULT_SEED,
          addressEncoder.encode(operator),
@@ -204,9 +224,15 @@ export async function getMarketResultPda(
 /** Derives whichever Result PDA (`EventResultPda` or `MarketResultPda`) governs `marketId`. */
 export async function getResultPdaForMarket(
    marketId: MarketId,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    if (marketUsesEventResult(marketId)) {
-      return await getEventResultPda(marketId.operator, marketId.eventId, marketId.period);
+      return await getEventResultPda(
+         marketId.operator,
+         marketId.eventId,
+         marketId.period,
+         networkOrProgramId,
+      );
    }
    return await getMarketResultPda(
       marketId.operator,
@@ -214,6 +240,7 @@ export async function getResultPdaForMarket(
       marketId.player,
       marketId.mkt,
       marketId.period,
+      networkOrProgramId,
    );
 }
 
@@ -221,9 +248,10 @@ export async function getResultPdaForMarket(
 export async function getActiveBookRowsPda(
    mmProgramId: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          ACTIVE_BOOK_ROWS_SEED,
          addressEncoder.encode(mmProgramId),
@@ -236,9 +264,10 @@ export async function getActiveBookRowsPda(
 export async function getActiveBookLegsPda(
    mmProgramId: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          ACTIVE_BOOK_LEGS_SEED,
          addressEncoder.encode(mmProgramId),
@@ -251,11 +280,28 @@ export async function getActiveBookLegsPda(
 export async function getProofSessionPda(
    mmProgramId: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          PROOF_SESSION_SEED,
+         addressEncoder.encode(mmProgramId),
+         addressEncoder.encode(mint),
+      ],
+   });
+}
+
+/** Derives Mode 1 `DeltaStagePda` (`["delta_stage", mm_program, mint]`). */
+export async function getDeltaStagePda(
+   mmProgramId: Address,
+   mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
+): Promise<readonly [Address, ProgramDerivedAddressBump]> {
+   return await getProgramDerivedAddress({
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
+      seeds: [
+         DELTA_STAGE_SEED,
          addressEncoder.encode(mmProgramId),
          addressEncoder.encode(mint),
       ],
@@ -267,9 +313,10 @@ export async function getProofSessionPda(
  */
 export async function getMmInfoPda(
    mmProgramId: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [MM_INFO_SEED, addressEncoder.encode(mmProgramId)],
    });
 }
@@ -319,9 +366,10 @@ export async function getMmMarketDataPda(mmProgramId: Address, marketId: MarketI
 export async function getBetPda(
    user: Address,
    betId: bigint,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [BET_ACCOUNT_SEED, addressEncoder.encode(user), encodeBetIdLe(betId)],
    });
 }
@@ -334,9 +382,10 @@ export async function getBetPda(
 export async function getParlayBetPda(
    user: Address,
    betId: bigint,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [PARLAY_BET_ACCOUNT_SEED, addressEncoder.encode(user), encodeBetIdLe(betId)],
    });
 }
@@ -348,9 +397,10 @@ export async function getCashoutEscrowPda(
    user: Address,
    origBetId: bigint,
    isParlay: boolean,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          CASHOUT_ESCROW_SEED,
          addressEncoder.encode(user),
@@ -366,9 +416,10 @@ export async function getCashoutEscrowPda(
 export async function getCashoutPda(
    fillingMm: Address,
    cashoutId: bigint,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [CASHOUT_ACCOUNT_SEED, addressEncoder.encode(fillingMm), encodeBetIdLe(cashoutId)],
    });
 }
@@ -379,9 +430,10 @@ export async function getCashoutPda(
 export async function getCashoutParlayPda(
    fillingMm: Address,
    cashoutId: bigint,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          CASHOUT_PARLAY_ACCOUNT_SEED,
          addressEncoder.encode(fillingMm),
@@ -395,9 +447,10 @@ export async function getCashoutParlayPda(
  */
 export async function getFreebetIssuerPda(
    auth: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [PROMO_ISSUER_SEED, addressEncoder.encode(auth)],
    });
 }
@@ -409,9 +462,10 @@ export async function getFreebetPda(
    auth: Address,
    mint: Address,
    freebetId: number,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          FREEBET_ACCOUNT_SEED,
          addressEncoder.encode(auth),
@@ -426,9 +480,10 @@ export async function getBoostPda(
    auth: Address,
    mint: Address,
    boostId: number,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, ProgramDerivedAddressBump]> {
    return await getProgramDerivedAddress({
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       seeds: [
          BOOST_ACCOUNT_SEED,
          addressEncoder.encode(auth),

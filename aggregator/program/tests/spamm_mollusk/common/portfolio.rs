@@ -8,7 +8,8 @@ use solana_pubkey::Pubkey;
 
 use spamm_aggregator::instructions::{
    ABORT_DELTA_STAGE_IX_DISCRIMINATOR, ABORT_PROOF_SESSION_IX_DISCRIMINATOR,
-   APPLY_LOG_DELTA_IX_DISCRIMINATOR, CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR,
+   APPLY_LOG_DELTA_IX_DISCRIMINATOR, CACHE_LAST_ISLAND_IX_DISCRIMINATOR,
+   CARRY_CLEAN_ISLANDS_IX_DISCRIMINATOR, CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR,
    CLOSE_PROOF_SESSION_IX_DISCRIMINATOR, COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR,
    COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR, FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR,
    GROW_ACTIVE_BOOK_IX_DISCRIMINATOR, GROW_PROOF_SESSION_IX_DISCRIMINATOR,
@@ -63,11 +64,27 @@ pub fn grow_active_book_instruction(
 }
 
 pub fn compact_active_book_instruction(authority: Pubkey, keys: &MmKeys) -> Instruction {
+   compact_active_book_chunked_instruction(authority, keys, 0, 0)
+}
+
+pub fn compact_active_book_chunked_instruction(
+   authority: Pubkey,
+   keys: &MmKeys,
+   max_rows: u16,
+   max_legs: u32,
+) -> Instruction {
+   let mut data = Vec::with_capacity(7);
+   data.push(COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR);
+   if max_rows > 0 || max_legs > 0 {
+      data.extend_from_slice(&max_rows.to_le_bytes());
+      data.extend_from_slice(&max_legs.to_le_bytes());
+   }
    Instruction::new_with_bytes(
       agg_program_id(),
-      &[COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR],
+      &data,
       vec![
          AccountMeta::new_readonly(authority, true),
+         AccountMeta::new(keys.admin, false),
          AccountMeta::new_readonly(keys.program_id, false),
          AccountMeta::new_readonly(keys.config, false),
          AccountMeta::new_readonly(config_pda(), false),
@@ -75,6 +92,7 @@ pub fn compact_active_book_instruction(authority: Pubkey, keys: &MmKeys) -> Inst
          AccountMeta::new_readonly(mint_pubkey(), false),
          AccountMeta::new(keys.active_book_rows(), false),
          AccountMeta::new(keys.active_book_legs(), false),
+         AccountMeta::new_readonly(rent_sysvar_pubkey(), false),
          AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       ],
    )
@@ -218,6 +236,7 @@ pub fn abort_delta_stage_instruction(
          AccountMeta::new_readonly(config_pda(), false),
          AccountMeta::new_readonly(keys.encumbrance(), false),
          AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new_readonly(keys.active_book_rows(), false),
          AccountMeta::new(keys.delta_stage(), false),
          AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       ],
@@ -393,9 +412,23 @@ pub fn finalize_proof_session_instruction(
    payer: Pubkey,
    keys: &MmKeys,
 ) -> Instruction {
+   finalize_proof_session_chunked_instruction(authority, payer, keys, 0)
+}
+
+pub fn finalize_proof_session_chunked_instruction(
+   authority: Pubkey,
+   payer: Pubkey,
+   keys: &MmKeys,
+   max_rows: u16,
+) -> Instruction {
+   let mut data = Vec::with_capacity(3);
+   data.push(FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR);
+   if max_rows > 0 {
+      data.extend_from_slice(&max_rows.to_le_bytes());
+   }
    Instruction::new_with_bytes(
       agg_program_id(),
-      &[FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR],
+      &data,
       vec![
          AccountMeta::new_readonly(authority, true),
          AccountMeta::new(payer, false),
@@ -440,10 +473,67 @@ pub fn abort_proof_session_instruction(
    )
 }
 
+pub fn carry_clean_islands_instruction(
+   authority: Pubkey,
+   keys: &MmKeys,
+   island_id: u16,
+   row_indices: &[u16],
+) -> Instruction {
+   let mut data = Vec::with_capacity(3 + row_indices.len() * 2);
+   data.push(CARRY_CLEAN_ISLANDS_IX_DISCRIMINATOR);
+   data.extend_from_slice(&island_id.to_le_bytes());
+   for &r in row_indices {
+      data.extend_from_slice(&r.to_le_bytes());
+   }
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &data,
+      vec![
+         AccountMeta::new_readonly(authority, true),
+         AccountMeta::new_readonly(keys.program_id, false),
+         AccountMeta::new_readonly(keys.config, false),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new_readonly(keys.encumbrance(), false),
+         AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new_readonly(keys.active_book_rows(), false),
+         AccountMeta::new(keys.proof_session(), false),
+         AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      ],
+   )
+}
+
+pub fn cache_last_island_instruction(
+   authority: Pubkey,
+   keys: &MmKeys,
+   slot: Option<u16>,
+) -> Instruction {
+   let mut data = Vec::with_capacity(3);
+   data.push(CACHE_LAST_ISLAND_IX_DISCRIMINATOR);
+   if let Some(s) = slot {
+      data.extend_from_slice(&s.to_le_bytes());
+   }
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &data,
+      vec![
+         AccountMeta::new_readonly(authority, true),
+         AccountMeta::new_readonly(keys.program_id, false),
+         AccountMeta::new_readonly(keys.config, false),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new_readonly(keys.encumbrance(), false),
+         AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new(keys.active_book_rows(), false),
+         AccountMeta::new_readonly(keys.active_book_legs(), false),
+         AccountMeta::new(keys.proof_session(), false),
+         AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+      ],
+   )
+}
+
 /// On-chain rollback_deadline for a leg filled at fill_ts with the default config bucket:
 /// 0 for pregame, ((fill_ts / bucket) + 2) * bucket for live.
 pub fn rollback_deadline_for(market: &MarketId, fill_ts: u64) -> u64 {
-   if market.is_pregame {
+   if super::test_market_is_pregame(market) {
       0
    } else {
       ConfigPdaData::compute_rollback_deadline(fill_ts, DEFAULT_LIVE_ROLLBACK_BUCKET_SECS)

@@ -7,6 +7,7 @@ use zeropod::{Layout, ZeroPod};
 struct GetQuoteParlayIxHeaderPayload {
    amount: u64,
    odds_scaled: u32,
+   is_negated: bool,
    num_legs: u8,
 }
 
@@ -19,10 +20,11 @@ struct GetQuoteParlayIxHeaderPayload {
 pub struct GetQuoteParlayIxHeader {
    pub amount: u64,
    pub odds_scaled: u32,
+   pub is_negated: bool,
    pub num_legs: u8,
 }
 
-/// Header size of payload (without disc): amount + odds + num_legs.
+/// Header size of payload (without disc): amount + odds + is_negated + num_legs.
 pub const GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN: usize =
    match GetQuoteParlayIxHeaderPayload::SIZE {
       Some(n) => n,
@@ -35,14 +37,14 @@ impl GetQuoteParlayIxHeader {
       if data.len() < GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      // SAFETY: header length checked.
-      let get_quote_parlay_view = unsafe {
-         GetQuoteParlayIxHeaderPayload::view_unchecked(&data[..GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN])
-      };
+      let get_quote_parlay_view =
+         GetQuoteParlayIxHeaderPayload::view(&data[..GET_QUOTE_PARLAY_IX_PAYLOAD_HEADER_LEN])
+            .map_err(|_| ProgramError::InvalidInstructionData)?;
       let header = GetQuoteParlayIxHeaderPayload::own(get_quote_parlay_view);
       Ok(Self {
          amount: header.amount,
          odds_scaled: header.odds_scaled,
+         is_negated: header.is_negated,
          num_legs: header.num_legs,
       })
    }

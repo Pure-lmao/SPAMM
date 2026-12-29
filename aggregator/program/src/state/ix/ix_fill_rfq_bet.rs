@@ -66,11 +66,7 @@ impl FillRfqBetIxData {
          return Err(SpammError::StakeExceedsMaxStake.into());
       }
       validate_odds_above_scale(parsed.odds_scaled, LABEL)?;
-      validate_event_state_sequence(
-         parsed.event_state_sequence,
-         parsed.market_id.is_pregame(),
-         LABEL,
-      )?;
+      validate_event_state_sequence(parsed.event_state_sequence, LABEL)?;
       validate_side_for_mkt(parsed.side, parsed.market_id.mkt, LABEL)?;
       let mut sig = [0u8; IX_ED25519_SIGNATURE_LEN];
       sig.copy_from_slice(&data[FILL_RFQ_BET_IX_BODY_LEN..]);

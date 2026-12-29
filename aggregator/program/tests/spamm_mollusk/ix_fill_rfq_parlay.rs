@@ -84,6 +84,7 @@ fn fill_rfq_parlay_two_legs_success() {
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let enc_pre = read_encumbrance(&env, &encumbrance_pda());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       max_stake,
@@ -119,6 +120,7 @@ fn fill_rfq_parlay_bad_signature_rejected() {
    sig[1] ^= 0xaa;
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -150,6 +152,7 @@ fn fill_rfq_parlay_odds_below_scale_rejected() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -183,6 +186,7 @@ fn fill_rfq_parlay_leg_odds_product_mismatch_rejected() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -216,6 +220,7 @@ fn fill_rfq_parlay_expired_quote() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -249,6 +254,7 @@ fn fill_rfq_parlay_amount_exceeds_max_stake() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake,
@@ -283,6 +289,7 @@ fn fill_rfq_parlay_replay_bet_id() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       max_stake,
@@ -325,6 +332,7 @@ fn fill_rfq_parlay_wrong_user_in_signed_message() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -367,6 +375,7 @@ fn fill_rfq_parlay_paused() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -399,6 +408,7 @@ fn fill_rfq_parlay_bad_mm_config() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -445,6 +455,7 @@ fn fill_rfq_parlay_max_legs_success() {
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let enc_pre = read_encumbrance(&env, &encumbrance_pda());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       max_stake,
@@ -481,6 +492,7 @@ fn craft_rfq_parlay_wire_with_num_legs(
    // Valid 2-leg body, then poke `num_legs` so `write_wire` is not asked to encode an
    // out-of-range count. `FillRfqParlayIxData::decode` reports `InvalidParlayLegCount`.
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       max_stake,
@@ -566,6 +578,7 @@ fn fill_rfq_parlay_event_rule_violation() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -599,6 +612,7 @@ fn fill_rfq_parlay_insufficient_liquidity() {
    );
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 10_000_000,
       max_stake: 50_000_000,
@@ -635,6 +649,7 @@ fn fill_rfq_parlay_grade_settle_e2e() {
    let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
    let enc_before = read_encumbrance(&env, &encumbrance_pda());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       max_stake,
@@ -677,4 +692,162 @@ fn fill_rfq_parlay_grade_settle_e2e() {
       pre_e - pd.payout as i64,
       "settle unwinds the full reserved payout (stake + profit)"
    );
+}
+
+#[test]
+fn fill_rfq_parlay_negated_success_and_zero_leg_odds() {
+   let (mut env, m1, m2) = two_leg_setup();
+   let mut table = rfq_parlay_legs(m1, m2, 0);
+   for i in 0..2 {
+      table[i].odds_scaled = 0;
+   }
+   let combined = 13_333u32;
+   let bet_id = 1390u64;
+   let amount = 4_000_000u64;
+   let max_stake = 50_000_000u64;
+   let mut msg = vec![0u8; spamm_aggregator::state::rfq_parlay_message_len(2)];
+   let user_addr = pinocchio::Address::new_from_array(user().to_bytes());
+   let mm_addr = pinocchio::Address::new_from_array(crate::common::mm_program_id().to_bytes());
+   spamm_aggregator::state::build_rfq_parlay_message(
+      &mut msg,
+      &user_addr,
+      bet_id,
+      true,
+      2,
+      &table[..2],
+      max_stake,
+      combined,
+      RFQ_OFFER_EXPIRY,
+      1,
+      &mm_addr,
+   )
+   .unwrap();
+   let sig = crate::common::rfq::sign_rfq_message(&msg);
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let data = FillRfqParlayIxData {
+      is_negated: true,
+      bet_id,
+      amount,
+      max_stake,
+      odds_scaled: combined,
+      offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
+      num_legs: 2,
+      legs: Box::new(table),
+   };
+   let r = env.run_ix(fill_rfq_parlay_instruction(&data, &sig, bet));
+   assert!(r.program_result.is_ok(), "{:?}", r);
+   let pd = decode_parlay_bet(&env, &bet);
+   assert!(pd.header.is_negated);
+   assert_eq!(pd.legs[0].odds_scaled, 0);
+   assert_eq!(pd.legs[1].odds_scaled, 0);
+}
+
+#[test]
+fn fill_rfq_parlay_negated_rejects_yes_sig_replay_and_nonzero_odds() {
+   let (mut env, m1, m2) = two_leg_setup();
+   let mut zero_legs = rfq_parlay_legs(m1, m2, 0);
+   zero_legs[0].odds_scaled = 0;
+   zero_legs[1].odds_scaled = 0;
+   let combined = 13_333u32;
+   let bet_id = 1391u64;
+   let yes_sig = sign_rfq_parlay_quote(
+      &user(),
+      bet_id,
+      2,
+      &zero_legs[..2],
+      50_000_000,
+      combined,
+      RFQ_OFFER_EXPIRY,
+   );
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let replay = FillRfqParlayIxData {
+      is_negated: true,
+      bet_id,
+      amount: 4_000_000,
+      max_stake: 50_000_000,
+      odds_scaled: combined,
+      offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
+      num_legs: 2,
+      legs: Box::new(zero_legs),
+   };
+   let r_replay = env.run_ix(fill_rfq_parlay_instruction(&replay, &yes_sig, bet));
+   assert_spamm_err(&r_replay, SpammError::InvalidRfqSignature);
+
+   let nonzero_legs = rfq_parlay_legs(m1, m2, 20_000);
+   let bet_id2 = 1392u64;
+   let mut msg = vec![0u8; spamm_aggregator::state::rfq_parlay_message_len(2)];
+   let user_addr = pinocchio::Address::new_from_array(user().to_bytes());
+   let mm_addr = pinocchio::Address::new_from_array(crate::common::mm_program_id().to_bytes());
+   spamm_aggregator::state::build_rfq_parlay_message(
+      &mut msg,
+      &user_addr,
+      bet_id2,
+      true,
+      2,
+      &nonzero_legs[..2],
+      50_000_000,
+      combined,
+      RFQ_OFFER_EXPIRY,
+      1,
+      &mm_addr,
+   )
+   .unwrap();
+   let neg_sig = crate::common::rfq::sign_rfq_message(&msg);
+   let (bet2, _bat2) = upsert_parlay_bet_accounts(&mut env, bet_id2);
+   let bad_odds = FillRfqParlayIxData {
+      is_negated: true,
+      bet_id: bet_id2,
+      amount: 4_000_000,
+      max_stake: 50_000_000,
+      odds_scaled: combined,
+      offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
+      num_legs: 2,
+      legs: Box::new(nonzero_legs),
+   };
+   let r_bad = env.run_ix(fill_rfq_parlay_instruction(&bad_odds, &neg_sig, bet2));
+   assert_program_err(&r_bad, ProgramError::InvalidInstructionData);
+}
+
+/// Regression [C-02]: sub-1.0x (`5_000`) non-companion parlay leg odds must be rejected.
+#[test]
+fn fill_rfq_parlay_sub_1x_leg_odds_rejected() {
+   let mut env = Env::new();
+   let m1 = market_spread_pregame(event_id_soccer());
+   let m2 = market_soccer_ft_pregame(event_id_soccer_b());
+   let b2 = oracle_body_two_outcome(20_000, 20_000);
+   let b3 = oracle_body_three_outcome(20_000, 20_000, 20_000);
+   env.bootstrap_mm_with_markets(&[(m1, b2.as_slice()), (m2, b3.as_slice())]);
+
+   let gs = EventGameState::zeroed();
+   let l0 = parlay_leg(m1, 0, 1, gs).with_odds(5_000);
+   let l1 = parlay_leg(m2, 1, 1, gs).with_odds(40_000);
+   let legs = parlay_legs_rfq(&[l0, l1]);
+   let bet_id = 1399u64;
+   let (bet, _bat) = upsert_parlay_bet_accounts(&mut env, bet_id);
+   let combined = 20_000u32;
+   let sig = sign_rfq_parlay_quote(
+      &user(),
+      bet_id,
+      2,
+      &legs[..2],
+      50_000_000,
+      combined,
+      RFQ_OFFER_EXPIRY,
+   );
+   let data = FillRfqParlayIxData {
+      is_negated: false,
+      bet_id,
+      amount: 4_000_000,
+      max_stake: 50_000_000,
+      odds_scaled: combined,
+      offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: 1,
+      num_legs: 2,
+      legs: Box::new(legs),
+   };
+   let r = env.run_ix(fill_rfq_parlay_instruction(&data, &sig, bet));
+   assert_program_err(&r, ProgramError::InvalidInstructionData);
 }

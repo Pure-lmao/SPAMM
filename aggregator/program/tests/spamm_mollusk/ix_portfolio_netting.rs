@@ -12,15 +12,15 @@ use spamm_aggregator::instructions::{
 use spamm_aggregator::state::account_bet::BetResult;
 use spamm_aggregator::state::{
    ACTIVE_BOOK_HEADER_LEN, ActiveBookHeader, BOXING, CashoutSnapshot, EventGameState, EventId,
-   EventResultStatus, GOLF, LOG_OP_ADD, LOG_OP_REMOVE, MMA, MarketId, MmEncumbrancePdaData,
-   NettingKind, PORTFOLIO_MODE_STREAMING, ProofSessionPdaData, TENNIS, TICKET_KIND_PARLAY,
-   TICKET_KIND_SINGLE,
+   EventResultStatus, GOLF, LOG_OP_ADD, LOG_OP_REMOVE, MAX_SINGLE_REALLOC_BYTES, MMA, MarketId,
+   MmEncumbrancePdaData, NettingKind, PORTFOLIO_MODE_STREAMING, ProofSessionPdaData, TENNIS,
+   TICKET_KIND_PARLAY, TICKET_KIND_SINGLE,
 };
 use zeropod::{Layout, ZeroPod};
 
 use crate::common::portfolio_finder::{
-   BookMirror, DeltaEvent, FinderTreeOp, IslandProof, order_and_verify_log_gap,
-   parse_NV1L_from_log_messages,
+   BookMirror, DeltaEvent, FinderTreeOp, InnerInstructionEvent, IslandProof,
+   order_and_verify_log_gap, parse_NV1L_from_inner_instructions,
 };
 use crate::common::{
    abort_delta_stage_instruction, abort_proof_session_instruction, admin, agg_program_id,
@@ -34,7 +34,7 @@ use crate::common::{
    ensure_book_grown_for_events, event_id_basketball, event_id_soccer, event_id_soccer_b,
    event_id_soccer_c, event_id_soccer_d, event_result_pda, fill_bet_instruction,
    fill_bet_netting_placeholder, fill_rfq_bet_instruction, fill_rfq_parlay_cashout_instruction,
-   fill_rfq_parlay_instruction, finalize_proof_session_instruction,
+   fill_rfq_parlay_instruction, finalize_proof_session_instruction, grow_active_book_instruction,
    grow_proof_session_instruction, leg_input_from_market,
    liability_token_ata, market_ml_pregame, market_operator, mint_pubkey, mm_admin,
    mm_collateral_ata, mm_config_pda, mm_program_id, oracle_body_three_outcome,
@@ -59,15 +59,16 @@ fn enable_mode1(env: &mut Env, mm: &MmKeys) {
 }
 
 fn mkt(eid: EventId, mkt: u16, period: u8, player: u64, is_pregame: bool) -> MarketId {
-   MarketId {
+   let m = MarketId {
       event_id: eid,
       player,
       mkt,
       period,
-      is_pregame,
       operator: market_operator(),
       mint: mint_pubkey(),
-   }
+   };
+   crate::common::set_test_market_pregame(&m, is_pregame);
+   m
 }
 
 fn mkt_with_op(
@@ -82,7 +83,6 @@ fn mkt_with_op(
       player,
       mkt,
       period,
-      is_pregame: true,
       operator,
       mint: mint_pubkey(),
    }
@@ -96,7 +96,7 @@ fn fill_rfq_single(
    stake: u64,
    odds_scaled: u32,
 ) -> (Pubkey, Pubkey, u64) {
-   let seq = if mid.is_pregame { 1 } else { 2 };
+   let seq = if crate::common::test_market_is_pregame(&mid) { 1 } else { 2 };
    let gs = EventGameState::zeroed();
    let sig = sign_rfq_bet_quote_with_salt(
       &user(),
@@ -149,7 +149,7 @@ fn fill_rfq_parlay_ticket(
    let quoted: Vec<_> = legs_in
       .iter()
       .map(|(m, s, o)| {
-         let seq = if m.is_pregame { 1 } else { 2 };
+         let seq = if crate::common::test_market_is_pregame(m) { 1 } else { 2 };
          parlay_leg(*m, *s, seq, gs).with_odds(*o)
       })
       .collect();
@@ -170,6 +170,7 @@ fn fill_rfq_parlay_ticket(
    let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: stake,
       max_stake: stake * 2,
@@ -250,7 +251,7 @@ fn spot_two_opposing_singles() {
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 200_000_000);
 
    // MM withdraws freed $200M down to $200M liability balance!
-   assert!(env.run_ix(withdraw_ix(&env, 200_000_001)).program_result.is_err());
+   assert_program_err(&env.run_ix(withdraw_ix(&env, 200_000_001)), ProgramError::InvalidInstructionData);
    assert!(env.run_ix(withdraw_ix(&env, 200_000_000)).program_result.is_ok());
    assert_eq!(read_token_balance(&env, &liability_token_ata()), 200_000_000);
 
@@ -312,7 +313,7 @@ fn spot_loser_settles_first_no_rug() {
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 200_000_000);
    assert_eq!(read_token_balance(&env, &liability_token_ata()), 200_000_000);
    // MM cannot withdraw any of the winner's $200M payout!
-   assert!(env.run_ix(withdraw_ix(&env, 1)).program_result.is_err());
+   assert_program_err(&env.run_ix(withdraw_ix(&env, 1)), ProgramError::InvalidInstructionData);
 
    // Now settle WINNER -> paid in full!
    assert!(env
@@ -596,6 +597,15 @@ fn spot_live_rollback_modified_win_solvency() {
    // Settle BOTH winners cleanly from the $3,600M vault -> zero shortfall!
    let eseq1 = crate::common::event_seq_pda(&g1, &market_operator());
    env.upsert(eseq1, system_owned_empty());
+   assert!(env
+      .run_ix(crate::common::post_event_seq_instruction(
+         admin(),
+         &g1,
+         market_operator(),
+         &[(2, u64::MAX)],
+      ))
+      .program_result
+      .is_ok());
    let pre_u = read_token_balance(&env, &crate::common::user_collateral_ata());
    assert!(env
       .run_ix(crate::common::settle_bet_instruction_with_result_and_seq(
@@ -1116,8 +1126,8 @@ fn fill_rfq_single_with_logs(
    side: u8,
    stake: u64,
    odds_scaled: u32,
-) -> (Pubkey, Pubkey, u64, Vec<String>) {
-   let seq = if mid.is_pregame { 1 } else { 2 };
+) -> (Pubkey, Pubkey, u64, Vec<InnerInstructionEvent>) {
+   let seq = if crate::common::test_market_is_pregame(&mid) { 1 } else { 2 };
    let gs = EventGameState::zeroed();
    let sig = sign_rfq_bet_quote_with_salt(
       &user(),
@@ -1147,7 +1157,7 @@ fn fill_rfq_single_with_logs(
       offer_expiry: RFQ_OFFER_EXPIRY,
       maker_salt: bet_id,
    };
-   let (r, logs) = env.run_ix_with_logs(fill_rfq_bet_instruction(
+   let (r, logs) = env.run_ix_with_inner_instructions(fill_rfq_bet_instruction(
       &data,
       &sig,
       bet,
@@ -1165,12 +1175,12 @@ fn fill_rfq_parlay_with_logs(
    legs_in: &[(MarketId, u8, u32)],
    stake: u64,
    combined_odds: u32,
-) -> (Pubkey, Pubkey, u64, Vec<String>) {
+) -> (Pubkey, Pubkey, u64, Vec<InnerInstructionEvent>) {
    let gs = EventGameState::zeroed();
    let quoted: Vec<_> = legs_in
       .iter()
       .map(|(m, s, o)| {
-         let seq = if m.is_pregame { 1 } else { 2 };
+         let seq = if crate::common::test_market_is_pregame(m) { 1 } else { 2 };
          parlay_leg(*m, *s, seq, gs).with_odds(*o)
       })
       .collect();
@@ -1191,6 +1201,7 @@ fn fill_rfq_parlay_with_logs(
    let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: stake,
       max_stake: stake * 2,
@@ -1200,7 +1211,7 @@ fn fill_rfq_parlay_with_logs(
       num_legs: n,
       legs: Box::new(table),
    };
-   let (r, logs) = env.run_ix_with_logs(fill_rfq_parlay_instruction(&data, &sig, bet));
+   let (r, logs) = env.run_ix_with_inner_instructions(fill_rfq_parlay_instruction(&data, &sig, bet));
    assert!(r.program_result.is_ok(), "fill_rfq_parlay_with_logs {bet_id} {:?}", r);
    let profit = spamm_aggregator::helpers::calc_potential_profit(stake, combined_odds).unwrap();
    (bet, bat, profit, logs)
@@ -1227,7 +1238,7 @@ fn mode1_NV1L_logs_cold_start_40leg_and_hydration() {
    let mm = MmKeys::default_mm();
    enable_mode1(&mut env, &mm);
 
-   let mut all_logs: Vec<String> = Vec::new();
+   let mut all_logs: Vec<InnerInstructionEvent> = Vec::new();
 
    // 1. Two opposing singles on e1 (1X2 Home vs Away)
    let (b0, _a0, _p0, l0) =
@@ -1260,7 +1271,7 @@ fn mode1_NV1L_logs_cold_start_40leg_and_hydration() {
    // 4. Settle single #1 (lost) and 2-leg SGP (lost) -> emits 94-byte NV1L REMOVE records.
    let er1 = post_event_final(&mut env, e1, 1, 0, 2);
    let (r_set0, l_set0) =
-      env.run_ix_with_logs(settle_bet_instruction_with_result(b0, 4101, er1));
+      env.run_ix_with_inner_instructions(settle_bet_instruction_with_result(b0, 4101, er1));
    assert!(r_set0.program_result.is_ok(), "settle single {:?}", r_set0);
    all_logs.extend(l_set0);
 
@@ -1269,13 +1280,14 @@ fn mode1_NV1L_logs_cold_start_40leg_and_hydration() {
       .program_result
       .is_ok());
    let (r_set_sgp, l_set_sgp) =
-      env.run_ix_with_logs(settle_parlay_instruction(sgp_bet, 4103));
+      env.run_ix_with_inner_instructions(settle_parlay_instruction(sgp_bet, 4103));
    assert!(r_set_sgp.program_result.is_ok(), "settle sgp {:?}", r_set_sgp);
    all_logs.extend(l_set_sgp);
 
-   // Parse ONLY the raw SBF `sol_log_data` lines and verify against on-chain `MmEncumbrancePda`.
+   // Parse ONLY the raw SBF self-CPI inner instructions and verify against on-chain `MmEncumbrancePda`.
+   let agg_target = pinocchio::Address::new_from_array(agg_program_id().to_bytes());
    let enc_target = pinocchio::Address::new_from_array(encumbrance_pda().to_bytes());
-   let parsed = parse_NV1L_from_log_messages(&all_logs, Some(&enc_target));
+   let parsed = parse_NV1L_from_inner_instructions(&all_logs, &agg_target, Some(&enc_target));
    assert_eq!(parsed.len(), 6, "expected 4 ADDs + 2 REMOVEs from NV1L logs");
    assert_eq!(parsed[0].op, LOG_OP_ADD);
    assert_eq!(parsed[0].kind, TICKET_KIND_SINGLE);
@@ -1334,7 +1346,7 @@ fn mode1_NV1L_logs_cold_start_40leg_and_hydration() {
       let v = MmEncumbrancePdaData::view_checked(&acct.data).unwrap();
       (v.seq(), ZeroPod::own(v.log_hash()))
    };
-   let gap_parsed = parse_NV1L_from_log_messages(&gap_logs, Some(&enc_target));
+   let gap_parsed = parse_NV1L_from_inner_instructions(&gap_logs, &agg_target, Some(&enc_target));
    let gap_ordered = order_and_verify_log_gap(
       gap_parsed,
       hydrated.synced_seq,
@@ -1367,18 +1379,19 @@ fn mode0_fills_and_settles_emit_no_NV1L_logs() {
 
    let (b0, _a0, _, fill_logs) =
       fill_rfq_single_with_logs(&mut env, 4201, mid, 0, 50_000_000, 20_000);
+   let agg_target = pinocchio::Address::new_from_array(agg_program_id().to_bytes());
    assert!(
-      parse_NV1L_from_log_messages(&fill_logs, None).is_empty(),
-      "Mode 0 fill should not emit NV1L logs"
+      parse_NV1L_from_inner_instructions(&fill_logs, &agg_target, None).is_empty(),
+      "Mode 0 fill should not emit NV1L inner instructions"
    );
 
    let er = post_event_final(&mut env, eid, 0, 100, 90);
    let (r_set, settle_logs) =
-      env.run_ix_with_logs(settle_bet_instruction_with_result(b0, 4201, er));
+      env.run_ix_with_inner_instructions(settle_bet_instruction_with_result(b0, 4201, er));
    assert!(r_set.program_result.is_ok(), "mode0 settle {:?}", r_set);
    assert!(
-      parse_NV1L_from_log_messages(&settle_logs, None).is_empty(),
-      "Mode 0 settle should not emit NV1L logs"
+      parse_NV1L_from_inner_instructions(&settle_logs, &agg_target, None).is_empty(),
+      "Mode 0 settle should not emit NV1L inner instructions"
    );
 }
 
@@ -1486,8 +1499,9 @@ fn mode1_sport_family_tennis_and_combat_leaf_fight_grid() {
    let (_, _, _, l) = fill_rfq_single_with_logs(&mut env, 7428, m_box_ou, 1, 100_000_000, 20_000);
    all_logs.extend(l);
 
+   let agg_target = pinocchio::Address::new_from_array(agg_program_id().to_bytes());
    let enc_target = pinocchio::Address::new_from_array(encumbrance_pda().to_bytes());
-   let parsed = parse_NV1L_from_log_messages(&all_logs, Some(&enc_target));
+   let parsed = parse_NV1L_from_inner_instructions(&all_logs, &agg_target, Some(&enc_target));
    let (onchain_seq, onchain_hash): (u64, [u8; 32]) = {
       let acct = env.get_account(&encumbrance_pda()).unwrap();
       let v = MmEncumbrancePdaData::view_checked(&acct.data).unwrap();
@@ -1572,8 +1586,8 @@ fn mode1_split_market_cancel_scoped_to_result_pda() {
    );
 }
 
-/// Regression: 0-profit parlay partial cashout slice stays live in ActiveBookRowsPda when orig
-/// settles first, and replays REMOVE(stake, 0) cleanly when the cashout settles.
+/// Regression: 0-profit dust parlay partial cashout is rejected (matching single-bet cashout
+/// invariant), while a 2-atom positive-profit partial cashout succeeds and replays cleanly.
 #[test]
 fn mode1_zero_profit_parlay_partial_cashout_stays_alive_and_replays() {
    let mut env = Env::new();
@@ -1594,7 +1608,8 @@ fn mode1_zero_profit_parlay_partial_cashout_stays_alive_and_replays() {
    let add_ev = vec![delta_add_parlay(leg_inputs.clone(), 100_000, profit)];
    run_mode1_proof_cycle(&mut env, mm_admin(), &mm, &mut mirror, &add_ev, false);
 
-   // Dust partial cashout of 1 atom: payout_removed = floor(150_000 * 1 / 100_000) = 1 (0 profit).
+   // Dust partial cashout of 1 atom: payout_removed = floor(150_000 * 1 / 100_000) = 1 (0 profit)
+   // must be rejected with InvalidCashout.
    let cashout_id = 9211u64;
    let co_pda = cashout_parlay_pda_for(&mm_program_id(), cashout_id);
    env.upsert(co_pda, system_owned_empty());
@@ -1604,7 +1619,7 @@ fn mode1_zero_profit_parlay_partial_cashout_stays_alive_and_replays() {
       CashoutSnapshot { event_state_sequence: 1, event_game_state: EventGameState::zeroed() },
    ];
    let qlegs = cashout_parlay_quote_legs(&pd.legs, &snaps);
-   let sig = sign_rfq_cashout_parlay_quote_with_salt(
+   let sig_dust = sign_rfq_cashout_parlay_quote_with_salt(
       &user(),
       &mm.program_id,
       9210,
@@ -1620,12 +1635,51 @@ fn mode1_zero_profit_parlay_partial_cashout_stays_alive_and_replays() {
       2,
       &qlegs,
    );
-   let co_data = FillRfqParlayCashoutIxData {
+   let co_dust = FillRfqParlayCashoutIxData {
       orig_bet_id: 9210,
       cashout_id,
       amount: 1,
       min_payout: 1,
       max_payment: 1,
+      offer_expiry: RFQ_OFFER_EXPIRY,
+      maker_salt: cashout_id,
+      num_legs: 2,
+      snapshots: rfq_parlay_cashout_snapshots(2, 1),
+   };
+   let r_dust = env.run_ix(fill_rfq_parlay_cashout_instruction(
+      &co_dust,
+      &sig_dust,
+      bet_pda,
+      co_pda,
+      cashout_escrow_placeholder(),
+      cashout_escrow_placeholder(),
+      &[m1, m2],
+   ));
+   assert_spamm_err(&r_dust, SpammError::InvalidCashout);
+
+   // 2-atom partial cashout: payout_removed = floor(150_000 * 2 / 100_000) = 3 (1 profit) succeeds.
+   let sig = sign_rfq_cashout_parlay_quote_with_salt(
+      &user(),
+      &mm.program_id,
+      9210,
+      cashout_id,
+      2,
+      2,
+      RFQ_OFFER_EXPIRY,
+      cashout_id,
+      &mm.program_id,
+      pd.amount,
+      pd.payout,
+      pd.timestamp,
+      2,
+      &qlegs,
+   );
+   let co_data = FillRfqParlayCashoutIxData {
+      orig_bet_id: 9210,
+      cashout_id,
+      amount: 2,
+      min_payout: 2,
+      max_payment: 2,
       offer_expiry: RFQ_OFFER_EXPIRY,
       maker_salt: cashout_id,
       num_legs: 2,
@@ -1640,8 +1694,8 @@ fn mode1_zero_profit_parlay_partial_cashout_stays_alive_and_replays() {
       cashout_escrow_placeholder(),
       &[m1, m2],
    ));
-   assert!(r.program_result.is_ok(), "dust parlay cashout {:?}", r);
-   // Self-cashout burns the 1-atom (0-profit) slice immediately and emits NV1L REMOVE(1, 0).
+   assert!(r.program_result.is_ok(), "2-atom parlay cashout {:?}", r);
+   // Self-cashout burns the 2-atom (1-profit) slice immediately and emits NV1L REMOVE(2, 1).
    assert_eq!(env.get_account(&co_pda).map(|a| a.data.len()).unwrap_or(0), 0);
 
    // Grade both events as Cancelled and settle orig (99_999 stake, 50_000 profit).
@@ -2095,8 +2149,12 @@ fn fractional_row_splitting_and_persistent_session_lifecycle() {
          .is_ok());
    }
 
-   // 1. Pre-grow persistent ProofSessionPda explicitly via `grow_proof_session` (+2048 bytes).
+   // 1. Pre-grow persistent ProofSessionPda explicitly via `grow_proof_session` (create at base, then +2048 bytes).
    env.upsert(mm.proof_session(), system_owned_empty());
+   assert!(env
+      .run_ix(grow_proof_session_instruction(mm_admin(), &mm, 0))
+      .program_result
+      .is_ok());
    let r_grow = env.run_ix(grow_proof_session_instruction(mm_admin(), &mm, 2_048));
    assert_ok_record_cu("grow_proof_session", &r_grow);
    assert!(env.get_account(&mm.proof_session()).unwrap().data.len() >= 10_000);
@@ -2114,10 +2172,10 @@ fn fractional_row_splitting_and_persistent_session_lifecycle() {
       ops: vec![],
    }
    .encode_start_island_weighted(&[0, 10_000]);
-   assert!(env
-      .run_ix(start_island_raw_instruction(mm_admin(), &mm, &bad_zero))
-      .program_result
-      .is_err());
+   assert_program_err(
+      &env.run_ix(start_island_raw_instruction(mm_admin(), &mm, &bad_zero)),
+      ProgramError::InvalidInstructionData,
+   );
 
    let bad_over = IslandProof {
       global_rows: vec![0, 1],
@@ -2126,10 +2184,10 @@ fn fractional_row_splitting_and_persistent_session_lifecycle() {
       ops: vec![],
    }
    .encode_start_island_weighted(&[10_001, 10_000]);
-   assert!(env
-      .run_ix(start_island_raw_instruction(mm_admin(), &mm, &bad_over))
-      .program_result
-      .is_err());
+   assert_program_err(
+      &env.run_ix(start_island_raw_instruction(mm_admin(), &mm, &bad_over)),
+      ProgramError::InvalidInstructionData,
+   );
 
    // 3. Under-coverage test: cover Row 0 with 5,000 + 4,999 = 9,999 bps -> finalize MUST fail!
    let isl1 = IslandProof {
@@ -2241,4 +2299,622 @@ fn fractional_row_splitting_and_persistent_session_lifecycle() {
    let r_close = env.run_ix(close_proof_session_instruction(mm_admin(), mm_admin(), &mm));
    assert_ok_record_cu("close_proof_session", &r_close);
    assert_account_closed_or_system_empty(&env, &mm.proof_session());
+}
+
+/// Regression (Fix 1): `grow_proof_session` and `start_proof_session` correctly resize an
+/// existing idle `ProofSessionPda` (previously failed due to swapped `top_up_and_resize_pda` args).
+#[test]
+fn fix1_grow_and_start_proof_session_resizes_existing_pda() {
+   let mut env = Env::new();
+   let eid = event_id_soccer();
+   let m0 = mkt(eid, 1, 1, 0, true);
+   let b3 = oracle_body_three_outcome(20_000, 20_000, 30_000);
+   env.bootstrap_mm_with_markets(&[(m0, b3.as_slice())]);
+   let mm = MmKeys::default_mm();
+   enable_mode1(&mut env, &mm);
+
+   let (_, _, p0) = fill_rfq_single(&mut env, 9401, m0, 0, 10_000_000, 20_000);
+   let add = vec![delta_add_single(&m0, 0, 10_000_000, p0)];
+   let mut mirror = BookMirror::new();
+   ensure_book_grown_for_events(&mut env, mm_admin(), &mm, &mut mirror, &add, false);
+   assert!(env
+      .run_ix(snapshot_portfolio_instruction(mm_admin(), &mm))
+      .program_result
+      .is_ok());
+   let chunks = mirror.apply_events_and_encode_deltas(&add, 700);
+   sync_mode1_deltas(&mut env, mm_admin(), &mm, &chunks, 1, false);
+
+   // 1. Create idle ProofSessionPda at base length (0 extra bytes), then start_proof_session
+   //    must auto-resize it upward for the active row.
+   env.upsert(mm.proof_session(), system_owned_empty());
+   assert!(env
+      .run_ix(grow_proof_session_instruction(mm_admin(), &mm, 0))
+      .program_result
+      .is_ok());
+   let base_len = env.get_account(&mm.proof_session()).unwrap().data.len();
+
+   assert!(env
+      .run_ix(start_proof_session_instruction(mm_admin(), &mm))
+      .program_result
+      .is_ok());
+   let after_start_len = env.get_account(&mm.proof_session()).unwrap().data.len();
+   assert!(after_start_len > base_len, "start_proof_session must grow existing idle PDA");
+
+   assert!(env
+      .run_ix(abort_proof_session_instruction(mm_admin(), mm_admin(), &mm))
+      .program_result
+      .is_ok());
+
+   // 2. Grow the existing idle ProofSessionPda past 10,240 bytes via grow_proof_session.
+   let grow_r = env.run_ix(grow_proof_session_instruction(mm_admin(), &mm, 4_096));
+   assert!(grow_r.program_result.is_ok(), "grow_proof_session existing PDA failed: {:?}", grow_r);
+   let grown_len = env.get_account(&mm.proof_session()).unwrap().data.len();
+   assert_eq!(grown_len, after_start_len + 4_096);
+}
+
+/// Regression (Fix 3): Mode 1 supports >8 operators simultaneously (`MAX_BOOK_OPERATORS = 32`),
+/// and a book left in `BOOK_LOCK_DELTA_COMMIT` after partial commit can recover via
+/// `abort_delta_stage` + `close_active_book` once `open_total_payout == 0`.
+#[test]
+fn fix3_more_than_8_operators_and_delta_commit_lock_recovery() {
+   let mut env = Env::new();
+   let eid = event_id_soccer();
+   let m0 = mkt(eid, 1, 1, 0, true);
+   let b3 = oracle_body_three_outcome(20_000, 20_000, 30_000);
+   let mut markets = Vec::with_capacity(10);
+   for i in 0u8..10 {
+      let mut m = m0;
+      m.operator = pinocchio::Address::from([0x40 + i; 32]);
+      markets.push((m, b3.as_slice()));
+   }
+   env.bootstrap_mm_with_markets(&markets);
+   let mm = MmKeys::default_mm();
+   enable_mode1(&mut env, &mm);
+
+   let mut mirror = BookMirror::new();
+   let mut add_events = Vec::with_capacity(10);
+   let mut placed = Vec::with_capacity(10);
+   // Fill 10 distinct operators simultaneously without compacting (exceeds old limit of 8).
+   for i in 0u8..10 {
+      let m = markets[i as usize].0;
+      let bet_id = 9500 + i as u64;
+      let (bet, _, profit) = fill_rfq_single(&mut env, bet_id, m, 0, 10_000_000, 20_000);
+      add_events.push(delta_add_single(&m, 0, 10_000_000, profit));
+      placed.push((bet_id, bet, m, profit));
+   }
+   run_mode1_proof_cycle(&mut env, mm_admin(), &mm, &mut mirror, &add_events, false);
+   assert_eq!(mirror.operators.len(), 10);
+
+   // Settle all 10 bets so open_total_payout == 0, then stage a 10-op remove delta and commit
+   // only 1 op so the book enters BOOK_LOCK_DELTA_COMMIT with apply_off > 0.
+   let mut rem_events = Vec::with_capacity(10);
+   for (bet_id, bet, m, profit) in placed {
+      let er = event_result_pda(&eid, &m.operator, 1);
+      env.upsert(er, system_owned_empty());
+      assert!(env
+         .run_ix(post_event_result_instruction(
+            admin(),
+            &eid,
+            m.operator,
+            1,
+            EventResultStatus::Final,
+            0,
+            1,
+         ))
+         .program_result
+         .is_ok());
+      assert!(env
+         .run_ix(settle_bet_instruction_with_result(bet, bet_id, er))
+         .program_result
+         .is_ok());
+      rem_events.push(delta_remove_single(&m, 0, 10_000_000, profit));
+   }
+   assert_eq!(read_open_total_payout(&env, &mm.encumbrance()), 0);
+
+   assert!(env
+      .run_ix(snapshot_portfolio_instruction(mm_admin(), &mm))
+      .program_result
+      .is_ok());
+   let chunks = mirror.apply_events_and_encode_deltas(&rem_events, 700);
+   env.upsert(mm.delta_stage(), system_owned_empty());
+   for chunk in &chunks {
+      assert!(env
+         .run_ix(stage_log_delta_instruction(mm_admin(), &mm, chunk))
+         .program_result
+         .is_ok());
+   }
+   // Partial commit (1 op) locks the book in BOOK_LOCK_DELTA_COMMIT and sets apply_off > 0.
+   assert!(env
+      .run_ix(commit_staged_deltas_instruction(mm_admin(), mm_admin(), &mm, 1))
+      .program_result
+      .is_ok());
+   let book_hdr = {
+      let raw = &env.get_account(&mm.active_book_rows()).unwrap().data;
+      unsafe { ActiveBookHeader::view_unchecked(&raw[..ACTIVE_BOOK_HEADER_LEN]).session_locked() }
+   };
+   assert_eq!(book_hdr, spamm_aggregator::state::BOOK_LOCK_DELTA_COMMIT);
+
+   // Fix 1.2: abort_delta_stage is rejected while ActiveBookRowsPda is still open & in
+   // BOOK_LOCK_DELTA_COMMIT (even when open_total_payout == 0). Must close_active_book first.
+   let r_abort_early = env.run_ix(abort_delta_stage_instruction(mm_admin(), mm_admin(), &mm));
+   assert_spamm_err(&r_abort_early, SpammError::ProofSessionActive);
+
+   let r_close = env.run_ix(close_active_book_instruction(mm_admin(), mm_admin(), &mm));
+   assert!(r_close.program_result.is_ok(), "close_active_book recovery failed: {:?}", r_close);
+   assert_account_closed_or_system_empty(&env, &mm.active_book_rows());
+   assert_account_closed_or_system_empty(&env, &mm.active_book_legs());
+
+   // Even if a new bet arrives right after close_active_book (open_total_payout > 0),
+   // abort_delta_stage still succeeds cleanly because the half-committed book is gone.
+   let new_bet_id = 39_999u64;
+   let new_bet = bet_pda_for(&user(), new_bet_id);
+   env.upsert(new_bet, system_owned_empty());
+   let new_fill = spamm_aggregator::instructions::FillBetIxData {
+      bet_id: new_bet_id,
+      market_id: markets[0].0,
+      side: 0,
+      amount: 10_000_000,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 1,
+      event_game_state: EventGameState::zeroed(),
+   };
+   assert!(env
+      .run_ix(fill_bet_instruction(
+         &new_fill,
+         new_bet,
+         &markets[0].0,
+         fill_bet_netting_placeholder(),
+      ))
+      .program_result
+      .is_ok());
+   assert!(read_open_total_payout(&env, &mm.encumbrance()) > 0);
+
+   let r_abort = env.run_ix(abort_delta_stage_instruction(mm_admin(), mm_admin(), &mm));
+   assert!(r_abort.program_result.is_ok(), "abort_delta_stage recovery failed: {:?}", r_abort);
+   assert_account_closed_or_system_empty(&env, &mm.delta_stage());
+}
+
+/// Regression (Fix 1.3): Initial `grow_active_book` rejects `ACTIVE_BOOK_HEADER_LEN + add_rows > 10_240`
+/// cleanly with `InvalidInstructionData`, and succeeds at the exact 10 KB cap.
+#[test]
+fn fix1_3_grow_active_book_rejects_initial_over_10kb() {
+   let mut env = Env::new();
+   let mm = MmKeys::default_mm();
+   let mid = mkt(event_id_soccer(), 1, 1, 0, true);
+   let body = oracle_body_three_outcome(20_000, 35_000, 35_000);
+   env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
+   enable_mode1(&mut env, &mm);
+
+   env.upsert(mm.active_book_rows(), system_owned_empty());
+   env.upsert(mm.active_book_legs(), system_owned_empty());
+
+   let r_over = env.run_ix(grow_active_book_instruction(
+      mm_admin(),
+      &mm,
+      MAX_SINGLE_REALLOC_BYTES as u32,
+      0,
+   ));
+   assert_program_err(&r_over, ProgramError::InvalidInstructionData);
+
+   let max_first_rows = (MAX_SINGLE_REALLOC_BYTES - ACTIVE_BOOK_HEADER_LEN) as u32;
+   let r_exact = env.run_ix(grow_active_book_instruction(mm_admin(), &mm, max_first_rows, 0));
+   assert!(r_exact.program_result.is_ok(), "exact 10KB init failed: {:?}", r_exact);
+   assert_eq!(
+      env.get_account(&mm.active_book_rows()).unwrap().data.len(),
+      MAX_SINGLE_REALLOC_BYTES
+   );
+}
+
+fn grow_mode1_log_buf_instruction(
+   payer: Pubkey,
+   keys: &MmKeys,
+   add_bytes: u32,
+) -> solana_instruction::Instruction {
+   let mut data = vec![spamm_aggregator::instructions::GROW_MODE1_LOG_BUF_IX_DISCRIMINATOR];
+   data.extend_from_slice(&add_bytes.to_le_bytes());
+   solana_instruction::Instruction::new_with_bytes(
+      crate::common::agg_program_id(),
+      &data,
+      vec![
+         AccountMeta::new(payer, true),
+         AccountMeta::new_readonly(keys.program_id, false),
+         AccountMeta::new_readonly(keys.config, false),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new(keys.encumbrance(), false),
+         AccountMeta::new_readonly(mint_pubkey(), false),
+         AccountMeta::new_readonly(crate::common::rent_sysvar_pubkey(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+         AccountMeta::new_readonly(crate::common::clock_sysvar_pubkey(), false),
+      ],
+   )
+}
+
+#[test]
+fn hybrid_mode2_routing_independent_buckets_and_mode1_drain() {
+   use spamm_aggregator::state::{
+      MM_ENCUMBRANCE_PDA_LEN, MmEncumbrancePdaData, NETTING_ROUTE_MODE0_NETTED,
+      NETTING_ROUTE_MODE1_STREAMING, PORTFOLIO_MODE_HYBRID,
+   };
+
+   let mut env = Env::new();
+   let mm = MmKeys::default_mm();
+   let ev_a = event_id_soccer();
+   let ev_b = event_id_soccer_b();
+   let mid_a = mkt(ev_a, 1, 1, 0, true);
+   let mid_b = mkt(ev_b, 1, 1, 0, true);
+   let body = oracle_body_three_outcome(20_000, 35_000, 35_000);
+   env.bootstrap_mm_with_markets(&[(mid_a, body.as_slice()), (mid_b, body.as_slice())]);
+   env.approve_netting_operator(market_operator(), true);
+
+   // Switch vault to Mode 2 (Hybrid).
+   let r_mode = env.run_ix(set_vault_portfolio_mode_instruction(
+      &mm,
+      PORTFOLIO_MODE_HYBRID,
+   ));
+   assert!(r_mode.program_result.is_ok(), "set mode 2: {:?}", r_mode);
+   assert_eq!(read_encumbrance_mode(&env, &mm.encumbrance()), PORTFOLIO_MODE_HYBRID);
+
+   // Creating a Mode 0 NettingPda is allowed in Hybrid mode.
+   let np_a = crate::common::netting_pda_for_scope(
+      &mm.program_id,
+      &ev_a,
+      1,
+      &market_operator(),
+      &mint_pubkey(),
+   );
+   env.upsert(np_a, system_owned_empty());
+   assert!(env
+      .run_ix(crate::common::create_netting_account_instruction(
+         &mm,
+         &ev_a,
+         1,
+         market_operator(),
+         mint_pubkey(),
+         NettingKind::FixedScorelineGrid,
+      ))
+      .program_result
+      .is_ok());
+
+   // Single on ev_a with NettingPda -> routes to Mode 0 (no NV1L, seq stays 0).
+   let bet_a = bet_pda_for(&user(), 51_001);
+   env.upsert(bet_a, system_owned_empty());
+   let fill_a = spamm_aggregator::instructions::FillBetIxData {
+      bet_id: 51_001,
+      market_id: mid_a,
+      side: 0,
+      amount: 10_000_000,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 1,
+      event_game_state: EventGameState::zeroed(),
+   };
+   let r_a = env.run_ix(fill_bet_instruction(&fill_a, bet_a, &mid_a, np_a));
+   assert!(r_a.program_result.is_ok(), "hybrid mode0 fill: {:?}", r_a);
+   let dec_a = crate::common::decode_bet(&env, &bet_a);
+   assert_eq!(dec_a.fillers[0].netting_route, NETTING_ROUTE_MODE0_NETTED);
+   assert_eq!(dec_a.fillers[0].mode1_fill_seq, 0);
+
+   let enc_after_a = env.get_account(&mm.encumbrance()).unwrap().data.clone();
+   assert!(enc_after_a.len() >= MM_ENCUMBRANCE_PDA_LEN);
+   let v_a = MmEncumbrancePdaData::view_checked(&enc_after_a).unwrap();
+   assert!(v_a.encumbrance_mode0() > 0);
+   assert_eq!(v_a.encumbrance_mode1(), 0);
+   assert_eq!(v_a.open_total_payout_mode1(), 0);
+   assert_eq!(v_a.seq(), 0);
+
+   // Single on ev_b without NettingPda -> routes to Mode 1 (emits NV1L, seq = 1).
+   let bet_b = bet_pda_for(&user(), 51_002);
+   env.upsert(bet_b, system_owned_empty());
+   let fill_b = spamm_aggregator::instructions::FillBetIxData {
+      bet_id: 51_002,
+      market_id: mid_b,
+      side: 0,
+      amount: 10_000_000,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 1,
+      event_game_state: EventGameState::zeroed(),
+   };
+   let r_b = env.run_ix(fill_bet_instruction(
+      &fill_b,
+      bet_b,
+      &mid_b,
+      fill_bet_netting_placeholder(),
+   ));
+   assert!(r_b.program_result.is_ok(), "hybrid mode1 fill: {:?}", r_b);
+   let dec_b = crate::common::decode_bet(&env, &bet_b);
+   assert_eq!(dec_b.fillers[0].netting_route, NETTING_ROUTE_MODE1_STREAMING);
+   assert_eq!(dec_b.fillers[0].mode1_fill_seq, 1);
+
+   let gross_b = dec_b.fillers[0].amount + dec_b.fillers[0].reserved_profit;
+   let enc_after_b = env.get_account(&mm.encumbrance()).unwrap().data.clone();
+   let v_b = MmEncumbrancePdaData::view_checked(&enc_after_b).unwrap();
+   assert_eq!(v_b.encumbrance_mode0(), v_a.encumbrance_mode0());
+   assert_eq!(v_b.encumbrance_mode1(), gross_b);
+   assert_eq!(v_b.open_total_payout_mode1(), gross_b);
+   assert_eq!(v_b.seq(), 1);
+
+   // Settle Mode 1 ticket as Lost -> Mode 1 drains to 0 while Mode 0 remains open!
+   let rpda_b = crate::common::post_result_for_market(&mut env, &mid_b, 0, BetResult::Lost);
+   let r_sb = env.run_ix(settle_bet_instruction_with_result(bet_b, 51_002, rpda_b));
+   assert!(r_sb.program_result.is_ok(), "settle mode1 lost: {:?}", r_sb);
+   let enc_after_sb = env.get_account(&mm.encumbrance()).unwrap().data.clone();
+   let v_sb = MmEncumbrancePdaData::view_checked(&enc_after_sb).unwrap();
+   assert_eq!(v_sb.encumbrance_mode1(), 0);
+   assert_eq!(v_sb.open_total_payout_mode1(), 0);
+   assert_eq!(v_sb.encumbrance_mode0(), v_a.encumbrance_mode0());
+
+   // Settle Mode 0 ticket as Lost -> Mode 0 drains to 0!
+   let rpda_a = crate::common::post_result_for_market(&mut env, &mid_a, 0, BetResult::Lost);
+   let metas_sa =
+      crate::common::settle_bet_metas_with_result_and_netting(bet_a, 51_001, rpda_a, np_a);
+   let ix_sa = solana_instruction::Instruction::new_with_bytes(
+      crate::common::agg_program_id(),
+      &[spamm_aggregator::instructions::SETTLE_BET_IX_DISCRIMINATOR],
+      metas_sa,
+   );
+   assert!(env.run_ix(ix_sa).program_result.is_ok());
+   assert_eq!(read_encumbrance(&env, &mm.encumbrance()), 0);
+}
+
+#[test]
+fn mode1_unverified_tail_loss_release_and_snapshot_guard() {
+   use spamm_aggregator::state::MmEncumbrancePdaData;
+
+   let mut env = Env::new();
+   let mm = MmKeys::default_mm();
+   let ev_a = event_id_soccer();
+   let ev_b = event_id_soccer_b();
+   let mid_a = mkt(ev_a, 1, 1, 0, true);
+   let mid_b = mkt(ev_b, 1, 1, 0, true);
+   let body = oracle_body_three_outcome(20_000, 35_000, 35_000);
+   env.bootstrap_mm_with_markets(&[(mid_a, body.as_slice()), (mid_b, body.as_slice())]);
+   enable_mode1(&mut env, &mm);
+
+   // Fill ticket 1 (seq = 1).
+   let bet1 = bet_pda_for(&user(), 52_001);
+   env.upsert(bet1, system_owned_empty());
+   let f1 = spamm_aggregator::instructions::FillBetIxData {
+      bet_id: 52_001,
+      market_id: mid_a,
+      side: 0,
+      amount: 10_000_000,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 1,
+      event_game_state: EventGameState::zeroed(),
+   };
+   assert!(env
+      .run_ix(fill_bet_instruction(&f1, bet1, &mid_a, fill_bet_netting_placeholder()))
+      .program_result
+      .is_ok());
+   let d1 = crate::common::decode_bet(&env, &bet1);
+   let p1 = d1.fillers[0].amount + d1.fillers[0].reserved_profit;
+   assert_eq!(d1.fillers[0].mode1_fill_seq, 1);
+
+   // Snapshot at snap_seq = 1.
+   env.upsert(mm.active_book_rows(), system_owned_empty());
+   env.upsert(mm.active_book_legs(), system_owned_empty());
+   assert!(env
+      .run_ix(grow_active_book_instruction(mm_admin(), &mm, 512, 512))
+      .program_result
+      .is_ok());
+   assert!(env
+      .run_ix(snapshot_portfolio_instruction(mm_admin(), &mm))
+      .program_result
+      .is_ok());
+
+   // Fill ticket 2 (seq = 2 > snap_seq = 1).
+   let bet2 = bet_pda_for(&user(), 52_002);
+   env.upsert(bet2, system_owned_empty());
+   let f2 = spamm_aggregator::instructions::FillBetIxData {
+      bet_id: 52_002,
+      market_id: mid_b,
+      side: 0,
+      amount: 10_000_000,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 1,
+      event_game_state: EventGameState::zeroed(),
+   };
+   assert!(env
+      .run_ix(fill_bet_instruction(&f2, bet2, &mid_b, fill_bet_netting_placeholder()))
+      .program_result
+      .is_ok());
+   let d2 = crate::common::decode_bet(&env, &bet2);
+   let p2 = d2.fillers[0].amount + d2.fillers[0].reserved_profit;
+   assert_eq!(d2.fillers[0].mode1_fill_seq, 2);
+
+   // Settle ticket 2 (fill_seq = 2 > snap_seq = 1) as Lost:
+   // - encumbrance_mode1 drops immediately by p2 (#2A unverified-tail release)
+   // - post_snap_unverified_loss_released == p2!
+   let rpda_b = crate::common::post_result_for_market(&mut env, &mid_b, 0, BetResult::Lost);
+   assert!(env
+      .run_ix(settle_bet_instruction_with_result(bet2, 52_002, rpda_b))
+      .program_result
+      .is_ok());
+   {
+      let enc = env.get_account(&mm.encumbrance()).unwrap();
+      let v = MmEncumbrancePdaData::view_checked(&enc.data).unwrap();
+      assert_eq!(v.encumbrance_mode1(), p1);
+      assert_eq!(v.post_snap_unverified_loss_released(), p2);
+   }
+
+   // Settle ticket 1 (verified_seq = 0 < fill_seq = 1 <= snap_seq = 1) as Lost:
+   // - open_total_payout_mode1 hits 0 -> resets encumbrance_mode1 and post_snap_unverified_loss_released to 0.
+   let rpda_a = crate::common::post_result_for_market(&mut env, &mid_a, 0, BetResult::Lost);
+   assert!(env
+      .run_ix(settle_bet_instruction_with_result(bet1, 52_001, rpda_a))
+      .program_result
+      .is_ok());
+   {
+      let enc = env.get_account(&mm.encumbrance()).unwrap();
+      let v = MmEncumbrancePdaData::view_checked(&enc.data).unwrap();
+      assert_eq!(v.encumbrance_mode1(), 0);
+      assert_eq!(v.post_snap_unverified_loss_released(), 0);
+      assert_eq!(v.verified_seq(), 4);
+   }
+}
+
+#[test]
+fn grow_mode1_log_buf_and_ring_buffer_wrap_eviction_and_grow_while_wrapped() {
+   use portfolio_prover::indexer::decode_ring_buffer;
+   use spamm_aggregator::state::{
+      MM_ENCUMBRANCE_PDA_LEN, MODE1_LOG_BUF_HEADER_LEN, MODE1_LOG_BUF_MAGIC,
+      Mode1LogBufferHeader, PORTFOLIO_MODE_HYBRID,
+   };
+
+   let mut env = Env::new();
+   let mm = MmKeys::default_mm();
+   let ev_a = event_id_soccer();
+   let ev_b = event_id_soccer_b();
+   let mid_a = mkt(ev_a, 1, 1, 0, true);
+   let mid_b = mkt(ev_b, 1, 1, 0, true);
+   let body = oracle_body_three_outcome(20_000, 35_000, 35_000);
+   env.bootstrap_mm_with_markets(&[(mid_a, body.as_slice()), (mid_b, body.as_slice())]);
+   assert!(env
+      .run_ix(set_vault_portfolio_mode_instruction(&mm, PORTFOLIO_MODE_HYBRID))
+      .program_result
+      .is_ok());
+
+   // Initialize a 300-byte trailing NRB1 ring (36B header + 300B capacity = 336B).
+   let r_grow1 = env.run_ix(grow_mode1_log_buf_instruction(
+      mm_admin(),
+      &mm,
+      (MODE1_LOG_BUF_HEADER_LEN + 300) as u32,
+   ));
+   assert!(r_grow1.program_result.is_ok(), "grow ring init: {:?}", r_grow1);
+   {
+      let data = &env.get_account(&mm.encumbrance()).unwrap().data;
+      assert_eq!(data.len(), MM_ENCUMBRANCE_PDA_LEN + MODE1_LOG_BUF_HEADER_LEN + 300);
+      let hdr = Mode1LogBufferHeader::view_checked(data).expect("NRB1 header");
+      let magic: [u8; 4] = zeropod::ZeroPod::own(hdr.magic());
+      assert_eq!(magic, MODE1_LOG_BUF_MAGIC);
+      assert_eq!(hdr.capacity(), 300);
+   }
+
+   // Fill 3 Mode 1 singles (128B each -> 3rd wraps with 0x0000 sentinel and evicts seq 1).
+   for (idx, mid) in [(53_001u64, mid_a), (53_002, mid_b), (53_003, mid_a)] {
+      let bet = bet_pda_for(&user(), idx);
+      env.upsert(bet, system_owned_empty());
+      let f = spamm_aggregator::instructions::FillBetIxData {
+         bet_id: idx,
+         market_id: mid,
+         side: 0,
+         amount: 10_000_000,
+         min_odds_scaled: 15_000,
+         event_state_sequence: 1,
+         event_game_state: EventGameState::zeroed(),
+      };
+      assert!(env
+         .run_ix(fill_bet_instruction(&f, bet, &mid, fill_bet_netting_placeholder()))
+         .program_result
+         .is_ok());
+   }
+
+   let enc_addr = pinocchio::Address::new_from_array(mm.encumbrance().to_bytes());
+   {
+      let data = &env.get_account(&mm.encumbrance()).unwrap().data;
+      let hdr = Mode1LogBufferHeader::view_checked(data).expect("NRB1 header");
+      assert_eq!(hdr.oldest_seq(), 2);
+      assert_eq!(hdr.newest_seq(), 3);
+      assert!(hdr.head_offset() >= hdr.tail_offset(), "ring should be wrapped");
+      let (oldest, newest, evs) = decode_ring_buffer(data, &enc_addr)
+         .expect("decode wrapped ring")
+         .expect("Some");
+      assert_eq!((oldest, newest, evs.len()), (2, 3, 2));
+      assert_eq!(evs[0].seq, 2);
+      assert_eq!(evs[1].seq, 3);
+   }
+
+   // Expand the ring by +200B while wrapped; contents must remain completely intact!
+   let r_grow2 = env.run_ix(grow_mode1_log_buf_instruction(mm_admin(), &mm, 200));
+   assert!(r_grow2.program_result.is_ok(), "grow ring while wrapped: {:?}", r_grow2);
+   {
+      let data = &env.get_account(&mm.encumbrance()).unwrap().data;
+      let hdr = Mode1LogBufferHeader::view_checked(data).expect("NRB1 header");
+      assert_eq!(hdr.capacity(), 500);
+      let (oldest, newest, evs) = decode_ring_buffer(data, &enc_addr)
+         .expect("decode grown wrapped ring")
+         .expect("Some");
+      assert_eq!((oldest, newest, evs.len()), (2, 3, 2));
+      assert_eq!(evs[0].seq, 2);
+      assert_eq!(evs[1].seq, 3);
+   }
+}
+
+#[test]
+fn mode1_negated_parlay_leaf_cliques_yes_superset_and_finalize() {
+   use spamm_aggregator::state::{
+      ISLAND_MASK_BYTES, TICKET_KIND_NEGATED_PARLAY, TREE_OP_LEAF_CLIQUES,
+   };
+
+   let mut env = Env::new();
+   let mm = MmKeys::default_mm();
+   env.bootstrap_mm_with_markets(&[]);
+   enable_mode1(&mut env, &mm);
+
+   let mid_1 = mkt(event_id_soccer(), 1, 0, 0, true);
+   let mid_2 = mkt(event_id_soccer_b(), 1, 0, 0, true);
+
+   // Row 0: YES parlay (2 legs), stake=100, profit=300 (payout=400).
+   // Row 1: NO (negated) parlay on the exact same 2 legs, stake=300, profit=100 (payout=400).
+   // Gross payout = 800, but YES and NO are mutually exclusive -> peak cap = 400!
+   let legs = vec![
+      leg_input_from_market(&mid_1, 0, 20_000),
+      leg_input_from_market(&mid_2, 0, 20_000),
+   ];
+   let events = vec![
+      DeltaEvent::Add {
+         kind: TICKET_KIND_PARLAY,
+         stake: 100,
+         reserved_profit: 300,
+         legs: legs.clone(),
+      },
+      DeltaEvent::Add {
+         kind: TICKET_KIND_NEGATED_PARLAY,
+         stake: 300,
+         reserved_profit: 100,
+         legs,
+      },
+   ];
+
+   let mut mirror = BookMirror::new();
+   ensure_book_grown_for_events(&mut env, mm_admin(), &mm, &mut mirror, &events, false);
+   let chunks = mirror.apply_events_and_encode_deltas(&events, 3_000);
+   assert_eq!(chunks.len(), 1);
+   {
+      let mut enc_acc = env.get_account(&mm.encumbrance()).unwrap().clone();
+      {
+         let v = MmEncumbrancePdaData::view_checked_mut(&mut enc_acc.data).unwrap();
+         v.set_encumbrance_mode1(800).unwrap();
+         v.set_open_total_payout_mode1(800).unwrap();
+         v.set_seq(mirror.synced_seq).unwrap();
+         v.set_log_hash(&mirror.synced_log_hash).unwrap();
+      }
+      env.upsert(mm.encumbrance(), enc_acc);
+   }
+   assert!(env.run_ix(snapshot_portfolio_instruction(mm_admin(), &mm)).program_result.is_ok());
+   assert!(env.run_ix(apply_log_delta_instruction(mm_admin(), &mm, &chunks[0])).program_result.is_ok());
+
+   env.upsert(mm.proof_session(), system_owned_empty());
+   assert!(env.run_ix(start_proof_session_instruction(mm_admin(), &mm)).program_result.is_ok());
+
+   let mut si = Vec::new();
+   // `eval_leaf_cliques` nets profit above cancel: sum_cancel (100 + 300) + max_profit (300) = 700 < gross (800).
+   si.extend_from_slice(&700u64.to_le_bytes());
+   si.extend_from_slice(&2u16.to_le_bytes());
+   si.extend_from_slice(&0u16.to_le_bytes());
+   si.extend_from_slice(&1u16.to_le_bytes());
+   assert!(env.run_ix(start_island_raw_instruction(mm_admin(), &mm, &si)).program_result.is_ok());
+
+   // LeafCliques with 1 group containing row 0 (YES) and row 1 (NO) — mutually exclusive!
+   let mut op = Vec::with_capacity(2 + ISLAND_MASK_BYTES);
+   op.push(TREE_OP_LEAF_CLIQUES);
+   op.push(1u8);
+   let mut mask = [0u8; ISLAND_MASK_BYTES];
+   mask[0] = 0b0000_0011;
+   op.extend_from_slice(&mask);
+   let r_step = env.run_ix(step_verify_tree_raw_instruction(mm_admin(), &mm, &op));
+   assert!(r_step.program_result.is_ok(), "LeafCliques YES+NO failed: {:?}", r_step);
+
+   let r_fin = env.run_ix(finalize_proof_session_instruction(mm_admin(), mm_admin(), &mm));
+   assert!(r_fin.program_result.is_ok(), "finalize failed: {:?}", r_fin);
+   assert_eq!(read_encumbrance(&env, &mm.encumbrance()), 700);
 }

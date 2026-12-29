@@ -3,7 +3,7 @@
 //! Accounts: **3**
 //! 0. `authority` (signer)
 //! 1. `config_pda` (writable)
-//! 2. `system_program` (readonly) — placeholder (avoid 2-account doppler hot path)
+//! 2. `system_program` (readonly)
 //!
 //! Data (4 bytes): `live_cashout_delay: u32` (little-endian seconds, `<= MAX_LIVE_CASHOUT_DELAY`).
 

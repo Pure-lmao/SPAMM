@@ -9,3 +9,6 @@ mainnet-bets.sqlite
 kalshi_combo_sim/data/
 .cursor
 .agents
+todo
+scripts/devnet-e2e/state.json
+scripts/devnet-e2e/staging_state.json

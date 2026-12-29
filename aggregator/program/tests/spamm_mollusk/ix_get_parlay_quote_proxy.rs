@@ -31,6 +31,7 @@ fn get_parlay_quote_proxy_two_legs_success() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 0,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -54,6 +55,7 @@ fn get_parlay_quote_proxy_no_quotes() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 0,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -77,4 +79,28 @@ fn get_parlay_quote_proxy_no_quotes() {
    );
    let r = env.run_ix(ix);
    assert_spamm_err(&r, SpammError::NoQuotesAvailable);
+}
+
+#[test]
+fn get_parlay_quote_proxy_negated_two_legs_success() {
+   let (mut env, m1, m2) = two_leg_env();
+   let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
+   let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
+   let payload = FillParlayIxData {
+      is_negated: true,
+      bet_id: 0,
+      amount: 5_000_000,
+      min_odds_scaled: 10_100,
+      num_legs: 2,
+      legs: parlay_legs_fill(&[l0, l1]),
+   };
+   let r = env.run_ix(get_parlay_quote_proxy_instruction(&payload, &[m1, m2]));
+   assert!(r.program_result.is_ok(), "negated parlay quote proxy failed: {:?}", r);
+   let quotes = decode_proxy_parlay_quote_return(&r.return_data);
+   assert_eq!(quotes.len(), 1);
+   assert_eq!(quotes[0].0, mm_program_id());
+   assert!(quotes[0].1 > 0);
+   // Negated odds of a 4.00x (40_000) parlay is 4/3 = 13_333.
+   assert_eq!(quotes[0].2, 13_333);
+   record_cu_success("get_parlay_quote_proxy/negated_2_leg", &r);
 }

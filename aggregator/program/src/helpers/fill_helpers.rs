@@ -4,7 +4,7 @@ use core::mem::MaybeUninit;
 
 use pinocchio::{
    AccountView, Address, ProgramResult, address::address_eq,
-   cpi::{ReturnData, Seed, Signer, get_return_data, invoke_with_bounds},
+   cpi::{ReturnData, Seed, Signer, get_return_data, invoke_signed, invoke_with_bounds},
    error::ProgramError, hint::unlikely,
    instruction::{InstructionAccount, InstructionView},
 };
@@ -24,11 +24,15 @@ use crate::{
    helpers::{create_pda_account, get_rent, get_token_account_balance},
    state::{
       BET_ACCOUNT_SEED, BetAccountData, BetAccountHeader, BetFiller, EventId,
-      GET_QUOTE_PARLAY_IX_DISCRIMINATOR, GET_QUOTE_PARLAY_IX_HEADER_LEN, GetQuoteParlayIxData,
-      GetQuoteParlayIxHeader, GridLegSpec, MarketId, PARLAY_BET_ACCOUNT_DISCRIMINATOR,
-      PARLAY_BET_ACCOUNT_SEED, PARLAY_LEG_SEL_LEN, PORTFOLIO_MODE_GRIDS, ParlayBetAccountData,
+      FillRfqIxData, GET_QUOTE_PARLAY_IX_DISCRIMINATOR,
+      GET_QUOTE_PARLAY_IX_HEADER_LEN, GetQuoteParlayIxData,
+      GetQuoteParlayIxHeader, GridLegSpec, MM_INFO_SEED, MarketId, PARLAY_BET_ACCOUNT_DISCRIMINATOR,
+      PARLAY_BET_ACCOUNT_SEED, PARLAY_LEG_SEL_LEN, PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR,
+      ParlayBetAccountData,
+      account_bet::{NETTING_ROUTE_MODE0_NETTED, NETTING_ROUTE_MODE1_STREAMING},
+      is_mode0_enabled, is_mode1_enabled,
       ParlayBetAccountHeader, ParlayLegSel, ParlayLegWire, PromoType, account_bet::BetResult,
-      account_netting::{apply_fill_sgp_netting, preview_sgp_netting},
+      account_netting::try_apply_fill_sgp_netting,
       bet_account_len, mm_parlay_quote::decode_packed_leg,
       mm_quote::{GetParlayQuoteReturnWire, QuoteData},
       MM_ENCUMBRANCE_PDA_SEED, parlay_bet_account_len, sgp_live_rollback_mod_profit,
@@ -193,6 +197,7 @@ pub fn invoke_mm_get_quote_parlay(
    num_legs: usize,
    amount: u64,
    min_odds_scaled: u32,
+   is_negated: bool,
    leg_bytes: &[u8],
    user: &AccountView,
    frontend: &AccountView,
@@ -218,6 +223,7 @@ pub fn invoke_mm_get_quote_parlay(
          instruction_discriminator: GET_QUOTE_PARLAY_IX_DISCRIMINATOR,
          amount,
          odds_scaled: min_odds_scaled,
+         is_negated,
          num_legs: num_legs as u8,
       };
       if zeropod::write(&header, &mut get_quote_ix_buf[..GET_QUOTE_PARLAY_IX_HEADER_LEN]).is_err() {
@@ -246,14 +252,31 @@ pub fn invoke_mm_get_quote_parlay(
       if !verify_mm_market_data_pda(market_data_pda, mm_program_account, &market_id.as_bytes()) {
          return false;
       }
-      if !verify_event_state(
-         event_state_pda,
-         mm_program_account,
-         &market_id.event_id.as_wire_bytes(),
-         &leg.event_game_state,
-         leg.event_state_sequence,
-      ) {
-         return false;
+      let mut already_verified = false;
+      for prev_i in 0..leg_i {
+         if address_eq(event_state_pda.address(), leg_accounts[prev_i * 2 + 1].address()) {
+            if let Ok(prev_leg) = decode_packed_leg::<ParlayLegSel>(leg_bytes, prev_i) {
+               if prev_leg.market_id.event_id.eq(&market_id.event_id)
+                  && prev_leg.event_game_state == leg.event_game_state
+                  && prev_leg.event_state_sequence == leg.event_state_sequence
+               {
+                  already_verified = true;
+                  break;
+               }
+            }
+         }
+      }
+      if !already_verified {
+         let event_wire = market_id.event_id.as_wire_bytes();
+         if !verify_event_state(
+            event_state_pda,
+            mm_program_account,
+            &event_wire,
+            &leg.event_game_state,
+            leg.event_state_sequence,
+         ) {
+            return false;
+         }
       }
       maybe_metas[md_index].write(InstructionAccount::new(market_data_pda.address(), false, false));
       maybe_metas[es_index].write(InstructionAccount::new(event_state_pda.address(), false, false));
@@ -283,7 +306,7 @@ pub fn invoke_mm_get_quote_parlay(
 /// Sweep an unexpected liability ATA increase back to the MM token account.
 /// Caller already observed `increase != amount_to_send` (multi-MM `fill_bet` soft-continue path).
 #[inline(always)]
-pub fn refund_liability_deposit_mismatch(
+fn refund_liability_deposit_mismatch(
    mm_encumbrance_pda: &mut AccountView,
    encumbrance_bump: u8,
    mm_address: &Address,
@@ -329,15 +352,18 @@ pub struct ParlayMode0NettingPlan {
 #[inline(never)]
 pub fn prepare_parlay_mode0_netting<F>(
    mm_encumbrance_pda: &AccountView,
-   mm_netting_pda: &AccountView,
+   mm_netting_pda: &mut AccountView,
    mm_program_account: &AccountView,
+   feepayer: &AccountView,
+   rent_sysvar: &AccountView,
    amount: u64,
    gross_margin: u64,
+   is_negated: bool,
    num_legs: usize,
    mut leg_at: F,
 ) -> Result<ParlayMode0NettingPlan, ProgramError>
 where
-   F: FnMut(usize) -> Result<(MarketId, u8, u32), ProgramError>,
+   F: FnMut(usize) -> Result<(MarketId, u8, u32, u16), ProgramError>,
 {
    let gross_payout = amount
       .checked_add(gross_margin)
@@ -362,10 +388,21 @@ where
    };
 
    let portfolio_mode = get_portfolio_mode(mm_encumbrance_pda)?;
+   if is_mode1_enabled(portfolio_mode) {
+      plan.netting_mode_flags = NETTING_ROUTE_MODE1_STREAMING;
+   }
+   if is_negated {
+      // Negated parlays are never tracked in Mode 0 NettingPda (gross in Mode 0; Mode 1 in Mode 1/2).
+      if unlikely(!address_eq(mm_netting_pda.address(), &SYSTEM_ID)) {
+         log!("prepare_parlay_mode0_netting: negated parlay cannot pass Mode 0 netting pda");
+         return Err(SpammError::PortfolioModeMismatch.into());
+      }
+      return Ok(plan);
+   }
    if address_eq(mm_netting_pda.address(), &SYSTEM_ID) {
       return Ok(plan);
    }
-   if unlikely(portfolio_mode != PORTFOLIO_MODE_GRIDS) {
+   if unlikely(!is_mode0_enabled(portfolio_mode)) {
       log!("prepare_parlay_mode0_netting: Mode 1 vault cannot pass Mode 0 netting pda");
       return Err(SpammError::PortfolioModeMismatch.into());
    }
@@ -373,7 +410,7 @@ where
       return Err(ProgramError::InvalidInstructionData);
    }
 
-   let (first_mid, first_side, first_odds) = leg_at(0)?;
+   let (first_mid, first_side, first_odds, first_seq) = leg_at(0)?;
    let first_event: EventId = first_mid.event_id;
    let first_period = first_mid.period;
    let first_op = first_mid.operator;
@@ -392,6 +429,7 @@ where
       return Err(ProgramError::InvalidAccountData);
    }
 
+   let first_is_pregame = first_seq < 2;
    plan.period = first_period;
    plan.legs[0] = GridLegSpec {
       sport: first_mid.event_id.sport,
@@ -399,13 +437,13 @@ where
       player: first_mid.player,
       mkt: first_mid.mkt,
       side: first_side,
-      is_pregame: first_mid.is_pregame,
+      is_pregame: first_is_pregame,
       odds_scaled: first_odds,
    };
-   let mut any_live = !first_mid.is_pregame;
+   let mut any_live = !first_is_pregame;
 
    for i in 1..num_legs {
-      let (mid, side, odds) = leg_at(i)?;
+      let (mid, side, odds, seq) = leg_at(i)?;
       if !mid.event_id.eq(&first_event)
          || mid.period != first_period
          || !address_eq(&mid.operator, &first_op)
@@ -413,7 +451,8 @@ where
       {
          return Ok(plan);
       }
-      if !mid.is_pregame {
+      let is_pregame = seq < 2;
+      if !is_pregame {
          any_live = true;
       }
       plan.legs[i] = GridLegSpec {
@@ -422,7 +461,7 @@ where
          player: mid.player,
          mkt: mid.mkt,
          side,
-         is_pregame: mid.is_pregame,
+         is_pregame,
          odds_scaled: odds,
       };
    }
@@ -440,43 +479,23 @@ where
       (unnetted, grid_payout, 0u64)
    };
 
-   if let Some(grid_delta) = preview_sgp_netting(
+   if let Some(grid_delta) = try_apply_fill_sgp_netting(
       mm_netting_pda,
       first_period,
       &plan.legs[..num_legs],
       grid_payout,
       cancel_payout,
-   ) {
+      feepayer,
+      rent_sysvar,
+   )? {
       plan.encumbrance_delta = unnetted
          .checked_add(grid_delta)
          .ok_or(ProgramError::ArithmeticOverflow)?;
-      plan.netting_mode_flags = 1;
+      plan.netting_mode_flags = NETTING_ROUTE_MODE0_NETTED;
       plan.netted_grid_profit = grid_payout;
       plan.cancel_payout = cancel_payout;
    }
    Ok(plan)
-}
-
-/// Apply a planned Mode 0 SGP fill onto `mm_netting_pda` after the MM deposit is confirmed.
-#[inline(never)]
-pub fn commit_parlay_mode0_netting(
-   mm_netting_pda: &mut AccountView,
-   plan: &ParlayMode0NettingPlan,
-   feepayer: &AccountView,
-   rent_sysvar: &AccountView,
-) -> ProgramResult {
-   if plan.netting_mode_flags == 1 && (plan.netted_grid_profit > 0 || plan.cancel_payout > 0) {
-      apply_fill_sgp_netting(
-         mm_netting_pda,
-         plan.period,
-         &plan.legs[..plan.num_legs],
-         plan.netted_grid_profit,
-         plan.cancel_payout,
-         feepayer,
-         rent_sysvar,
-      )?;
-   }
-   Ok(())
 }
 
 /// Create parlay bet PDA (stake is already pooled into MM's `liability_ata`).
@@ -494,9 +513,11 @@ pub fn create_parlay_bet_account<F>(
    rollback_deadline: u64,
    promo_type: PromoType,
    promo_account: &Address,
+   is_negated: bool,
    num_legs: usize,
    netting_mode_flags: u8,
    netted_grid_profit: u64,
+   mode1_fill_seq: u64,
    leg_at: F,
    filler_address: &Address,
    log_label: &str,
@@ -539,10 +560,13 @@ where
       filler_address: *filler_address,
       result: BetResult::Pending,
       num_legs: num_legs as u8,
+      is_negated,
       netting_mode_flags,
       netted_grid_profit,
+      mode1_fill_seq,
       rollback_deadline,
       late_rolled_back_mask: 0,
+      has_live_escrow: false,
    };
 
    let space = parlay_bet_account_len(num_legs) as u64;
@@ -611,6 +635,67 @@ pub fn create_single_bet_account(
    }
 
    Ok(())
+}
+
+/// Pull any collateral shortfall (`required_enc - liab_bal`) from `mm_token_account` into
+/// `mm_liability_token_account` via `PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR` (`132`) signed by `mm_info_pda`.
+#[inline(never)]
+pub fn pull_mm_liability_shortfall(
+   required_enc: u64,
+   mm_program: &AccountView,
+   mm_info_pda: &AccountView,
+   mm_info_bump: u8,
+   mm_config_pda: &AccountView,
+   mm_token_account: &AccountView,
+   mm_liability_token_account: &AccountView,
+   mint: &AccountView,
+   token_program: &AccountView,
+   _system_program: &AccountView,
+) -> ProgramResult {
+   let liab_bal = get_token_account_balance(mm_liability_token_account)?;
+   if required_enc <= liab_bal {
+      return Ok(());
+   }
+   let shortfall = required_enc - liab_bal;
+   let pull_ix_data = FillRfqIxData {
+      instruction_discriminator: PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR,
+      amount_to_send: shortfall,
+   };
+   let mut pull_ix_buf = [0u8; FillRfqIxData::WIRE_LEN];
+   pull_ix_data.write_wire(&mut pull_ix_buf)?;
+
+   let cpi_metas = [
+      InstructionAccount::new(mm_info_pda.address(), false, true),
+      InstructionAccount::new(mm_config_pda.address(), true, false),
+      InstructionAccount::new(mm_token_account.address(), true, false),
+      InstructionAccount::new(mm_liability_token_account.address(), true, false),
+      InstructionAccount::new(mint.address(), false, false),
+      InstructionAccount::new(token_program.address(), false, false),
+   ];
+   let cpi_accounts = [
+      mm_info_pda.as_ref(),
+      mm_config_pda.as_ref(),
+      mm_token_account.as_ref(),
+      mm_liability_token_account.as_ref(),
+      mint.as_ref(),
+      token_program.as_ref(),
+   ];
+   let mm_info_bump_seed = [mm_info_bump];
+   let seeds = [
+      Seed::from(MM_INFO_SEED),
+      Seed::from(mm_program.address().as_ref()),
+      Seed::from(&mm_info_bump_seed),
+   ];
+   invoke_signed(
+      &InstructionView {
+         program_id: mm_program.address(),
+         accounts: &cpi_metas,
+         data: &pull_ix_buf,
+      },
+      &cpi_accounts,
+      &[Signer::from(&seeds)],
+   )?;
+   require_exact_token_increase(mm_liability_token_account, liab_bal, shortfall)
 }
 
 #[cfg(test)]

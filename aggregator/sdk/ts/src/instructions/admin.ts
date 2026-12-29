@@ -1,6 +1,6 @@
 import {
    type Address,
-   type Instruction
+   type Instruction,
 } from '@solana/kit';
 import {
    SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -8,26 +8,29 @@ import {
    SYSVAR_RENT_ID,
    SYSTEM_PROGRAM_ID,
    CLOCK_ID,
-} from '../constants.js';
-import { getAggregatorProgramId } from '../network.js';
+} from '../constants';
+import { resolveAggregatorProgramId, type NetworkOrProgramId } from '../network';
 import {
    encodeMessageIxData,
-} from '../codex/index.js';
+} from '../codex/index';
 import {
+   getActiveBookLegsPda,
    getActiveBookRowsPda,
    getAta,
    getConfigPda,
+   getDeltaStagePda,
    getMmConfigPda,
    getMmEncumbrancePda,
    getMmListPda,
    getMmInfoPda,
-} from '../helpers/index.js';
+   getProofSessionPda,
+} from '../helpers/index';
 import {
    validateChangeConfigStatus,
    validateLiveCashoutDelay,
    validateLiveRollbackBucketSecs,
    validatePositiveU64,
-} from '../validate.js';
+} from '../validate';
 
 import {
    encodeAggregatorInstructionData,
@@ -35,16 +38,18 @@ import {
    rs,
    rw,
    ws,
-} from './shared.js';
+} from './shared';
 
 
 export async function getInitProgramIx(
    admin: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   const [configPda] = await getConfigPda();
-   const [mmListPda] = await getMmListPda();
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [configPda] = await getConfigPda(programAddress);
+   const [mmListPda] = await getMmListPda(programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [ws(admin), rw(configPda), rw(mmListPda), ro(SYSVAR_RENT_ID), ro(SYSTEM_PROGRAM_ID)],
       data: encodeAggregatorInstructionData({ kind: 'initProgram' }),
    };
@@ -59,11 +64,13 @@ export async function getInitProgramIx(
 export async function getChangeConfigStatusIx(
    admin: Address,
    status: 0 | 1,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateChangeConfigStatus(status);
-   const [configPda] = await getConfigPda();
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [configPda] = await getConfigPda(programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [rs(admin), rw(configPda), ro(SYSTEM_PROGRAM_ID)],
       data: encodeAggregatorInstructionData({ kind: 'changeConfigStatus', status }),
    };
@@ -78,11 +85,13 @@ export async function getChangeConfigStatusIx(
 export async function getSetLiveCashoutDelayIx(
    admin: Address,
    liveCashoutDelay: number,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateLiveCashoutDelay(liveCashoutDelay);
-   const [configPda] = await getConfigPda();
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [configPda] = await getConfigPda(programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [rs(admin), rw(configPda), ro(SYSTEM_PROGRAM_ID)],
       data: encodeAggregatorInstructionData({ kind: 'setLiveCashoutDelay', liveCashoutDelay }),
    };
@@ -94,16 +103,35 @@ export async function getSetLiveCashoutDelayIx(
 export async function getSetLiveRollbackBucketSecsIx(
    admin: Address,
    liveRollbackBucketSecs: number,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateLiveRollbackBucketSecs(liveRollbackBucketSecs);
-   const [configPda] = await getConfigPda();
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [configPda] = await getConfigPda(programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [rs(admin), rw(configPda), ro(SYSTEM_PROGRAM_ID)],
       data: encodeAggregatorInstructionData({
          kind: 'setLiveRollbackBucketSecs',
          liveRollbackBucketSecs,
       }),
+   };
+}
+
+/**
+ * **`transfer_authority`** — transfer `ConfigPda.authority` to `newAuthority`.
+ */
+export async function getTransferAuthorityIx(
+   authority: Address,
+   newAuthority: Address,
+   networkOrProgramId?: NetworkOrProgramId,
+): Promise<Instruction> {
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [configPda] = await getConfigPda(programAddress);
+   return {
+      programAddress,
+      accounts: [rs(authority), ro(newAuthority), rw(configPda)],
+      data: encodeAggregatorInstructionData({ kind: 'transferAuthority' }),
    };
 }
 
@@ -116,13 +144,15 @@ export async function getSetLiveRollbackBucketSecsIx(
 export async function getRegisterMmIx(
    mmAdmin: Address,
    mmProgram: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [configPda] = await getConfigPda();
-   const [mmListPda] = await getMmListPda();
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [configPda] = await getConfigPda(programAddress);
+   const [mmListPda] = await getMmListPda(programAddress);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(mmAdmin),
          ro(mmProgram),
@@ -145,15 +175,17 @@ export async function getInitMmMintVaultIx(
    mmAdmin: Address,
    mmProgram: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmListPda] = await getMmListPda();
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [mmListPda] = await getMmListPda(programAddress);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(mmAdmin),
          ro(mmProgram),
@@ -184,17 +216,23 @@ export async function getCloseMmMintVaultIx(
    mmAdmin: Address,
    mmProgram: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [configPda] = await getConfigPda();
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [configPda] = await getConfigPda(programAddress);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
+   const [activeBookRowsPda] = await getActiveBookRowsPda(mmProgram, mint, programAddress);
+   const [activeBookLegsPda] = await getActiveBookLegsPda(mmProgram, mint, programAddress);
+   const [proofSessionPda] = await getProofSessionPda(mmProgram, mint, programAddress);
+   const [deltaStagePda] = await getDeltaStagePda(mmProgram, mint, programAddress);
    const mmLiabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
-         ws(authority),
+         rs(authority),
          rw(mmAdmin),
          ro(mmProgram),
          ro(mmConfigPda),
@@ -207,6 +245,10 @@ export async function getCloseMmMintVaultIx(
          ro(SPL_ASSOCIATED_TOKEN_PROGRAM_ID),
          ro(SYSTEM_PROGRAM_ID),
          rw(mmInfoPda),
+         rw(activeBookRowsPda),
+         rw(activeBookLegsPda),
+         rw(proofSessionPda),
+         rw(deltaStagePda),
       ],
       data: encodeAggregatorInstructionData({ kind: 'closeMmMintVault' }),
    };
@@ -221,15 +263,17 @@ export async function getDeregisterMmIx(
    mmAdmin: Address,
    mmProgram: Address,
    signer: 'aggregator' | 'mm' = 'aggregator',
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [configPda] = await getConfigPda();
-   const [mmListPda] = await getMmListPda();
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const [configPda] = await getConfigPda(programAddress);
+   const [mmListPda] = await getMmListPda(programAddress);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
-         signer === 'aggregator' ? ws(aggregatorAdmin) : rw(aggregatorAdmin),
+         signer === 'aggregator' ? rs(aggregatorAdmin) : ro(aggregatorAdmin),
          signer === 'mm' ? ws(mmAdmin) : rw(mmAdmin),
          ro(mmProgram),
          ro(mmConfigPda),
@@ -255,10 +299,12 @@ export async function getSetNettingOperatorApprovedIx(
    authority: Address,
    operator: Address,
    approved: boolean,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   const [configPda] = await getConfigPda();
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [configPda] = await getConfigPda(programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [rs(authority), rw(configPda)],
       data: encodeAggregatorInstructionData({
          kind: 'setNettingOperatorApproved',
@@ -269,20 +315,22 @@ export async function getSetNettingOperatorApprovedIx(
 }
 
 /**
- * **`set_vault_portfolio_mode`** — switch an empty `(mm, mint)` vault between Mode 0 (`0`) and Mode 1 (`1`).
+ * **`set_vault_portfolio_mode`** — switch an empty `(mm, mint)` vault between Mode 0 (`0`), Mode 1 (`1`), and Mode 2 (`2` = Hybrid).
  */
 export async function getSetVaultPortfolioModeIx(
    mmAdmin: Address,
    mmProgram: Address,
    mint: Address,
-   portfolioMode: 0 | 1,
+   portfolioMode: 0 | 1 | 2,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [configPda] = await getConfigPda();
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
-   const [activeBookRowsPda] = await getActiveBookRowsPda(mmProgram, mint);
+   const [configPda] = await getConfigPda(programAddress);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
+   const [activeBookRowsPda] = await getActiveBookRowsPda(mmProgram, mint, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          rs(mmAdmin),
          ro(mmProgram),
@@ -303,11 +351,13 @@ export async function getSetMmBlacklistIx(
    authority: Address,
    mmProgram: Address,
    blacklisted: boolean,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   const [configPda] = await getConfigPda();
-   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [configPda] = await getConfigPda(programAddress);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          rs(authority),
          ro(configPda),
@@ -323,7 +373,7 @@ export async function getSetMmBlacklistIx(
  *
  * **Rust:** `aggregator::instructions::withdraw_from_liability_account::process` (`WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR` = 150). Data: `amount: u64` (LE) after discriminator.
  *
- * @param mmAdmin - **TS:** `Address` — MM admin signer. **Rust:** `mm_admin` (writable signer).
+ * @param mmAdmin - **TS:** `Address` — MM admin signer. **Rust:** `mm_admin` (readonly signer).
  * @param mmProgram - **TS:** `Address`. **Rust:** `mm_program_account`.
  * @param mint - **TS:** `Address` — SPL token mint for the liability vault. **Rust:** `mint`.
  * @param amount - **TS:** `bigint` — must fit `u64` and be > 0 where enforced. **Rust:** `u64` read from ix data.
@@ -334,10 +384,12 @@ export async function getWithdrawFromLiabilityAccountIx(
    mmProgram: Address,
    mint: Address,
    amount: bigint,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validatePositiveU64(amount, 'amount');
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, programAddress);
    const mmLiabilityAta = await getAta(
       mmEncumbrancePda,
       mint,
@@ -345,14 +397,14 @@ export async function getWithdrawFromLiabilityAccountIx(
       SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    );
    const mmTokenAta = await getAta(mmConfigPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const [configPda] = await getConfigPda();
+   const [configPda] = await getConfigPda(programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
-         ws(mmAdmin),
+         rs(mmAdmin),
          ro(mmProgram),
          ro(mmConfigPda),
-         rw(mmEncumbrancePda),
+         ro(mmEncumbrancePda),
          rw(mmLiabilityAta),
          rw(mmTokenAta),
          ro(configPda),
@@ -378,9 +430,10 @@ export async function getWithdrawFromLiabilityAccountIx(
 export async function getMessageIx(
    marketOperator: Address,
    message: Uint8Array,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress: resolveAggregatorProgramId(networkOrProgramId),
       accounts: [rs(marketOperator)],
       data: encodeAggregatorInstructionData({ kind: 'message', message }),
    };
@@ -398,10 +451,12 @@ export async function getMessageIx(
 export async function getForceClosePdaIx(
    admin: Address,
    pda: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   const [configPda] = await getConfigPda();
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [configPda] = await getConfigPda(programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [ws(admin), ro(configPda), rw(pda), ro(SYSTEM_PROGRAM_ID)],
       data: encodeAggregatorInstructionData({ kind: 'forceClosePda' }),
    };
@@ -411,11 +466,13 @@ export async function getWriteArbitraryDataIx(
    admin: Address,
    account: Address,
    data: Uint8Array,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   const [configPda] = await getConfigPda();
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [configPda] = await getConfigPda(programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
-      accounts: [ws(admin), ro(configPda), rw(account)],
+      programAddress,
+      accounts: [rs(admin), ro(configPda), rw(account)],
       data: encodeAggregatorInstructionData({ kind: 'writeArbitraryData', data }),
    };
 }

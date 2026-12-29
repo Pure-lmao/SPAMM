@@ -11,16 +11,18 @@ import {
 } from '@solana/kit';
 import {
    ADDRESS_LEN,
+   NETTING_ROUTE_MODE0_NETTED,
    SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
    SPL_TOKEN_PROGRAM_ID,
    SYSTEM_PROGRAM_ID,
    MM_FILL_BET_RFQ_IX_DISCRIMINATOR,
    MM_FILL_PARLAY_RFQ_IX_DISCRIMINATOR,
-} from '../constants.js';
+} from '../constants';
 import {
    concatDiscriminator,
    concatDiscriminatorU32Prefix,
    decodeApplyLogDeltaIxData,
+   decodeCarryCleanIslandsIxData,
    decodeFillCashoutIxData,
    decodeFillParlayCashoutIxData,
    decodeFillParlayIxData,
@@ -33,6 +35,7 @@ import {
    decodeStartIslandIxData,
    decodeStepVerifyTreeIxData,
    encodeApplyLogDeltaIxData,
+   encodeCarryCleanIslandsIxData,
    encodeFillCashoutIxData,
    encodeFillParlayCashoutIxData,
    encodeFillParlayIxData,
@@ -50,6 +53,8 @@ import {
    encodeStepVerifyTreeIxData,
    getCreateNettingIxPayloadDecoder,
    getCreateNettingIxPayloadEncoder,
+   getEventIdDecoder,
+   getEventIdEncoder,
    getFillBetIxDataDecoder,
    getFillBetIxDataEncoder,
    getFillRfqBetIxDataDecoder,
@@ -61,14 +66,15 @@ import {
    getPostMarketResultIxDataDecoder,
    getPostMarketResultIxDataEncoder,
    parseU32Prefix,
-} from '../codex/index.js';
+} from '../codex/index';
+import type { NetworkOrProgramId } from '../network';
 import {
    getAta,
    getCashoutEscrowPda,
    getMmConfigPda,
    getMmEncumbrancePda,
    getNettingPda,
-} from '../helpers/index.js';
+} from '../helpers/index';
 import {
    type BetFiller,
    type EventId,
@@ -91,12 +97,12 @@ import {
    fillRfqParlayIxDataLen,
    fillRfqParlayIxBodyLen,
    fillParlayCashoutIxDataLen,
-} from '../types.js';
+} from '../types';
 import {
    validateLiveCashoutDelay,
    validateLiveRollbackBucketSecs,
    validateU32Number,
-} from '../validate.js';
+} from '../validate';
 
 
 export const ro = (address: Address) => ({ address, role: AccountRole.READONLY });
@@ -119,13 +125,14 @@ export async function settleFillerAccountRow(
    period: number,
    operator: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<readonly [Address, Address, Address, Address, Address]> {
    const mmProgram = filler.mmAddress;
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
-   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const [mmEncumbrancePda] = await getMmEncumbrancePda(mmProgram, mint, networkOrProgramId);
    const liabilityAta = await getAta(mmEncumbrancePda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
-   const nettingPda = filler.isPotentiallyNetted
-      ? (await getNettingPda(mmProgram, eventId, period, operator, mint))[0]
+   const nettingPda = filler.nettingRoute === NETTING_ROUTE_MODE0_NETTED
+      ? (await getNettingPda(mmProgram, eventId, period, operator, mint, networkOrProgramId))[0]
       : SYSTEM_PROGRAM_ID;
    return [mmProgram, mmConfigPda, mmEncumbrancePda, liabilityAta, nettingPda] as const;
 }
@@ -136,8 +143,9 @@ export async function cashoutEscrowAccountMetas(
    delay: boolean,
    mint: Address,
    isParlay: boolean,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<[{ address: Address; role: AccountRole }, { address: Address; role: AccountRole }]> {
-   const [escrowPda] = await getCashoutEscrowPda(user, origBetId, isParlay);
+   const [escrowPda] = await getCashoutEscrowPda(user, origBetId, isParlay, networkOrProgramId);
    if (!delay) {
       return [ro(escrowPda), ro(SYSTEM_PROGRAM_ID)];
    }
@@ -155,8 +163,8 @@ export function requireFreebetId(freebetId: number): void {
  * **`freebet_fill_bet`** — auction fill funded from the issuer ATA (`freebet_id` prefix + `FillBetIxData`).
  *
  * **Rust:** `aggregator::instructions::freebet_fill_bet::process` (`FREEBET_FILL_BET_IX_DISCRIMINATOR` = 20).
- * Accounts: 15 fixed + 9 × N MM accounts. Same as {@link getFillBetIx} except `user_ata` is replaced
- * by `issuer_pda` (readonly), `issuer_ata` (writable) and `freebet_pda` (writable) at indices 2–4.
+ * Accounts: 14 fixed + 9 × N MM accounts. Same as {@link getFillBetIx} except `user_ata` is replaced
+ * by `issuer_pda` (readonly), `issuer_ata` (writable) and `freebet_pda` (writable) at indices 3–5.
  */
 
 /** Router discriminators (first byte of aggregator instruction data). */
@@ -170,6 +178,7 @@ export const CLOSE_MM_MINT_VAULT_IX_DISCRIMINATOR = 5;
 export const SET_MM_BLACKLIST_IX_DISCRIMINATOR = 6;
 export const SET_LIVE_CASHOUT_DELAY_IX_DISCRIMINATOR = 7;
 export const SET_LIVE_ROLLBACK_BUCKET_SECS_IX_DISCRIMINATOR = 8;
+export const TRANSFER_AUTHORITY_IX_DISCRIMINATOR = 9;
 // bets — 10–13
 export const FILL_BET_IX_DISCRIMINATOR = 10;
 export const FILL_PARLAY_IX_DISCRIMINATOR = 11;
@@ -211,10 +220,16 @@ export const SETTLE_BOOSTED_PARLAY_IX_DISCRIMINATOR = 115;
 // Mode 0 netting PDA & vault admin — 130–131, 133–138
 export const CREATE_NETTING_ACCOUNT_IX_DISCRIMINATOR = 130;
 export const CRANK_LIVE_NETTING_IX_DISCRIMINATOR = 131;
+export const SET_NETTING_ROUTE_FREEZE_IX_DISCRIMINATOR = 132;
 export const CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR = 133;
+export const MIGRATE_BET_MODE0_TO_MODE1_IX_DISCRIMINATOR = 156;
+export const MIGRATE_BET_MODE1_TO_MODE0_IX_DISCRIMINATOR = 157;
+export const MIGRATE_PARLAY_MODE0_TO_MODE1_IX_DISCRIMINATOR = 158;
+export const MIGRATE_PARLAY_MODE1_TO_MODE0_IX_DISCRIMINATOR = 159;
 export const SET_NETTING_OPERATOR_APPROVED_IX_DISCRIMINATOR = 134;
 export const SET_VAULT_PORTFOLIO_MODE_IX_DISCRIMINATOR = 135;
 export const GROW_ACTIVE_BOOK_IX_DISCRIMINATOR = 136;
+export const GROW_MODE1_LOG_BUF_IX_DISCRIMINATOR = 139;
 export const COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR = 137;
 export const CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR = 138;
 // Mode 1 portfolio streaming proofs — 140–146, 151–152
@@ -225,11 +240,17 @@ export const START_ISLAND_IX_DISCRIMINATOR = 143;
 export const STEP_VERIFY_TREE_IX_DISCRIMINATOR = 144;
 export const FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR = 145;
 export const ABORT_PROOF_SESSION_IX_DISCRIMINATOR = 146;
+export const STAGE_LOG_DELTA_IX_DISCRIMINATOR = 147;
+export const COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR = 148;
+export const ABORT_DELTA_STAGE_IX_DISCRIMINATOR = 149;
 // liability account — 150
 export const WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR = 150;
-// persistent ProofSessionPda lifecycle — 151–152
+// persistent ProofSessionPda lifecycle & Mode 1 events/cache — 151–155
 export const GROW_PROOF_SESSION_IX_DISCRIMINATOR = 151;
 export const CLOSE_PROOF_SESSION_IX_DISCRIMINATOR = 152;
+export const EMIT_MODE1_LOG_IX_DISCRIMINATOR = 153;
+export const CARRY_CLEAN_ISLANDS_IX_DISCRIMINATOR = 154;
+export const CACHE_LAST_ISLAND_IX_DISCRIMINATOR = 155;
 // promo issuer admin — 160–168
 export const INIT_FREEBET_ISSUER_IX_DISCRIMINATOR = 160;
 export const REMOVE_FREEBET_ISSUER_IX_DISCRIMINATOR = 161;
@@ -286,6 +307,8 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
             getU32Encoder().encode(ix.liveRollbackBucketSecs),
          );
       }
+      case 'transferAuthority':
+         return new Uint8Array([TRANSFER_AUTHORITY_IX_DISCRIMINATOR]);
       case 'registerMm':
          return new Uint8Array([REGISTER_MM_IX_DISCRIMINATOR]);
       case 'deregisterMm':
@@ -448,8 +471,25 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
          }
          return concatDiscriminator(APPLY_RESULTS_TO_PARLAY_IX_DISCRIMINATOR, ix.legIndices);
       }
-      case 'closeOldResult':
-         return new Uint8Array([CLOSE_OLD_RESULT_IX_DISCRIMINATOR]);
+      case 'closeOldResult': {
+         const eventIdBytes = getEventIdEncoder().encode(ix.target.eventId);
+         if (ix.target.kind === 'eventSeq') {
+            return concatDiscriminator(CLOSE_OLD_RESULT_IX_DISCRIMINATOR, eventIdBytes);
+         }
+         if (ix.target.kind === 'eventResult') {
+            const payload = new Uint8Array(eventIdBytes.length + 1);
+            payload.set(eventIdBytes, 0);
+            payload[eventIdBytes.length] = ix.target.period & 0xff;
+            return concatDiscriminator(CLOSE_OLD_RESULT_IX_DISCRIMINATOR, payload);
+         }
+         const payload = new Uint8Array(eventIdBytes.length + 11);
+         const dv = new DataView(payload.buffer);
+         payload.set(eventIdBytes, 0);
+         dv.setBigUint64(eventIdBytes.length, ix.target.player, true);
+         dv.setUint16(eventIdBytes.length + 8, ix.target.mkt, true);
+         payload[eventIdBytes.length + 10] = ix.target.period & 0xff;
+         return concatDiscriminator(CLOSE_OLD_RESULT_IX_DISCRIMINATOR, payload);
+      }
       case 'settleBet':
          return new Uint8Array([SETTLE_BET_IX_DISCRIMINATOR]);
       case 'settleParlay':
@@ -477,6 +517,25 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
       }
       case 'crankLiveNetting':
          return new Uint8Array([CRANK_LIVE_NETTING_IX_DISCRIMINATOR]);
+      case 'setNettingRouteFreeze': {
+         const p = getNettingScopeIxPayloadEncoder().encode(ix.data);
+         if (p.length !== NETTING_SCOPE_IX_LEN) {
+            throw new RangeError(`setNettingRouteFreeze payload length ${p.length}`);
+         }
+         const out = new Uint8Array(1 + NETTING_SCOPE_IX_LEN + 1);
+         out[0] = SET_NETTING_ROUTE_FREEZE_IX_DISCRIMINATOR;
+         out.set(p, 1);
+         out[1 + NETTING_SCOPE_IX_LEN] = ix.frozen ? 1 : 0;
+         return out;
+      }
+      case 'migrateBetMode0ToMode1':
+         return new Uint8Array([MIGRATE_BET_MODE0_TO_MODE1_IX_DISCRIMINATOR, ix.fillerIndex & 0xff]);
+      case 'migrateBetMode1ToMode0':
+         return new Uint8Array([MIGRATE_BET_MODE1_TO_MODE0_IX_DISCRIMINATOR, ix.fillerIndex & 0xff]);
+      case 'migrateParlayMode0ToMode1':
+         return new Uint8Array([MIGRATE_PARLAY_MODE0_TO_MODE1_IX_DISCRIMINATOR]);
+      case 'migrateParlayMode1ToMode0':
+         return new Uint8Array([MIGRATE_PARLAY_MODE1_TO_MODE0_IX_DISCRIMINATOR]);
       case 'closeNettingAccount': {
          const p = getNettingScopeIxPayloadEncoder().encode(ix.data);
          if (p.length !== NETTING_SCOPE_IX_LEN) {
@@ -492,18 +551,33 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
          return out;
       }
       case 'setVaultPortfolioMode': {
-         if (ix.portfolioMode !== 0 && ix.portfolioMode !== 1) {
-            throw new RangeError('setVaultPortfolioMode.portfolioMode must be 0 or 1');
+         if (ix.portfolioMode !== 0 && ix.portfolioMode !== 1 && ix.portfolioMode !== 2) {
+            throw new RangeError('setVaultPortfolioMode.portfolioMode must be 0, 1, or 2');
          }
          return new Uint8Array([SET_VAULT_PORTFOLIO_MODE_IX_DISCRIMINATOR, ix.portfolioMode]);
+      }
+      case 'growMode1LogBuf': {
+         const out = new Uint8Array(1 + 4);
+         out[0] = GROW_MODE1_LOG_BUF_IX_DISCRIMINATOR;
+         new DataView(out.buffer).setUint32(1, ix.addBytes, true);
+         return out;
       }
       case 'growActiveBook':
          return concatDiscriminator(
             GROW_ACTIVE_BOOK_IX_DISCRIMINATOR,
             encodeGrowActiveBookIxData(ix.data),
          );
-      case 'compactActiveBook':
-         return new Uint8Array([COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR]);
+      case 'compactActiveBook': {
+         if (ix.maxRows === undefined && ix.maxLegs === undefined) {
+            return new Uint8Array([COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR]);
+         }
+         const out = new Uint8Array(7);
+         const dv = new DataView(out.buffer);
+         out[0] = COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR;
+         dv.setUint16(1, ix.maxRows ?? 0, true);
+         dv.setUint32(3, ix.maxLegs ?? 0, true);
+         return out;
+      }
       case 'closeActiveBook':
          return new Uint8Array([CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR]);
       case 'snapshotPortfolio':
@@ -525,10 +599,35 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
             STEP_VERIFY_TREE_IX_DISCRIMINATOR,
             encodeStepVerifyTreeIxData(ix.ops),
          );
-      case 'finalizeProofSession':
-         return new Uint8Array([FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR]);
+      case 'finalizeProofSession': {
+         if (ix.maxRows === undefined) {
+            return new Uint8Array([FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR]);
+         }
+         const out = new Uint8Array(3);
+         const dv = new DataView(out.buffer);
+         out[0] = FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR;
+         dv.setUint16(1, ix.maxRows, true);
+         return out;
+      }
       case 'abortProofSession':
          return new Uint8Array([ABORT_PROOF_SESSION_IX_DISCRIMINATOR]);
+      case 'stageLogDelta':
+         return concatDiscriminator(
+            STAGE_LOG_DELTA_IX_DISCRIMINATOR,
+            encodeApplyLogDeltaIxData(ix.ops),
+         );
+      case 'commitStagedDeltas': {
+         if (ix.maxOps === undefined) {
+            return new Uint8Array([COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR]);
+         }
+         const out = new Uint8Array(3);
+         const dv = new DataView(out.buffer);
+         out[0] = COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR;
+         dv.setUint16(1, ix.maxOps, true);
+         return out;
+      }
+      case 'abortDeltaStage':
+         return new Uint8Array([ABORT_DELTA_STAGE_IX_DISCRIMINATOR]);
       case 'growProofSession': {
          validateU32Number(ix.addBytes, 'growProofSession.addBytes');
          return concatDiscriminator(
@@ -538,6 +637,23 @@ export function encodeAggregatorInstructionData(ix: AggregatorInstructionData): 
       }
       case 'closeProofSession':
          return new Uint8Array([CLOSE_PROOF_SESSION_IX_DISCRIMINATOR]);
+      case 'emitMode1Log':
+         return concatDiscriminator(EMIT_MODE1_LOG_IX_DISCRIMINATOR, ix.payload);
+      case 'carryCleanIslands':
+         return concatDiscriminator(
+            CARRY_CLEAN_ISLANDS_IX_DISCRIMINATOR,
+            encodeCarryCleanIslandsIxData(ix.data),
+         );
+      case 'cacheLastIsland': {
+         if (ix.slot === undefined) {
+            return new Uint8Array([CACHE_LAST_ISLAND_IX_DISCRIMINATOR]);
+         }
+         const out = new Uint8Array(3);
+         const dv = new DataView(out.buffer);
+         out[0] = CACHE_LAST_ISLAND_IX_DISCRIMINATOR;
+         dv.setUint16(1, ix.slot, true);
+         return out;
+      }
       case 'setMmBlacklist':
          return new Uint8Array([SET_MM_BLACKLIST_IX_DISCRIMINATOR, ix.blacklisted ? 1 : 0]);
       case 'withdrawFromLiabilityAccount': {
@@ -603,6 +719,11 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
          validateLiveRollbackBucketSecs(liveRollbackBucketSecs);
          return { kind: 'setLiveRollbackBucketSecs', liveRollbackBucketSecs };
       }
+      case TRANSFER_AUTHORITY_IX_DISCRIMINATOR:
+         if (rest.length !== 0) {
+            throw new RangeError('transferAuthority: expected no payload');
+         }
+         return { kind: 'transferAuthority' };
       case REGISTER_MM_IX_DISCRIMINATOR:
          if (rest.length !== 0) {
             throw new RangeError('registerMm: expected no payload');
@@ -804,11 +925,42 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
             throw new RangeError('applyResultsToParlay: expected at least one leg index');
          }
          return { kind: 'applyResultsToParlay', legIndices: new Uint8Array(rest) };
-      case CLOSE_OLD_RESULT_IX_DISCRIMINATOR:
-         if (rest.length !== 0) {
-            throw new RangeError('closeOldResult: expected no payload');
+      case CLOSE_OLD_RESULT_IX_DISCRIMINATOR: {
+         const eventIdSize = 11;
+         if (restBytes.length === eventIdSize) {
+            return {
+               kind: 'closeOldResult',
+               target: {
+                  kind: 'eventSeq',
+                  eventId: getEventIdDecoder().decode(restBytes),
+               },
+            };
          }
-         return { kind: 'closeOldResult' };
+         if (restBytes.length === eventIdSize + 1) {
+            return {
+               kind: 'closeOldResult',
+               target: {
+                  kind: 'eventResult',
+                  eventId: getEventIdDecoder().decode(restBytes.subarray(0, eventIdSize)),
+                  period: restBytes[eventIdSize]!,
+               },
+            };
+         }
+         if (restBytes.length === eventIdSize + 11) {
+            const dv = new DataView(restBytes.buffer, restBytes.byteOffset, restBytes.byteLength);
+            return {
+               kind: 'closeOldResult',
+               target: {
+                  kind: 'marketResult',
+                  eventId: getEventIdDecoder().decode(restBytes.subarray(0, eventIdSize)),
+                  player: dv.getBigUint64(eventIdSize, true),
+                  mkt: dv.getUint16(eventIdSize + 8, true),
+                  period: restBytes[eventIdSize + 10]!,
+               },
+            };
+         }
+         throw new RangeError('closeOldResult: expected 11, 12, or 22 bytes');
+      }
       case POST_EVENT_SEQ_IX_DISCRIMINATOR:
          return { kind: 'postEventSeq', data: decodePostEventSeqIxData(restBytes) };
       case SETTLE_BET_IX_DISCRIMINATOR:
@@ -851,6 +1003,37 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
             throw new RangeError('crankLiveNetting: expected empty payload');
          }
          return { kind: 'crankLiveNetting' };
+      case SET_NETTING_ROUTE_FREEZE_IX_DISCRIMINATOR:
+         if (rest.length !== NETTING_SCOPE_IX_LEN + 1 || rest[NETTING_SCOPE_IX_LEN]! > 1) {
+            throw new RangeError(
+               `setNettingRouteFreeze: expected ${NETTING_SCOPE_IX_LEN} bytes + 0|1`,
+            );
+         }
+         return {
+            kind: 'setNettingRouteFreeze',
+            data: getNettingScopeIxPayloadDecoder().decode(restBytes.subarray(0, NETTING_SCOPE_IX_LEN)),
+            frozen: rest[NETTING_SCOPE_IX_LEN] === 1,
+         };
+      case MIGRATE_BET_MODE0_TO_MODE1_IX_DISCRIMINATOR:
+         if (rest.length !== 1) {
+            throw new RangeError('migrateBetMode0ToMode1: expected 1 byte fillerIndex');
+         }
+         return { kind: 'migrateBetMode0ToMode1', fillerIndex: rest[0]! };
+      case MIGRATE_BET_MODE1_TO_MODE0_IX_DISCRIMINATOR:
+         if (rest.length !== 1) {
+            throw new RangeError('migrateBetMode1ToMode0: expected 1 byte fillerIndex');
+         }
+         return { kind: 'migrateBetMode1ToMode0', fillerIndex: rest[0]! };
+      case MIGRATE_PARLAY_MODE0_TO_MODE1_IX_DISCRIMINATOR:
+         if (rest.length !== 0) {
+            throw new RangeError('migrateParlayMode0ToMode1: expected empty payload');
+         }
+         return { kind: 'migrateParlayMode0ToMode1' };
+      case MIGRATE_PARLAY_MODE1_TO_MODE0_IX_DISCRIMINATOR:
+         if (rest.length !== 0) {
+            throw new RangeError('migrateParlayMode1ToMode0: expected empty payload');
+         }
+         return { kind: 'migrateParlayMode1ToMode0' };
       case CLOSE_NETTING_ACCOUNT_IX_DISCRIMINATOR:
          if (rest.length !== NETTING_SCOPE_IX_LEN) {
             throw new RangeError(`closeNettingAccount: expected ${NETTING_SCOPE_IX_LEN} bytes`);
@@ -869,10 +1052,18 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
             approved: rest[ADDRESS_LEN] === 1,
          };
       case SET_VAULT_PORTFOLIO_MODE_IX_DISCRIMINATOR:
-         if (rest.length !== 1 || (rest[0] !== 0 && rest[0] !== 1)) {
-            throw new RangeError('setVaultPortfolioMode: expected 1 byte (0 or 1)');
+         if (rest.length !== 1 || (rest[0] !== 0 && rest[0] !== 1 && rest[0] !== 2)) {
+            throw new RangeError('setVaultPortfolioMode: expected 1 byte (0, 1, or 2)');
          }
-         return { kind: 'setVaultPortfolioMode', portfolioMode: rest[0] as 0 | 1 };
+         return { kind: 'setVaultPortfolioMode', portfolioMode: rest[0] as 0 | 1 | 2 };
+      case GROW_MODE1_LOG_BUF_IX_DISCRIMINATOR:
+         if (rest.length !== 4) {
+            throw new RangeError('growMode1LogBuf: expected 4 bytes');
+         }
+         return {
+            kind: 'growMode1LogBuf',
+            addBytes: new DataView(rest.buffer, rest.byteOffset, rest.byteLength).getUint32(0, true),
+         };
       case GROW_ACTIVE_BOOK_IX_DISCRIMINATOR:
          if (rest.length !== GROW_ACTIVE_BOOK_IX_LEN) {
             throw new RangeError(`growActiveBook: expected ${GROW_ACTIVE_BOOK_IX_LEN} bytes`);
@@ -881,9 +1072,18 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
             kind: 'growActiveBook',
             data: getGrowActiveBookIxDataDecoder().decode(restBytes),
          };
-      case COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR:
-         if (rest.length !== 0) throw new RangeError('compactActiveBook: expected no payload');
-         return { kind: 'compactActiveBook' };
+      case COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR: {
+         if (rest.length === 0) return { kind: 'compactActiveBook' };
+         if (rest.length === 6) {
+            const dv = new DataView(restBytes.buffer, restBytes.byteOffset, restBytes.byteLength);
+            return {
+               kind: 'compactActiveBook',
+               maxRows: dv.getUint16(0, true),
+               maxLegs: dv.getUint32(2, true),
+            };
+         }
+         throw new RangeError('compactActiveBook: expected 0 or 6 bytes');
+      }
       case CLOSE_ACTIVE_BOOK_IX_DISCRIMINATOR:
          if (rest.length !== 0) throw new RangeError('closeActiveBook: expected no payload');
          return { kind: 'closeActiveBook' };
@@ -899,12 +1099,30 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
          return { kind: 'startIsland', data: decodeStartIslandIxData(restBytes) };
       case STEP_VERIFY_TREE_IX_DISCRIMINATOR:
          return { kind: 'stepVerifyTree', ops: decodeStepVerifyTreeIxData(restBytes) };
-      case FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR:
-         if (rest.length !== 0) throw new RangeError('finalizeProofSession: expected no payload');
-         return { kind: 'finalizeProofSession' };
+      case FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR: {
+         if (rest.length === 0) return { kind: 'finalizeProofSession' };
+         if (rest.length === 2) {
+            const dv = new DataView(restBytes.buffer, restBytes.byteOffset, restBytes.byteLength);
+            return { kind: 'finalizeProofSession', maxRows: dv.getUint16(0, true) };
+         }
+         throw new RangeError('finalizeProofSession: expected 0 or 2 bytes');
+      }
       case ABORT_PROOF_SESSION_IX_DISCRIMINATOR:
          if (rest.length !== 0) throw new RangeError('abortProofSession: expected no payload');
          return { kind: 'abortProofSession' };
+      case STAGE_LOG_DELTA_IX_DISCRIMINATOR:
+         return { kind: 'stageLogDelta', ops: decodeApplyLogDeltaIxData(restBytes) };
+      case COMMIT_STAGED_DELTAS_IX_DISCRIMINATOR: {
+         if (rest.length === 0) return { kind: 'commitStagedDeltas' };
+         if (rest.length === 2) {
+            const dv = new DataView(restBytes.buffer, restBytes.byteOffset, restBytes.byteLength);
+            return { kind: 'commitStagedDeltas', maxOps: dv.getUint16(0, true) };
+         }
+         throw new RangeError('commitStagedDeltas: expected 0 or 2 bytes');
+      }
+      case ABORT_DELTA_STAGE_IX_DISCRIMINATOR:
+         if (rest.length !== 0) throw new RangeError('abortDeltaStage: expected no payload');
+         return { kind: 'abortDeltaStage' };
       case GROW_PROOF_SESSION_IX_DISCRIMINATOR:
          if (rest.length !== 4) {
             throw new RangeError('growProofSession: expected 4 bytes');
@@ -913,6 +1131,18 @@ export function decodeAggregatorInstructionData(data: ReadonlyUint8Array): Aggre
       case CLOSE_PROOF_SESSION_IX_DISCRIMINATOR:
          if (rest.length !== 0) throw new RangeError('closeProofSession: expected no payload');
          return { kind: 'closeProofSession' };
+      case EMIT_MODE1_LOG_IX_DISCRIMINATOR:
+         return { kind: 'emitMode1Log', payload: new Uint8Array(rest) };
+      case CARRY_CLEAN_ISLANDS_IX_DISCRIMINATOR:
+         return { kind: 'carryCleanIslands', data: decodeCarryCleanIslandsIxData(restBytes) };
+      case CACHE_LAST_ISLAND_IX_DISCRIMINATOR: {
+         if (rest.length === 0) return { kind: 'cacheLastIsland' };
+         if (rest.length === 2) {
+            const dv = new DataView(restBytes.buffer, restBytes.byteOffset, restBytes.byteLength);
+            return { kind: 'cacheLastIsland', slot: dv.getUint16(0, true) };
+         }
+         throw new RangeError('cacheLastIsland: expected 0 or 2 bytes');
+      }
       case SET_MM_BLACKLIST_IX_DISCRIMINATOR:
          if (rest.length !== 1 || rest[0]! > 1) {
             throw new RangeError('setMmBlacklist: expected 1 byte (0 or 1)');

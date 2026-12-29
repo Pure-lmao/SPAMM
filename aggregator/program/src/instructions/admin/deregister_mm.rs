@@ -106,13 +106,13 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    }
 
    verify_config_pda(our_config_pda, false)?;
+   verify_mm_admin(mm_admin, mm_program, mm_config_pda)?;
    let agg_signed = aggregator_admin.is_signer();
    let mm_signed = mm_admin.is_signer();
    if agg_signed {
       verify_authority(aggregator_admin, our_config_pda)?;
    } else {
       verify_mm_program_executable(mm_program)?;
-      verify_mm_admin(mm_admin, mm_program, mm_config_pda)?;
    }
    if unlikely(!agg_signed && !mm_signed) {
       log!("deregister_mm: aggregator admin or mm admin must sign");

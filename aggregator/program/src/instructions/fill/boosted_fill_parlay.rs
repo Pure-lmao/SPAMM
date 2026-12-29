@@ -1,8 +1,8 @@
 //! Boosted auction fill for a parlay (user pays stake; issuer settles later).
 //!
-//! Accounts: **14** fixed + **7 + 2 × L** MM (`L` = `num_legs`).
+//! Accounts: **15** fixed + **7 + 2 × L** MM (`L` = `num_legs`).
 //!
-//! **Fixed (14)**
+//! **Fixed (15)**
 //! 0. `feepayer` (writable signer)
 //! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
@@ -12,11 +12,12 @@
 //! 6. `boost_pda` (writable) — marked used after a successful fill
 //! 7. `bet_pda` (writable)
 //! 8. `config_pda` (readonly)
-//! 9. `mint` (readonly)
-//! 10. `token_program` (readonly)
-//! 11. `rent_sysvar` (readonly)
-//! 12. `system_program` (readonly)
-//! 13. `clock_sysvar` (readonly)
+//! 9. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 10. `mint` (readonly)
+//! 11. `token_program` (readonly)
+//! 12. `rent_sysvar` (readonly)
+//! 13. `system_program` (readonly)
+//! 14. `clock_sysvar` (readonly)
 //!
 //! **MM (7 + 2 × L)**
 //! 0. `mm_program` (readonly)
@@ -40,18 +41,9 @@ use zeropod::Layout;
 
 use crate::{
    errors::SpammError,
-   state::PromoType,
-   helpers::{
-      assert_boost_parlay, clock_unix_timestamp_u64, decode_and_verify_boost, mark_boost_used,
-      verify_boost_before_fill, verify_clock_sysvar, verify_token_account, verify_token_program,
-   },
-   instructions::{
-      fill_bet::FillBetStake,
-      fill_parlay::decode_and_run_fill_parlay,
-   },
-   state::{
-      split_promo_id_prefix, FillParlayIxHeader, FILL_PARLAY_IX_HEADER_LEN,
-   },
+   helpers::{assert_boost_parlay, mark_boost_used, prepare_boost_fill, verify_self_program},
+   instructions::{fill_bet::FillBetStake, fill_parlay::decode_and_run_fill_parlay},
+   state::{FILL_PARLAY_IX_HEADER_LEN, FillParlayIxHeader, PromoType, split_promo_id_prefix},
 };
 
 pub const BOOSTED_FILL_PARLAY_IX_DISCRIMINATOR: u8 = 31;
@@ -68,6 +60,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       boost_pda,
       bet_pda,
       config_pda,
+      aggregator_program,
       mint,
       token_program,
       rent_sysvar,
@@ -78,36 +71,32 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       log!("boosted_fill_parlay: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
+   verify_self_program(aggregator_program)?;
 
    let (boost_id, ix_body) = split_promo_id_prefix(data, SpammError::InvalidBoost)?;
    if ix_body.len() < FILL_PARLAY_IX_HEADER_LEN {
       return Err(ProgramError::InvalidInstructionData);
    }
-   // SAFETY: header length checked above.
-   let fill_parlay_header_view = unsafe {
-      FillParlayIxHeader::view_unchecked(&ix_body[..FILL_PARLAY_IX_HEADER_LEN])
-   };
+   let fill_parlay_header_view = FillParlayIxHeader::view(
+      &ix_body[..FILL_PARLAY_IX_HEADER_LEN],
+   )
+   .map_err(|_| ProgramError::InvalidInstructionData)?;
    let amount = fill_parlay_header_view.amount();
    let num_legs = fill_parlay_header_view.num_legs();
-   verify_token_program(token_program)?;
-   verify_clock_sysvar(clock_sysvar)?;
-   let boost = decode_and_verify_boost(
+   let boost = prepare_boost_fill(
       boost_pda,
       issuer_pda,
+      issuer_ata,
+      user,
+      mint,
+      token_program,
+      clock_sysvar,
       boost_id,
-      mint.address(),
-   )?;
-   verify_token_account(true, issuer_ata, issuer_pda, mint, token_program, true)?;
-   let now = clock_unix_timestamp_u64(clock_sysvar)?;
-   verify_boost_before_fill(
-      &boost,
-      user.address(),
       amount,
       num_legs,
       &[],
-      now,
    )?;
-   decode_and_run_fill_parlay(
+   let filled_odds_scaled = decode_and_run_fill_parlay(
       feepayer,
       frontend,
       user,
@@ -127,8 +116,9 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          promo_type: PromoType::Boost,
          promo_account: *boost_pda.address(),
          freebet: None,
+         boost: Some(&boost),
       },
    )?;
-   assert_boost_parlay(bet_pda, &boost)?;
+   assert_boost_parlay(bet_pda, &boost, filled_odds_scaled)?;
    mark_boost_used(boost_pda)
 }

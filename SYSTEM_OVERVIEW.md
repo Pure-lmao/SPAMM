@@ -1,138 +1,144 @@
-# SPAMM — system overview (for agents)
+# SPAMM — System Overview (for Contributors & AI Agents)
 
-Agent-oriented map of how the **aggregator** and **SPAMMs** fit together. Prefer this over reading the whole repo first.
+High-level architectural map of how the **SPAMM Aggregator**, **SPAMM Market Makers**, **TypeScript SDK**, **Mode 1 Prover**, and **Lean 4 Proofs** fit together. Read this first before diving into individual files.
 
 | Doc | Use for |
 | --- | --- |
-| [`README.md`](README.md) | Instruction account tables, `MUST` SPAMM contract, full flows, errors |
-| [`id-system.md`](id-system.md) | `mkt` / period / side encoding |
+| [`README.md`](README.md) | Landing page, roles, quickstart, build & test commands |
+| [`docs/index.md`](docs/index.md) | Full reference & tutorial hub |
+| [`docs/reference/mm-cpi-spec.md`](docs/reference/mm-cpi-spec.md) | `MUST` SPAMM MM CPI contract (discriminators `100..=150`) |
+| [`docs/reference/instructions.md`](docs/reference/instructions.md) | All 87 aggregator instruction account tables & wire payloads |
+| [`docs/reference/accounts.md`](docs/reference/accounts.md) | Exact PDA byte layouts & sizes |
+| [`docs/reference/mode1-wire-spec.md`](docs/reference/mode1-wire-spec.md) | `NV1L` v2, `NRB1` ring buffer, `DeltaOp`, `TreeOp` wire spec |
+| [`Netting-Explainer.md`](Netting-Explainer.md) | Solvency mental model, Mode 0/1/2 mechanics, custom solver guide |
+| [`portfolio_prover/README.md`](portfolio_prover/README.md) | Standalone Mode 1 prover architecture & extension guide |
+| [`docs/reference/id-system.md`](docs/reference/id-system.md) | `EventId` / `MarketId` / `mkt` / period / side encoding |
 | [`Why-SPAMMs.md`](Why-SPAMMs.md) | Product motivation |
-| This file | Mental model, repo map, where code lives, caps, disc ranges |
 
-**Out of scope:** UI, API internals, example MM pricing math.
-
-Programs are **Pinocchio** (`no_std`), not Anchor. Clients use **`@solana/kit`**, not `@solana/web3.js`.
+Programs are **Pinocchio** (`no_std`), not Anchor. TypeScript clients use **`@solana/kit`**, never `@solana/web3.js`.
 
 ---
 
-## Idea
+## Core Idea
 
-SPAMMs are Solana programs that **quote sports bets**. The **aggregator** routes fills, holds **MM liability** (encumbrance PDA → liability ATA), and settles. Each `MarketId` embeds a **market operator** who posts write-once **Result PDAs** (`EventResultPda` for score-derived markets, `MarketResultPda` for player props/non-score markets); aggregator config `authority` is fallback only. Tickets are evaluated deterministically against those Result PDAs on settle.
+SPAMMs are Solana programs that **quote sports bets**. The **aggregator** routes fills, custodies **MM liability** (encumbrance PDA → liability ATA), verifies netting proofs, and settles. Each `MarketId` embeds a **market operator** who posts write-once **Result PDAs** (`EventResultPda` for score/fight-derived markets, `MarketResultPda` for player props/non-score markets) and append-only `EventSeqPda` live cutoffs; aggregator config `authority` is fallback only. Tickets evaluate deterministically against those Result PDAs on settle.
 
 | Path | Competition | Authenticity |
 | --- | --- | --- |
 | **Auction** | Re-`get_quote` on-chain; fill best odds first (singles ≤5 MMs; parlays **1** MM) | Quote **return data** from `get_quote`; aggregator re-quotes at fill |
-| **RFQ** | Off-chain signed firm quote; one MM | **ed25519** vs on-chain `rfq_signer` + per-offer **`maker_salt`** consumed into `mm_info` |
+| **RFQ** | Off-chain signed firm quote; one MM (singles, parlays, **negated parlays**, cashouts) | **ed25519** vs on-chain `rfq_signer` + per-offer **`maker_salt`** consumed into `mm_info` |
 
-Also: **cashout** (novate a stake slice to a filling MM), **freebets** (issuer ATA funds stake; profit to user / stake back to issuer on win), **boosts** (user pays stake; issuer ATA pays extra profit on a win). Outer fill/quote txs may pass a **`frontend`** account for platform identity: if it signed the outer tx its address is CPI'd to the SPAMM, otherwise the system program is passed as a placeholder. Never with the signer bit.
+Also: **negated parlays** (`is_negated = true`, bettor wins if *any* leg loses; any void/push/cancel/half/rollback voids to stake; routes straight to Mode 1 in Mode 1/2 vaults), **cashout** (novate a stake slice to a filling MM, with instant pregame self-fill unwind), **freebets** (issuer ATA funds stake; profit to user / stake back to issuer on win), and **boosts** (user pays stake; issuer ATA pays extra profit on a win).
 
----
-
-## Mental model
-
-User stake and MM profit collateral → filling MM’s **liability ATA** (authority = aggregator **encumbrance PDA**); the pooled stake counts toward the reserve, so the MM only tops up the shortfall, and encumbrance is measured in total payout (stake + profit). Winners and refunds are paid from that ATA; a losing settle moves no tokens. Token accounts owned by a program PDA must be that owner’s canonical ATA. Each `(mm, mint)` vault selects either **Mode 0** (instant per-event/period `FixedScorelineGrid`, `Dynamic2DStaircase`, or `Separate1DStaircases` for singles & SGPs) or **Mode 1** (whole-portfolio streaming DFS proofs over `ActiveBookRowsPda` + `ActiveBookLegsPda` + `ProofSessionPda` covering multi-game parlays, SGPs, and singles). Operator posts immutable Result PDAs (plus live-only `rollback_bet`); **anyone** applies parlay results and settles. API publishes ids / live snapshots and RFQ fan-out — **no funds**.
+Outer fill/quote transactions may pass a **`frontend`** account with two intentional modes:
+1. **Unsigned (`!is_signer`):** Vanity frontend bet tagging/tracking on `BetAccountHeader.frontend` / `ParlayBetAccountHeader.frontend` — lets any frontend tag bets for attribution/tracking even when it does not act as `feepayer`. The aggregator passes `SYSTEM_ID` as the placeholder to MM CPIs so unsigned frontends cannot spoof partner signals to MMs.
+2. **Signed (`is_signer`):** Authenticated server-signer signal forwarded to MMs in quote/fill CPIs, allowing MMs to identify partner frontends and optionally offer more favourable pricing/flow under a commercial arrangement.
 
 ---
 
-## Repo map
+## Mental Model
+
+User stake and MM profit collateral pool in the filling MM's **liability ATA** (authority = aggregator **encumbrance PDA**). Because the stake is already in the vault, the MM only tops up the shortfall, and encumbrance is measured in total payout (`stake + profit`). Winners and refunds are paid from that ATA; a losing settle moves no tokens and reduces encumbrance by `0` (preserving settlement-order solvency). Token accounts owned by a program PDA must be that owner's canonical ATA.
+
+Each `(mm, mint)` vault selects one of **three** netting modes (`portfolio_mode`):
+- **Mode 0 (`PORTFOLIO_MODE_GRIDS = 0`):** Instant per-`(event, period)` `FixedScorelineGrid`, `Dynamic2DStaircase`, `Separate1DStaircases`, or `FightGrid` for singles & SGPs (zero off-chain infra).
+- **Mode 1 (`PORTFOLIO_MODE_STREAMING = 1`):** Whole-portfolio streaming DFS proofs over `ActiveBookRowsPda` + `ActiveBookLegsPda` + `ProofSessionPda` covering multi-game parlays, negated parlays, SGPs, props, and singles, with optional `NRB1` ring buffer on `MmEncumbrancePda`, incremental island caching (`rows_hash`), and 1.4M CU-safe chunking.
+- **Mode 2 (`PORTFOLIO_MODE_HYBRID = 2`):** Per-ticket routing (`encumbrance_mode0 + encumbrance_mode1`). Eligible singles/SGPs enter Mode 0 immediately unless the game's `NettingPda` has `route_new_to_mode1 = 1` (`set_netting_route_freeze`); multi-game parlays, negated parlays, and frozen games route to Mode 1. Existing tickets can migrate live between Mode 0 and Mode 1 via `migrate_{bet,parlay}_mode{0_to_1,1_to_0}` (`156–159`).
+
+---
+
+## Repo Map
 
 | Path | Role |
 | --- | --- |
 | `aggregator/program` | Aggregator. Router: `lib.rs` → `instructions/mod.rs`. Thematic `instructions/{admin,cashout,fill,grading,netting,portfolio,promo,proxy,settle}/` and `state/{core,grading,ix,mm_cpi,netting,promo,tickets}/`. Shared: `helpers/`. |
-| `aggregator/sdk/ts` | Kit SDK: codecs, ix builders, PDAs, RFQ builders, errors |
-| `aggregator/client` | Dev scripts only — not the protocol |
-| `formal/Solvency.lean` | Standalone Lean 4 formal solvency proofs (Mode 0, Mode 1 DFS, async catch-up, settlement-order) |
-| `market_maker/program` | Legacy example SPAMM (prefer templates for new work) |
-| `template_market_maker_pinocchio/` | Clean Pinocchio SPAMM template + SDK |
+| `aggregator/sdk/ts` | `@solana/kit` SDK: codecs, ix builders, PDAs, RFQ builders/verifiers, account readers, errors |
+| `portfolio_prover/` | Standalone Rust Mode 1 prover (`spamm-prover`): `NRB1` + `emit_mode1_log` indexer, `BookMirror`, island solver (`LeafGridChunk`, island caching), CU/wire tx packer |
+| `formal/Solvency.lean` | Standalone Lean 4 formal solvency proofs (Mode 0, Mode 1 DFS, `#2A` catch-up, Mode 2 migration, cached islands `rows_hash`, half-atom rounding, settlement order) |
+| `template_market_maker_rfq/` | RFQ-only Pinocchio SPAMM template + TS SDK |
+| `template_market_maker_pinocchio/` | Clean Pinocchio SPAMM template + TS SDK (recommended for new MMs) |
 | `template_market_maker_anchor/` | Anchor port of the template (heavier CU; illustrative) |
-| `api/` | Catalog, live `EventGameState`+sequence, RFQ hub |
-| `.agents/rules/mollusk-tests.md` | How to build-sbf + run Mollusk tests |
+| `market_maker/program` | Legacy example SPAMM used by Mollusk tests |
+| `docs/` | Protocol reference specs (`docs/reference/`) and tutorials (`docs/tutorials/`) |
+| `.agents/rules/mollusk-tests.md` | How to `cargo build-sbf` and run Mollusk tests |
 
 ---
 
-## Actors (trust in one line)
+## Actors (Trust in One Line)
 
 | Actor | Trust |
 | --- | --- |
-| Aggregator authority | Pause, blacklist/unblacklist MMs, deregister, grade fallback, admin tooling |
-| Market operator | Honest grades on markets bearing their pubkey in `MarketId` |
-| MM admin / `rfq_signer` | Odds quality / firm RFQ — **not** custody of user stake |
-| Feepayer | Rent for bet PDA/ATA; returned on close |
+| Aggregator authority | Pause, blacklist/unblacklist MMs, deregister, approve netting operators, grade/rollback fallback (no on-chain delinquency timelock) |
+| Market operator | Honest grades and live `EventSeqPda` cutoffs on markets bearing their pubkey in `MarketId` |
+| MM admin / `rfq_signer` | Odds quality / firm RFQ — **not** custody of user stake; Mode 1 prover is completely untrusted |
+| Feepayer | Rent for bet/cashout PDAs; returned on close |
 | Promo issuer | Funds freebet stake at fill and boost profit at a winning settle; optional MM + operator whitelists |
 
-**Re-quote at fill time** makes spoofing build-time auction quotes pointless. RFQ parlays trust the **signed message** (no per-leg PDAs). Each market settles in the classic SPL `mint` on its `MarketId` (1–10 decimals). `RFQ_NETWORK_DOMAIN` is **baked** (`constants.rs`). Program id: `yanoV1SiWVpRFErBBGZiYp6LeRPM1X4CrfFKQZ1DU7k`.
+**Re-quote at fill time** makes spoofing build-time auction quotes pointless. RFQ parlays trust the **signed message** (no per-leg PDAs). Each market settles in the classic SPL `mint` on its `MarketId` (1–10 decimals). `RFQ_NETWORK_DOMAIN` is baked in `constants.rs`. Program ID: `yanoV1SiWVpRFErBBGZiYp6LeRPM1X4CrfFKQZ1DU7k`.
 
 ---
 
-## Identifiers (sketch — details in README / `id-system.md`)
+## Identifiers (Sketch — Details in [`docs/reference/id-system.md`](docs/reference/id-system.md))
 
-- **`EventId`**: `event:u64` + `league:u16` + `sport:u8` (`Sport` in `state/ids.rs`).
-- **`MarketId`**: `EventId` + `player` + `mkt` + `period` + `is_pregame` + **`operator`** + **`mint`**. Market-data PDA seeds are body, operator, mint. Minimum stake or filler slice is `10^(decimals − 1)`. Parlay legs must share that mint.
-- **Event state** (MM PDA `["event_state", event_id]`): `sequence` 0=uninit, **1=pregame**, **≥2=live** + 8-byte `EventGameState`. Auction/RFQ singles must match fill snapshot or the MM is skipped/fails.
-- **Odds**: `ODDS_SCALE = 10_000`. Profit = `amount * (odds − scale) / scale`. Parlay ticket odds = product of **positive** leg odds; `0` leg odds = same-event companion (SGP).
-- **`bet_id`**: user `u64`. Seeds `["bet"|"parlay", user, bet_id_le]`.
+- **`EventId`**: `event: u64` + `league: u16` + `sport: u8` (`Sport` in `state/ids.rs`, 11 B).
+- **`MarketId`**: `EventId` + `player: u64` + `mkt: u16` + `period: u8` + **`operator: Address`** + **`mint: Address`** (86 B). Market-data PDA seeds are `body (22 B), operator, mint`. Minimum stake/filler slice is `10^(decimals - 1)`. Parlay legs must share one mint.
+- **Event state** (MM PDA `["event_state", event_id]`): `sequence: u16` (`0` = uninit, `1` = pregame, `≥2` = live) + 8-byte `EventGameState`.
+- **Odds**: `ODDS_SCALE = 10_000`. Profit = `amount * (odds - scale) / scale`. Standard parlay ticket odds = product of **positive** leg odds (`0` = SGP companion). Negated parlays enforce `leg.odds_scaled == 0` on all legs.
+- **`bet_id`**: user `u64`. Seeds `["bet" | "parlay", user, bet_id_le]`.
 
 ---
 
-## Accounts at a glance
+## Accounts at a Glance
 
-**Aggregator-owned** (discs **0–99**): config `["config"]` (1,067B; `live_cashout_delay`, `live_rollback_bucket_secs`, up to 32 approved netting operators), mm_list, bet/parlay (`BetAccountHeader`/`CashoutAccountHeader` carry `u64` `timestamp`/`rollback_deadline` + `mode0_live_cranked`; `ParlayBetAccountHeader` carries `netting_mode_flags` + `netted_grid_profit`), encumbrance `["encumbrance", mm, mint]` (191B; `encumbrance`, `open_cashout_tickets`, `portfolio_mode`, Mode 1 rolling `seq`/`log_hash`/`open_total_payout`/`cum_payout_added`/`cum_payouts_paid` + snapshot/verified checkpoints), liability ATA, Mode 0 netting `["netting", mm, event, period, operator, mint]` (disc `6`; Kind `1` 83-cell `FixedScorelineGrid`, Kind `2` `Dynamic2DStaircase`, Kind `3` `Separate1DStaircases`, Kind `4` `FightGrid`), cashout escrow / cashout / cashout-parlay, **MM info** `["mm_info", mm]` (disc `13`), promo issuer / freebet / boost (`10–12`), **EventResultPda** `["event_result", operator, event, period]` (disc `14`, 15B), **MarketResultPda** `["market_result", operator, event, player_le, mkt_le, period]` (disc `15`, 12B), **EventSeqPda** `["event_seq", operator, event]` (disc `16`, append-only `(seq: u16, max_valid_ts: u64)` cutoffs), Mode 1 **ActiveBookRowsPda** `["active_book_rows", mm, mint]` (disc `17`), **ActiveBookLegsPda** `["active_book_legs", mm, mint]` (disc `18`), **ProofSessionPda** `["proof_session", mm, mint]` (disc `19`), **DeltaStagePda** `["delta_stage", mm, mint]` (disc `20`). Full table: README “Accounts at a Glance”.
+**Aggregator-owned** (discs **0–99**; full layouts in [`docs/reference/accounts.md`](docs/reference/accounts.md)):
+- `config` `["config"]` (disc `4`, 1,067 B): `live_cashout_delay`, `live_rollback_bucket_secs`, up to 32 approved netting operators.
+- `mm_list` `["mm_list"]` (disc `3`), `mm_info` `["mm_info", mm]` (disc `13`, **356 B**: 36 B header w/ `mm_program: Address` + 20 × 16 B `RfqRegisterLine` with `u64` expiry/salt).
+- `mm_encumbrance` `["encumbrance", mm, mint]` (disc `5`, **271 B** w/ `mm_token_account` + `mm_liability_ata` + optional trailing `NRB1` ring buffer at `271..307`): `encumbrance_mode0`, `encumbrance_mode1`, `open_cashout_tickets`, `portfolio_mode` (`0`/`1`/`2`), Mode 1 rolling `seq` / `log_hash` / `open_total_payout_mode1` / `cum_payout_added` / `cum_payouts_paid` / `post_snap_unverified_loss_released` + snapshot & `verified_seq` checkpoints (`u64` timestamps).
+- `bet` (disc `1`, header **272 B** + `BetFiller` 61 B each w/ `netting_route` + `mode1_fill_seq`), `parlay` (disc `2`, header **232 B** w/ `is_negated` + `mode1_fill_seq` + `has_live_escrow`), `cashout_escrow` (disc `7`, **211 B** w/ `escrow_ata`), `cashout` (disc `8`, header **265 B**), `cashout_parlay` (disc `9`, header **215 B** w/ `has_live_escrow`).
+- Mode 0 `netting` `["netting", mm, event, period, operator, mint]` (disc `6`, 24 B `NettingCommonHeader` w/ `route_new_to_mode1`: Kind `1` `FixedScorelineGrid`, Kind `2` `Dynamic2DStaircase`, Kind `3` `Separate1DStaircases`, Kind `4` `FightGrid`).
+- Promo `promo_issuer` (`10`), `freebet` (`11`), `boost` (`12`).
+- Grading: `event_result` (`14`, 15 B), `market_result` (`15`, 12 B), `event_seq` (`16`, 12 B header + 10 B entries).
+- Mode 1: `active_book_rows` (`17`, **7,261 B** header = 1,117 B prefix w/ `operators[32]` + 128 × 48 B `CachedIsland` w/ `rows_hash`, plus 64 B `BookRow`s), `active_book_legs` (`18`, 2 B + 36 B `BookLeg`s w/ `u64` `rollback_deadline`), `proof_session` (`19`, **9,960 + 2×rows** persistent PDA, 48 × 184 B `StackFrame`s), `delta_stage` (`20`, **1,152 + ops_len**).
 
-**MM-owned** (discs **≥100**): config `["config"]` (`admin`, `rfq_signer`), event state `104`, market data `100` (`["market_data", body, operator, mint]`), MM collateral ATA (one per mint, `create_token_account`).
+**MM-owned** (discs **≥100**): `config` `["config"]` (`admin`, `rfq_signer`), `event_state` (`104`), `market_data` (`100`, `["market_data", body, operator, mint]`), MM collateral ATA (one per mint).
 
 | Cap | Value |
 | --- | --- |
 | Auction MMs / cashout auction MMs | 5 |
 | Quote proxy MMs | ≤20 (return-data limited) |
-| Auction parlay legs | 20 |
-| RFQ parlay legs | 40 |
+| Auction parlay legs / RFQ parlay legs | 20 / 40 |
 | `mm_info` RFQ salt slots per MM | 20 |
-| Promo whitelist MMs / operators | 10 / 5 (`0` = any); freebets and boosts |
+| Promo whitelist MMs / operators | 10 / 5 (`0` = any) |
+| Mode 1 active book rows / operators / cached islands | 65,535 (`MAX_BOOK_ROWS`) / 32 / 128 |
 
 ---
 
-## Flows (what happens, not account metas)
+## Flows (Concise)
 
-**Auction single** → simulate proxies optional → `fill_bet` (re-quote → sort → `fill_bet_quote` CPI → stake in → Mode 0 grid/staircase or Mode 1 log append) → `post_event_result` / `post_market_result` → `settle_bet` (evaluates Result PDA on settle).
-
-**Auction parlay** → same with `fill_parlay` / one MM / optional Mode 0 SGP `mm_netting_pda` or Mode 1 log append / legs 2..=20 → `post_*_result` → either `settle_parlay` early-loss fast path (1 losing leg Result PDA) or `apply_results_to_parlay` + `settle_parlay`.
-
-**RFQ** → `register_mm` creates `mm_info` (`blacklisted = 1` until authority clears via `set_mm_blacklist`) → `rfq_signer` + `/ws/mm` hello → `POST /api/rfq` → signed quote (`maker_salt` unique per offer) → `fill_rfq_*` checks `!blacklisted`, consumes salt into `mm_info` (dup → `RfqMakerIdAlreadyUsed`; full → `RfqRegisterFull`) then CPIs the MM (signed by `mm_info`). Domain byte + kind `1`–`4` in `state/rfq_message.rs`. Open-quote signature covers `max_stake` (+ `maker_salt`), **not** fill `amount`. RFQ parlay: **no** per-leg PDAs.
-
-**Cashout** → novate slice to `["cashout"|"cashout_parlay", filling_mm, cashout_id]`. Auction `90`/`91`, RFQ `92`/`93` (RFQ also consumes `maker_salt`); each MM slice includes `mm_netting_pda`. Payment = free liability first, then MM `amount_to_send` remainder. **Self-fill netting**: pregame self-fills unwind immediately (Mode 0 `NettingPda` grid/SGP, Mode 1 `NV1L REMOVE` with `min(next_enc, next_open)` cap, or unnetted drop), apply the freed `mm_liability_token_account` balance (auction `90` runs MM CPI first before committing unwind), and burn the self-filled slice (skipping `CashoutAccount`/`CashoutParlayAccount` on full self-fill, or zeroing the slot in place on multi-filler singles). Live self-fills defer the identical unwind into the 16-account `claim_cashout_escrow` (`94`, writable `cashout_pda` + `mm_encumbrance_pda` + `mm_netting_pda`) once `config.live_cashout_delay` clears, keeping `revert_cashout` unchanged on rollback. Opening a non-burned cashout increments the filling MM’s `open_cashout_tickets`; settle, revert, and full self-fill claim decrement it. **Freebets and boosts cannot cash out.** Settle cashouts pay filling MM **liability ATA**.
-
-**Freebet** → issuer ATA funds stake (`freebet_fill_*` `20–23`: `freebet_id` prefix + fill body; RFQ sig still **unprefixed**). The ticket stores that freebet PDA in `promo_account`. All-or-nothing amount. Settle `112`/`113` matches that PDA: leftovers → issuer; profit → user; reinstate on void/half.
-
-**Boost** → user pays stake (`boosted_fill_*` `30–33`: `boost_id` prefix + fill body). The ticket stores that boost PDA in `promo_account`. The auction must fill the requested amount. Issuer ATA is checked at fill and pays `actual_profit * boost_bps / 10_000` at a winning settle (`114`/`115`). Settle checks `issuer_auth` the same way as a freebet, and rent returns there. `actual_profit` is the liability payment, including a single `HalfWon` and a parlay `ModifiedWin`. `10_000` = 100% of that profit; any non-zero `boost_bps` is accepted. Void reinstates.
-
-**Grading & Rollbacks** → Write-once `EventResultPda` (`102`, score-derived markets; Soccer `mkt 0` routes to `MarketResultPda`) and `MarketResultPda` (`103`, player props / non-score markets), plus append-only `EventSeqPda` (`107`, sorted `(seq: u16, max_valid_ts: u64)` cutoffs checked at settle — live bets with `timestamp > max_valid_ts` or skipped `seq` fail with `BetOutsideValidSeqRange` until rolled back). Live-only `rollback_bet` (`104`; `authority`, `config`, ticket, `clock`, then a `(mm_program, mm_encumbrance, mm_liability[, mm_netting])` group per active filler) marks a live single or live parlay leg `RolledBack` (`ModifiedWin` continuation). Live fills stamp a bucketed `u64` `rollback_deadline = ((now / bucket) + 2) * bucket` (`config.live_rollback_bucket_secs`, default 300s, set via `8`). Mode 1 rollbacks emit an atomic `LOG_OP_ROLLBACK` (`3`, `NV1L` v2) re-keying the ticket to `rollback_deadline = u64::MAX` (zero bump on-time; late rollbacks also bump encumbrance & `cum_payout_added`, with any shortfall pulled from MM collateral ATA on `finalize_proof_session`). Late Mode 0 rollbacks on cranked tickets (`mode0_live_cranked = true`) pass the 4-account stride with `mm_netting_pda`, restore the live reserve, bump encumbrance, and require `liability >= new encumbrance` (`LateRollbackInsufficientBuffer`). `apply_results_to_parlay` (`105`) permissionlessly stamps Result PDAs onto parlays. `close_old_result` (`106`) lets `config.authority` reclaim rent from `EventResultPda`, `MarketResultPda`, or `EventSeqPda` after `RESULT_PDA_HOLD_OPEN_HOURS` (72h).
-
-**Netting (Mode 0 & Mode 1)** → Requires operator on `config.netting_operators` (`134`). **Mode 0** (`portfolio_mode = 0`): instant per-`(event, period)` `FixedScorelineGrid`, `Dynamic2DStaircase` (add-on-first-bet), `Separate1DStaircases`, or `FightGrid` covering singles & same-game SGPs in total-payout cells, with `event_cancelled_payout` in the header (effective peak `max(grid, cancel)`; live SGPs reserve `stake + p_mod` unnetted). Live Mode 0 singles reserve `2 * stake` in `Lost` and `HalfLost` cells until `now > rollback_deadline`, when permissionless `crank_live_netting` (`131`) drops the live rollback reserve, reduces encumbrance, and sets `mode0_live_cranked = true` (leaving `rollback_deadline` intact for any Mode 1 co-fillers). **Mode 1** (`portfolio_mode = 1`): fills/settles/rollbacks append a rolling SHA-256 `log_hash` and unconditionally emit `NV1L` v2 `sol_log_data` records (`ADD`/`REMOVE`/`ROLLBACK`); fills reserve `stake + reserved_profit` and settles decrement encumbrance only by the actual payout (`0` on losses). Standalone prover (`portfolio_prover/` / `spamm-prover`) hydrates `BookMirror` from on-chain PDAs, indexes `NV1L` deltas, replays (`140–141`, or multi-tx staged `147–149`; ops `0..=4` including `ROLLBACK_EXISTING`/`ROLLBACK_NEW`) into `ActiveBookRows/Legs` (`136–138`), and proves worst-case liability via chunked DFS (`142–146`: `SplitMarket`, `LeafSum`, `LeafCliques`, `LeafEventGrid`, `LeafEventStaircase`, `LeafFightGrid`; `full`/`mod`/`stake_only` masks; live legs stay reserved until their rollback deadline) with async catch-up and shortfall pull on `finalize_proof_session` (`145`). Realistic 60-game weekend: MM-funded collateral down 81–87%. Details: README “Liability Netting”.
+- **Auction / RFQ Fills & Settles:** Fills pass `aggregator_program` (for self-CPI `emit_mode1_log` `153`, immune to 10 KB `logMessages` truncation). Live fills stamp bucketed `u64` `rollback_deadline = ((now / bucket) + 2) * bucket`. Settling a live ticket checks `EventSeqPda` (`BetOutsideValidSeqRange` if invalid until rolled back). Mode 1 settles with `fill_seq <= verified_seq` release `0` on loss; pre-verification (`fill_seq > verified_seq`) losses release `stake + reserved_profit` via `#2A` (`post_snap_unverified_loss_released`).
+- **Cashout & Self-Fill Netting:** Novates a slice to `["cashout"|"cashout_parlay", filling_mm, cashout_id]`. Pregame self-fills unwind immediately and burn the self-filled slice; live self-fills defer unwind into `claim_cashout_escrow` (`94`, + optional `event_seq_pdas`) after `live_cashout_delay`. Freebets and boosts cannot cash out.
+- **Mode 1 Proving & CU Safety:** `snapshot_portfolio` (`140`) → `apply_log_delta` (`141`) or staged `stage_log_delta`/`commit_staged_deltas` (`147`/`148`, ops `0..=4`) → `grow_proof_session` (`151`) → `start_proof_session` (`142`) → `carry_clean_islands` (`154`, verifies `sha256(rows) == cached.rows_hash`) + `start_island` (`143`) + `step_verify_tree` (`144`, ops `0..=6` including `LeafGridChunk` for 1.4M CU-safe cell chunking) + `cache_last_island` (`155`) → chunked `finalize_proof_session` (`145`, 15 accounts, optional `max_rows`, pulls any post-rollback collateral shortfall) → chunked `compact_active_book` (`137`, optional `max_rows` + `max_legs`).
+- **Vault Closure (`close_mm_mint_vault` `5`):** Requires 17 accounts; verifies all 4 vault-associated Mode 1 PDAs (`active_book_rows`, `active_book_legs`, `proof_session`, `delta_stage`) are closed or closes them if idle/unlocked, refunding rent to `mm_admin`.
 
 ---
 
-## Discriminators (ranges)
+## Discriminators (87 Aggregator Instructions: 85 Non-Devnet + 2 Devnet-Only)
 
-**Aggregator:** `0–8` admin/register/vaults/blacklist/cashout-delay/rollback-bucket · `10–13` fills · `20–23` freebet fills · `30–33` boosted fills · `90–95` cashout · `102–107` Result PDAs / rollback / parlay apply / EventSeq · `110–115` settle · `130–131, 133` Mode 0 netting & live crank · `134–138` operator whitelist / portfolio mode / active book · `140–149` Mode 1 streaming proofs & staged deltas · `150` withdraw liability · `160–168` promo issuer · `200–204` proxies · `220` message · `250–251` migrations · `254–255` devnet admin.
-
-**MM:** `100–102` init/signer/ATA · `110–114` event/market · `120–123` auction quote/fill · `130–131` RFQ fill · `140–145` cashout quote/fill · `150` withdraw · `254–255` admin. Quote CPIs **must never error** — return `(0,0)` / `max_payment=0`.
-
-Full names: README tables.
+- **Aggregator:** `0–9` admin/register/vaults/blacklist/cashout-delay/rollback-bucket/transfer-authority · `10–13` fills · `20–23` freebet fills · `30–33` boosted fills · `90–95` cashout · `102–107` Result PDAs / rollback / parlay apply / EventSeq · `110–115` settle · `130–133` Mode 0 netting, live crank & route freeze · `134–139` operator whitelist, portfolio mode, active book & `NRB1` log buf · `140–149` Mode 1 streaming proofs & staged deltas · `150` withdraw liability · `151–152` grow/close proof session · `153` `emit_mode1_log` self-CPI · `154–155` incremental island caching · `156–159` Mode 0 ↔ Mode 1 ticket migration · `160–168` promo issuer · `200–204` proxies · `220` message · `254–255` devnet-only admin.
+- **MM:** `100–102` init/signer/ATA · `110–114` event/market · `120–123` auction quote/fill · `130–131` RFQ fill · `140–145` cashout quote/fill · `150` withdraw. Quote CPIs **must never error** — return `(0, 0)` / `max_payment = 0`.
 
 ---
 
-## Where to change code
+## Where to Change Code
 
 | Task | Start |
 | --- | --- |
 | Fill / settle / cashout / promo math | `instructions/{fill,settle,cashout,promo}/`, `helpers/{fill,cashout,freebet,boost}_helpers.rs`, `state/{tickets,promo}/` |
-| Result PDAs / grading / rollbacks | `instructions/grading/`, `state/grading/{account_result,ix_result}.rs` |
-| Mode 0 grids/staircases & Mode 1 proofs | `instructions/{netting,portfolio}/`, `state/netting/{account_netting,netting_grids,account_portfolio,portfolio_verifier,ix_netting,ix_portfolio}.rs`, `portfolio_prover/` |
-| Ids / sides / netting eligibility | `state/ids.rs`, `id-system.md`, `state/ix/ix_common.rs` |
-| User ix wire | `state/ix/ix_*.rs` |
-| RFQ bytes / salts / `mm_info` | `state/mm_cpi/rfq_message.rs`, `state/core/account_mm_info.rs`, `sdk/ts/src/rfq.ts` |
-| New aggregator ix | `instructions/mod.rs` + `state/*/ix_*.rs` + SDK |
-| New SPAMM | README framework + `template_market_maker_pinocchio/` (or Anchor twin) |
-| Client txs | `aggregator/sdk/ts` only |
+| Result PDAs / grading / rollbacks | `instructions/grading/`, `state/grading/{account_result,account_event_seq,ix_result}.rs` |
+| Mode 0 grids/staircases, Mode 2 migration & Mode 1 proofs | `instructions/{netting,portfolio}/`, `state/netting/{account_netting,netting_grids,account_portfolio,portfolio_verifier,ix_netting,ix_portfolio}.rs`, `portfolio_prover/` |
+| IDs / sides / netting eligibility | `state/ids.rs`, `docs/reference/id-system.md`, `state/ix/ix_common.rs` |
+| RFQ bytes / salts / `mm_info` | `state/mm_cpi/rfq_message.rs`, `state/core/account_mm_info.rs`, `aggregator/sdk/ts/src/rfq.ts` |
+| New aggregator ix | `instructions/mod.rs` + `state/*/ix_*.rs` + `aggregator/sdk/ts/` + `docs/reference/` |
+| New SPAMM | [`docs/reference/mm-cpi-spec.md`](docs/reference/mm-cpi-spec.md) + `template_market_maker_pinocchio/` |
 
-**Tests:** Mollusk SBF integration suite (`301` tests) needs `cargo build-sbf` for aggregator **and** example MM, then `cargo test -p spamm_aggregator --features test-sbf --test spamm_mollusk -- --test-threads=1` (see `.agents/rules/mollusk-tests.md`). Standalone prover tests: `cargo test --manifest-path portfolio_prover/Cargo.toml` (`6` tests). Native `proptest` solvency fuzzing: `cargo test --manifest-path aggregator/program/Cargo.toml --test fuzz_solvency` (`7` suites). Formal proofs: `formal/Solvency.lean`.
+**Tests:** Mollusk SBF integration suite (`390+` tests, `--test-threads=1` on Windows, see `.agents/rules/mollusk-tests.md`); standalone prover unit tests (`cargo test --manifest-path portfolio_prover/Cargo.toml`, `14` tests); native `proptest` solvency fuzzing (`cargo test --manifest-path aggregator/program/Cargo.toml --test fuzz_solvency`, `7` suites); TypeScript SDK (`bun run check && bun run build`); Lean 4 formal proofs (`lean formal/Solvency.lean`).

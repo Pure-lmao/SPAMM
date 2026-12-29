@@ -1,9 +1,8 @@
 //! Mollusk SBF integration tests for `spamm_aggregator`.
 //!
-//! **Requires three `cargo build-sbf --arch v3` artifacts** (see `.cursor/rules/mollusk-tests.mdc`):
-//! - `aggregator/program/target/deploy/spamm_aggregator.so`
+//! **Requires two `cargo build-sbf --arch v3` artifacts** (see `.agents/rules/mollusk-tests.md`):
+//! - `aggregator/program/target/deploy/spamm_aggregator.so` (built with `--features devnet`)
 //! - `market_maker/program/target/deploy/spamm_market_maker.so` (copied into aggregator deploy dir by `Env::new`; also loaded under extra program ids)
-//! - `aggregator/program/tests/adversarial_mm/target/deploy/spamm_adversarial_mm.so`
 //!
 //! `cargo check` and `cargo test` without `--features test-sbf` do **not** run these tests.
 //!
@@ -40,8 +39,10 @@ mod ix_get_parlay_quote_proxy;
 mod ix_get_quote_proxy;
 mod ix_init_program;
 mod ix_mode0_live_netting_crank;
+mod ix_mode2_migration;
 mod ix_netting_grids;
 mod ix_live_rollback_netting;
+mod ix_portfolio_cu_bounds;
 mod ix_portfolio_netting;
 mod ix_portfolio_realistic_weekend;
 mod ix_portfolio_weekend_sim;
@@ -59,3 +60,5 @@ mod ix_account_budget;
 mod ix_business_rules;
 mod ix_mint_and_boost;
 mod ix_adversarial;
+mod ix_adversarial_deep;
+mod ix_stateful_solvency_fuzz;

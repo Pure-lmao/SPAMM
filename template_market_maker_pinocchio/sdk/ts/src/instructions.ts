@@ -41,15 +41,18 @@ import {
    encodeInitEventIxData,
    encodeInitMarketIxData,
    encodeInitProgramIxData,
+   encodePullLiabilityShortfallIxData,
+   encodeSetAllowRfqWithoutPdasIxData,
    encodeSetRfqSignerIxData,
    encodeUpdateEventStateIxData,
    encodeUpdateMarketIxData,
    encodeWithdrawIxData,
-} from './codex.js';
+} from './codex';
 import {
+   CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR,
    PINOCCHIO_TEMPLATE_MM_CONFIG_PDA,
    PINOCCHIO_TEMPLATE_MM_PROGRAM_ID,
-} from './constants.js';
+} from './constants';
 import type {
    EventGameState,
    EventId,
@@ -62,8 +65,8 @@ import type {
    GetQuoteIxData,
    GetQuoteParlayIxData,
    MarketId,
-} from './types.js';
-import { assertEventId, assertMarketId, assertSequence, assertU64 } from './validate.js';
+} from './types';
+import { assertEventId, assertMarketId, assertSequence, assertU64 } from './validate';
 
 const PROGRAM = PINOCCHIO_TEMPLATE_MM_PROGRAM_ID;
 const CONFIG = PINOCCHIO_TEMPLATE_MM_CONFIG_PDA;
@@ -113,12 +116,19 @@ export async function getCreateTokenAccountIx(admin: Address, mint: Address): Pr
          ro(SPL_ASSOCIATED_TOKEN_PROGRAM_ID),
          ro(SYSTEM_PROGRAM_ID),
       ],
-      new Uint8Array([102]),
+      new Uint8Array([CREATE_TOKEN_ACCOUNT_IX_DISCRIMINATOR]),
    );
 }
 
 export function getSetRfqSignerIx(admin: Address, rfqSigner: Address): Instruction {
    return ix([ws(admin), rw(CONFIG), ro(rfqSigner)], encodeSetRfqSignerIxData());
+}
+
+export function getSetAllowRfqWithoutPdasIx(
+   admin: Address,
+   allowRfqWithoutPdas: boolean,
+): Instruction {
+   return ix([ws(admin), rw(CONFIG)], encodeSetAllowRfqWithoutPdasIxData(allowRfqWithoutPdas));
 }
 
 /** Event PDA is the framework header only, sequence 0. */
@@ -131,7 +141,7 @@ export async function getInitEventIx(admin: Address, eventId: EventId): Promise<
    );
 }
 
-/** Market PDA is discriminator + bump only. */
+/** Market PDA stores `[disc, bump, market_id]` (88 bytes). */
 export async function getInitMarketIx(admin: Address, marketId: MarketId): Promise<Instruction> {
    assertMarketId(marketId);
    const [market] = await getMmMarketDataPda(PROGRAM, marketId);
@@ -439,5 +449,24 @@ export async function getFillCashoutParlayRfqIx(
          ro(SPL_TOKEN_PROGRAM_ID),
       ],
       encodeFillRfqIxData(MM_FILL_CASHOUT_PARLAY_RFQ_IX_DISCRIMINATOR, amountToSend),
+   );
+}
+
+export async function getPullLiabilityShortfallIx(
+   mint: Address,
+   amount: bigint,
+): Promise<Instruction> {
+   assertU64(amount, 'amount');
+   const [mmInfo] = await getMmInfoPda(PROGRAM);
+   return ix(
+      [
+         rs(mmInfo),
+         rw(CONFIG),
+         rw(await collateralAta(mint)),
+         rw(await liabilityAta(mint)),
+         ro(mint),
+         ro(SPL_TOKEN_PROGRAM_ID),
+      ],
+      encodePullLiabilityShortfallIxData(amount),
    );
 }

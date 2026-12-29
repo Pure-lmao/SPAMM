@@ -6,8 +6,8 @@ import {
    MAX_LIVE_ROLLBACK_BUCKET_SECS,
    MAX_PROMO_ALLOWED_MMS,
    MAX_PROMO_ALLOWED_OPERATORS,
-} from './constants.js';
-import { numSidesForMkt } from './helpers/index.js';
+} from './constants';
+import { numSidesForMkt } from './helpers/index';
 import {
    MAX_PARLAY_LEGS,
    type CashoutSnapshot,
@@ -31,7 +31,7 @@ import {
    type ParlayLegSel,
    type ParlayLegWire,
    RFQ_SIGNATURE_LEN,
-} from './types.js';
+} from './types';
 
 function eventIdsEqual(a: EventId, b: EventId): boolean {
    return a.event === b.event && a.league === b.league && a.sport === b.sport;
@@ -43,7 +43,6 @@ function marketIdsEqual(a: MarketId, b: MarketId): boolean {
       a.player === b.player &&
       a.mkt === b.mkt &&
       a.period === b.period &&
-      a.isPregame === b.isPregame &&
       a.operator === b.operator &&
       a.mint === b.mint
    );
@@ -249,9 +248,6 @@ export function validateMarketId(m: MarketId, label = 'marketId'): void {
    validateU64(m.player, `${label}.player`);
    validateU16(m.mkt, `${label}.mkt`);
    validateU8(m.period, `${label}.period`);
-   if (typeof m.isPregame !== 'boolean') {
-      throw new TypeError(`${label}.isPregame must be a boolean`);
-   }
 }
 
 export function validateEventGameState(g: EventGameState, label = 'eventGameState'): void {
@@ -286,13 +282,6 @@ export function validateFillBetIxData(data: FillBetIxData, label = 'fillBet'): v
    if (data.eventStateSequence === 0) {
       throw new RangeError(`${label}.eventStateSequence must be greater than 0`);
    }
-   if (data.marketId.isPregame) {
-      if (data.eventStateSequence !== 1) {
-         throw new RangeError(`${label}.eventStateSequence must be 1 for pregame markets`);
-      }
-   } else if (data.eventStateSequence < 2) {
-      throw new RangeError(`${label}.eventStateSequence must be >= 2 for live markets`);
-   }
    validateEventGameState(data.eventGameState, `${label}.eventGameState`);
 }
 
@@ -302,13 +291,6 @@ export function validateParlayLegSel(leg: ParlayLegSel, label: string): void {
    validateU16(leg.eventStateSequence, `${label}.eventStateSequence`);
    if (leg.eventStateSequence === 0) {
       throw new RangeError(`${label}.eventStateSequence must be greater than 0`);
-   }
-   if (leg.marketId.isPregame) {
-      if (leg.eventStateSequence !== 1) {
-         throw new RangeError(`${label}.eventStateSequence must be 1 for pregame markets`);
-      }
-   } else if (leg.eventStateSequence < 2) {
-      throw new RangeError(`${label}.eventStateSequence must be >= 2 for live markets`);
    }
    validateEventGameState(leg.eventGameState, `${label}.eventGameState`);
 }
@@ -350,13 +332,22 @@ export function validateMmGetQuote(
 
 /** Validates fields used by MM `get_quote_parlay` / CPI payload (distinct events, odds hint, legs). */
 export function validateGetQuoteParlayIxData(
-   ix: { amount: bigint; oddsScaled: bigint; numLegs: number; legs: readonly ParlayLegSel[] },
+   ix: {
+      amount: bigint;
+      oddsScaled: bigint;
+      isNegated: boolean;
+      numLegs: number;
+      legs: readonly ParlayLegSel[];
+   },
    label = 'getQuoteParlay',
 ): void {
    validateMinBetAmount(ix.amount, `${label}.amount`);
    validateU32Bigint(ix.oddsScaled, `${label}.oddsScaled`);
    if (ix.oddsScaled <= ODDS_SCALE) {
       throw new RangeError(`${label}.oddsScaled must be > ODDS_SCALE (${ODDS_SCALE})`);
+   }
+   if (typeof ix.isNegated !== 'boolean') {
+      throw new TypeError(`${label}.isNegated must be a boolean`);
    }
    validateU8(ix.numLegs, `${label}.numLegs`);
    if (ix.numLegs < 2 || ix.numLegs > MAX_PARLAY_LEGS) {
@@ -377,6 +368,9 @@ export function validateFillParlayIxData(data: FillParlayIxData, label = 'fillPa
    validateU32Bigint(data.minOddsScaled, `${label}.minOddsScaled`);
    if (data.minOddsScaled <= ODDS_SCALE) {
       throw new RangeError(`${label}.minOddsScaled must be > ODDS_SCALE (${ODDS_SCALE})`);
+   }
+   if (typeof data.isNegated !== 'boolean') {
+      throw new TypeError(`${label}.isNegated must be a boolean`);
    }
    validateU8(data.numLegs, `${label}.numLegs`);
    if (data.numLegs < 2 || data.numLegs > MAX_PARLAY_LEGS) {
@@ -418,13 +412,6 @@ export function validateFillRfqBetIxData(
    if (data.eventStateSequence === 0) {
       throw new RangeError(`${label}.eventStateSequence must be greater than 0`);
    }
-   if (data.marketId.isPregame) {
-      if (data.eventStateSequence !== 1) {
-         throw new RangeError(`${label}.eventStateSequence must be 1 for pregame markets`);
-      }
-   } else if (data.eventStateSequence < 2) {
-      throw new RangeError(`${label}.eventStateSequence must be >= 2 for live markets`);
-   }
    validateEventGameState(data.eventGameState, `${label}.eventGameState`);
    if (data.signature.length !== RFQ_SIGNATURE_LEN) {
       throw new RangeError(`${label}.signature must be ${RFQ_SIGNATURE_LEN} bytes`);
@@ -459,13 +446,21 @@ export function validateFillRfqParlayIxData(
    if (data.legs.length !== data.numLegs) {
       throw new RangeError(`${label}.legs.length must equal numLegs`);
    }
+   if (typeof data.isNegated !== 'boolean') {
+      throw new TypeError(`${label}.isNegated must be a boolean`);
+   }
    for (let i = 0; i < data.legs.length; i++) {
       const leg = data.legs[i]!;
       validateParlayLegQuoted(leg, `${label}.legs[${i}]`);
+      if (data.isNegated && leg.oddsScaled !== 0n) {
+         throw new RangeError(`${label}.legs[${i}].oddsScaled must be 0 for negated parlays`);
+      }
    }
    validateUniqueParlayMarketIds(data.legs, label);
-   validateParlaySameEventOdds(data.legs, label);
-   ensureParlayOddsProductMatches(data.legs, data.oddsScaled, label);
+   if (!data.isNegated) {
+      validateParlaySameEventOdds(data.legs, label);
+      ensureParlayOddsProductMatches(data.legs, data.oddsScaled, label);
+   }
    if (data.signature.length !== RFQ_SIGNATURE_LEN) {
       throw new RangeError(`${label}.signature must be ${RFQ_SIGNATURE_LEN} bytes`);
    }
@@ -575,13 +570,12 @@ export function validateCashoutClaimDelay(
    }
 }
 
-/** Matches on-chain `cashout_requires_delay`: escrow unless still pregame with both sequences < 2. */
+/** Matches on-chain `cashout_requires_delay`: escrow when either sequence is live (>= 2). */
 export function cashoutRequiresDelay(
-   isPregame: boolean,
    origSequence: number,
    quotedSequence: number,
 ): boolean {
-   return !isPregame || origSequence >= 2 || quotedSequence >= 2;
+   return origSequence >= 2 || quotedSequence >= 2;
 }
 
 /** True if any parlay leg requires live cashout delay. */
@@ -594,7 +588,6 @@ export function parlayCashoutRequiresDelay(
    }
    return legs.some((leg, i) =>
       cashoutRequiresDelay(
-         leg.marketId.isPregame,
          leg.eventStateSequence,
          snapshots[i]!.eventStateSequence,
       ),
@@ -603,7 +596,6 @@ export function parlayCashoutRequiresDelay(
 
 function validateCashoutEventSequence(
    eventStateSequence: number,
-   isPregame: boolean | undefined,
    label: string,
    origEventStateSequence?: number,
 ): void {
@@ -618,9 +610,6 @@ function validateCashoutEventSequence(
             `${label} must be >= ticket sequence (${origEventStateSequence})`,
          );
       }
-   }
-   if (isPregame === false && eventStateSequence < 2) {
-      throw new RangeError(`${label} must be >= 2 for live markets`);
    }
 }
 
@@ -654,7 +643,6 @@ function validateCashoutSnapshots(
 export type FillCashoutValidateOpts = {
    origAmount?: bigint;
    origPayout?: bigint;
-   isPregame?: boolean;
    origEventStateSequence?: number;
 };
 
@@ -672,7 +660,6 @@ export function validateFillCashoutIxData(
    }
    validateCashoutEventSequence(
       data.eventStateSequence,
-      opts?.isPregame,
       `${label}.eventStateSequence`,
       opts?.origEventStateSequence,
    );
@@ -861,7 +848,14 @@ export function validateFillCashoutQuoteIxData(data: FillCashoutQuoteIxData, lab
 
 /** Validates fields used by MM `get_cashout_quote_parlay` / CPI payload. */
 export function validateGetCashoutQuoteParlayIxData(
-   ix: { amount: bigint; payout: bigint; minPayout: bigint; numLegs: number; legs: readonly ParlayLegSel[] },
+   ix: {
+      amount: bigint;
+      payout: bigint;
+      minPayout: bigint;
+      isNegated: boolean;
+      numLegs: number;
+      legs: readonly ParlayLegSel[];
+   },
    label = 'getCashoutQuoteParlay',
 ): void {
    validatePositiveU64(ix.amount, `${label}.amount`);
@@ -869,6 +863,9 @@ export function validateGetCashoutQuoteParlayIxData(
    validateU64(ix.minPayout, `${label}.minPayout`);
    if (ix.minPayout > ix.payout) {
       throw new RangeError(`${label}.minPayout must be <= payout`);
+   }
+   if (typeof ix.isNegated !== 'boolean') {
+      throw new TypeError(`${label}.isNegated must be a boolean`);
    }
    validateU8(ix.numLegs, `${label}.numLegs`);
    if (ix.numLegs < 2 || ix.numLegs > MAX_PARLAY_LEGS) {

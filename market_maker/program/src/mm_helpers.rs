@@ -12,18 +12,26 @@ use zeropod::{Layout, ZeroPod};
 use crate::constants::MM_MARKET_DATA_PDA_SEED;
 use spamm_aggregator::state::{
    EVENT_STATE_DISCRIMINATOR, EVENT_STATE_HEADER_LEN, EVENT_STATE_SEED, EventGameState, EventId,
-   EventStateData, MarketId, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_SEED,
-   market_id_pda_seed_parts, MmAccountConfig, MmMarketDataPdaData,
+   EventStateData, MarketId, MARKET_ID_LEN, MM_ACCOUNT_CONFIG_DISCRIMINATOR,
+   MM_ACCOUNT_CONFIG_SEED, MM_CONFIG_PDA_HEADER_LEN, MM_MARKET_DATA_PDA_DISCRIMINATOR,
+   MM_MARKET_DATA_PDA_MIN_LEN,
+   MmMarketDataPdaData, market_id_pda_seed_parts, MmAccountConfig,
 };
 
-#[inline(always)]
-pub fn find_mm_config_pda(program_id: &Address) -> (Address, u8) {
-   Address::find_program_address(&[MM_ACCOUNT_CONFIG_SEED], program_id)
-}
+pub const MM_MARKET_DATA_SEQ_OFFSET: usize = MM_MARKET_DATA_PDA_MIN_LEN;
+pub const MM_MARKET_DATA_BODY_OFFSET: usize = MM_MARKET_DATA_SEQ_OFFSET + 4;
 
 #[inline(always)]
 pub fn mm_config_address_ok(config_pda: &AccountView, program_id: &Address) -> bool {
-   address_eq(config_pda.address(), &find_mm_config_pda(program_id).0)
+   if unlikely(!config_pda.owned_by(program_id) || config_pda.data_len() < MM_CONFIG_PDA_HEADER_LEN) {
+      return false;
+   }
+   let data = unsafe { core::slice::from_raw_parts(config_pda.data_ptr(), 2) };
+   if unlikely(data[0] != MM_ACCOUNT_CONFIG_DISCRIMINATOR) {
+      return false;
+   }
+   let derived = Address::derive_address(&[MM_ACCOUNT_CONFIG_SEED], Some(data[1]), program_id);
+   address_eq(config_pda.address(), &derived)
 }
 
 /// MM config PDA `["config"]` under `program_id`; `feepayer` must match `admin`.
@@ -104,21 +112,6 @@ fn verify_event_state_core(
          return Err(ProgramError::InvalidAccountData);
       }
       log!("verify_event_state: bad disc got {}", state.discriminator);
-      return Ok(None);
-   }
-
-   let event_id_wire = event_id.as_wire_bytes();
-   let expected_pda = Address::derive_address(
-      &[EVENT_STATE_SEED, event_id_wire.as_slice()],
-      Some(state.bump),
-      program_id,
-   );
-
-   if unlikely(!address_eq(event_state_pda.address(), &expected_pda)) {
-      if throw_on_fail {
-         return Err(ProgramError::InvalidSeeds);
-      }
-      log!("verify_event_state: pda mismatch");
       return Ok(None);
    }
 
@@ -210,21 +203,23 @@ pub fn find_market_data_pda(program_id: &Address, market_id: &MarketId) -> (Addr
 
 #[inline(always)]
 pub fn mm_market_data_pda_ok(market_data: &AccountView, program_id: &Address, market_id: &MarketId) -> bool {
-   if unlikely(!market_data.owned_by(program_id)) {
+   mm_market_data_wire_ok(market_data, program_id, &market_id.as_bytes())
+}
+
+#[inline(always)]
+pub fn mm_market_data_wire_ok(
+   market_data: &AccountView,
+   program_id: &Address,
+   market_wire: &[u8; MARKET_ID_LEN],
+) -> bool {
+   if unlikely(!market_data.owned_by(program_id) || market_data.data_len() < MM_MARKET_DATA_PDA_MIN_LEN) {
       return false;
    }
-   let Ok(data) = market_data.try_borrow() else {
-      return false;
+   let data = unsafe {
+      core::slice::from_raw_parts(market_data.data_ptr(), MM_MARKET_DATA_PDA_MIN_LEN)
    };
-   let Ok(bump) = MmMarketDataPdaData::read_bump(data.as_ref()) else {
+   if unlikely(data[0] != MM_MARKET_DATA_PDA_DISCRIMINATOR) {
       return false;
-   };
-   let market_wire = market_id.as_bytes();
-   let (body, operator, mint) = market_id_pda_seed_parts(&market_wire);
-   let expected = Address::derive_address(
-      &[MM_MARKET_DATA_PDA_SEED, body, operator, mint],
-      Some(bump),
-      program_id,
-   );
-   address_eq(market_data.address(), &expected)
+   }
+   MmMarketDataPdaData::market_id_matches(data, market_wire)
 }

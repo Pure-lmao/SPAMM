@@ -79,7 +79,6 @@ fn scenario_netting_create_add_fill_m4() {
       player: 0,
       mkt: 4,
       period: 1,
-      is_pregame: true,
       operator: crate::common::fixtures::market_operator(),
       mint: crate::common::fixtures::mint_pubkey(),
    };
@@ -112,7 +111,7 @@ fn scenario_netting_create_add_fill_m4() {
    assert_eq!(read_netting_kind_and_peak(&env, &np).1, p);
    assert_eq!(read_netting_cancel_payout(&env, &np), 2_000_000);
    let b = decode_bet(&env, &bet);
-   assert!(b.fillers[0].is_potentially_netted);
+   assert_eq!(b.fillers[0].netting_route, 1);
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), enc_pre + p as i64);
 }
 
@@ -147,7 +146,7 @@ fn scenario_ml_p0_m0_opposing_stakes_net_liability_deposit() {
    assert_ok_record_cu("fill_bet/e2e_ml_p0_m0_net_side0", &r0);
    assert_bet_after_fill(&env, &bet0, STAKE_10_USDC, 0);
    let b0 = decode_bet(&env, &bet0);
-   assert!(b0.fillers[0].is_potentially_netted);
+   assert_eq!(b0.fillers[0].netting_route, 1);
    let payout_19 = STAKE_10_USDC + LIABILITY_9_USDC;
    assert_eq!(
       read_token_balance(&env, &liability_token_ata()),
@@ -171,7 +170,7 @@ fn scenario_ml_p0_m0_opposing_stakes_net_liability_deposit() {
    assert_ok_record_cu("fill_bet/e2e_ml_p0_m0_net_side1", &r1);
    assert_bet_after_fill(&env, &bet1, STAKE_10_USDC, 1);
    let b1 = decode_bet(&env, &bet1);
-   assert!(b1.fillers[0].is_potentially_netted);
+   assert_eq!(b1.fillers[0].netting_route, 1);
    assert_eq!(
       read_token_balance(&env, &liability_token_ata()),
       payout_19 + STAKE_10_USDC,
@@ -233,7 +232,6 @@ fn scenario_soccer_mkt0_no_netting_double_liability_deposit() {
       player: 0,
       mkt: 0,
       period: 0,
-      is_pregame: true,
       operator: crate::common::fixtures::market_operator(),
       mint: crate::common::fixtures::mint_pubkey(),
    };
@@ -260,7 +258,7 @@ fn scenario_soccer_mkt0_no_netting_double_liability_deposit() {
       };
       assert!(env.run_ix(fill_bet_instruction(&data, bet, &mid, np)).program_result.is_ok());
       let b = decode_bet(&env, &bet);
-      assert!(!b.fillers[0].is_potentially_netted);
+      assert_ne!(b.fillers[0].netting_route, 1);
    }
    assert_eq!(
       read_token_balance(&env, &liability_token_ata()),
@@ -425,6 +423,7 @@ fn scenario_parlay_fill_grade_settle_won() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 4_000_000,
       min_odds_scaled: 15_000,

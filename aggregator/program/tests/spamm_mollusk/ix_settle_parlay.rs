@@ -62,10 +62,8 @@ fn fill_parlay_and_grade(env: &mut Env, bet_id: u64, leg_grades: [BetResult; 2])
    let is_live = leg_grades.iter().any(|r| matches!(r, BetResult::RolledBack));
    let mut m1 = market_spread_pregame(event_id_soccer());
    m1.mkt = mkt_for_desired_result(leg_grades[0]);
-   m1.is_pregame = !is_live;
    let mut m2 = market_spread_pregame(event_id_soccer_b());
    m2.mkt = mkt_for_desired_result(leg_grades[1]);
-   m2.is_pregame = !is_live;
    let b1 = oracle_body_two_outcome(20_000, 20_000);
    let b2 = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(m1, b1.as_slice()), (m2, b2.as_slice())]);
@@ -81,6 +79,7 @@ fn fill_parlay_and_grade(env: &mut Env, bet_id: u64, leg_grades: [BetResult; 2])
    let l0 = parlay_leg(m1, 0, seq, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 0, seq, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: MODIFIED_WIN_STAKE,
       min_odds_scaled: 15_000,
@@ -319,6 +318,7 @@ fn settle_parlay_pending_fails() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: 4_000_000,
       min_odds_scaled: 15_000,
@@ -338,7 +338,7 @@ fn settle_parlay_mm_address_mismatch() {
    let bet_id = 502u64;
    let bet = parlay_bet_pda_for(&user(), bet_id);
    let mut metas = settle_parlay_metas(bet, bet_id);
-   metas[8] = AccountMeta::new_readonly(user(), false);
+   metas[9] = AccountMeta::new_readonly(user(), false);
    let ix = Instruction::new_with_bytes(agg_program_id(), &[SETTLE_PARLAY_IX_DISCRIMINATOR], metas);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidInstructionData);
@@ -353,7 +353,7 @@ fn settle_parlay_dummy_mm_config_fails() {
    let dummy_config = solana_pubkey::Pubkey::new_from_array([0xAB; 32]);
    env.upsert(dummy_config, system_owned_empty());
    let mut metas = settle_parlay_metas(bet, bet_id);
-   metas[9] = AccountMeta::new_readonly(dummy_config, false);
+   metas[10] = AccountMeta::new_readonly(dummy_config, false);
    let ix = Instruction::new_with_bytes(agg_program_id(), &[SETTLE_PARLAY_IX_DISCRIMINATOR], metas);
    let r = env.run_ix(ix);
    assert_program_err(&r, ProgramError::InvalidInstructionData);
@@ -513,6 +513,7 @@ fn settle_parlay_from_rfq_fill() {
    let bet = parlay_bet_pda_for(&user(), bet_id);
    env.upsert(bet, system_owned_empty());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       max_stake: 50_000_000,
@@ -574,6 +575,7 @@ fn settle_parlay_max_rfq_legs() {
    let bet = parlay_bet_pda_for(&user(), bet_id);
    env.upsert(bet, system_owned_empty());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount,
       max_stake: 50_000_000,
@@ -602,4 +604,100 @@ fn settle_parlay_max_rfq_legs() {
       pre_e - pd.payout as i64
    );
    record_cu_success("settle_parlay/max_rfq_legs", &r);
+}
+
+#[test]
+fn settle_parlay_negated_precedence2_cases() {
+   let cases: [([BetResult; 2], u64); 3] = [
+      // All legs won -> negated parlay LOSES (0 payout).
+      ([BetResult::Won, BetResult::Won], 0),
+      // One leg lost, one won -> negated parlay WINS (full payout).
+      ([BetResult::Won, BetResult::Lost], u64::MAX),
+      // One leg lost, one cancelled -> Precedence 2 VOIDS whole ticket to stake.
+      ([BetResult::Lost, BetResult::Cancelled], 4_000_000),
+   ];
+   for (idx, (leg_grades, expected_tag)) in cases.iter().enumerate() {
+      let mut env = Env::new();
+      let mut m1 = market_spread_pregame(event_id_soccer());
+      m1.mkt = 400;
+      let mut m2 = market_spread_pregame(event_id_soccer_b());
+      m2.mkt = 400;
+      let b1 = oracle_body_two_outcome(20_000, 20_000);
+      let b2 = oracle_body_two_outcome(20_000, 20_000);
+      let _ = env.bootstrap_mm_with_markets(&[(m1, b1.as_slice()), (m2, b2.as_slice())]);
+      let bet_id = 910 + idx as u64;
+      let bet = parlay_bet_pda_for(&user(), bet_id);
+      env.upsert(bet, system_owned_empty());
+      let payload = FillParlayIxData {
+         is_negated: true,
+         bet_id,
+         amount: 4_000_000,
+         min_odds_scaled: 12_000,
+         num_legs: 2,
+         legs: parlay_legs_fill(&[
+            parlay_leg(m1, 0, 1, EventGameState::zeroed()),
+            parlay_leg(m2, 0, 1, EventGameState::zeroed()),
+         ]),
+      };
+      assert!(env
+         .run_ix(fill_parlay_instruction(&payload, bet, &[m1, m2]))
+         .program_result
+         .is_ok());
+      grade_parlay_via_results(
+         &mut env,
+         bet,
+         &[(m1, 0, leg_grades[0]), (m2, 0, leg_grades[1])],
+      );
+      let pd = decode_parlay_bet(&env, &bet);
+      let user_before = read_token_balance(&env, &user_collateral_ata());
+      let r = env.run_ix(settle_parlay_instruction(bet, bet_id));
+      assert!(r.program_result.is_ok(), "case {} failed: {:?}", idx, r);
+      assert_account_closed_or_system_empty(&env, &bet);
+      let expected_user_gain = if *expected_tag == u64::MAX {
+         pd.payout
+      } else {
+         *expected_tag
+      };
+      assert_eq!(
+         read_token_balance(&env, &user_collateral_ata()) - user_before,
+         expected_user_gain,
+         "case {} user gain mismatch",
+         idx
+      );
+   }
+}
+
+#[test]
+fn settle_parlay_negated_rejects_one_leg_fast_path() {
+   let mut env = Env::new();
+   let m1 = market_spread_pregame(event_id_soccer());
+   let m2 = market_spread_pregame(event_id_soccer_b());
+   let b1 = oracle_body_two_outcome(20_000, 20_000);
+   let b2 = oracle_body_two_outcome(20_000, 20_000);
+   let _ = env.bootstrap_mm_with_markets(&[(m1, b1.as_slice()), (m2, b2.as_slice())]);
+   let bet_id = 920;
+   let bet = parlay_bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let payload = FillParlayIxData {
+      is_negated: true,
+      bet_id,
+      amount: 4_000_000,
+      min_odds_scaled: 12_000,
+      num_legs: 2,
+      legs: parlay_legs_fill(&[
+         parlay_leg(m1, 0, 1, EventGameState::zeroed()),
+         parlay_leg(m2, 0, 1, EventGameState::zeroed()),
+      ]),
+   };
+   assert!(env
+      .run_ix(fill_parlay_instruction(&payload, bet, &[m1, m2]))
+      .program_result
+      .is_ok());
+   let ix = Instruction::new_with_bytes(
+      agg_program_id(),
+      &[SETTLE_PARLAY_IX_DISCRIMINATOR],
+      settle_parlay_metas(bet, bet_id),
+   );
+   let r = env.run_ix(ix);
+   assert_spamm_err(&r, SpammError::BetNotGraded);
 }

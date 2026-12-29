@@ -12,12 +12,28 @@ pub fn get_token_account_balance(token_account: &AccountView) -> Result<u64, Pro
    Ok(unsafe { read_u64_le_unchecked(token_account.data_ptr(), TOKEN_ACCOUNT_AMOUNT_OFFSET) })
 }
 
-/// Outstanding encumbrance on an MM encumbrance PDA.
+/// Total outstanding encumbrance (`encumbrance_mode0 + encumbrance_mode1`) on an MM encumbrance PDA.
 pub fn get_encumbrance(encumbrance_pda: &AccountView) -> Result<u64, ProgramError> {
    let data = unsafe {
       core::slice::from_raw_parts(encumbrance_pda.data_ptr(), encumbrance_pda.data_len())
    };
-   MmEncumbrancePdaData::read_encumbrance(data)
+   MmEncumbrancePdaData::read_total_encumbrance(data)
+}
+
+/// Mode 0 encumbrance on an MM encumbrance PDA.
+pub fn get_encumbrance_mode0(encumbrance_pda: &AccountView) -> Result<u64, ProgramError> {
+   let data = unsafe {
+      core::slice::from_raw_parts(encumbrance_pda.data_ptr(), encumbrance_pda.data_len())
+   };
+   MmEncumbrancePdaData::read_encumbrance_mode0(data)
+}
+
+/// Mode 1 encumbrance on an MM encumbrance PDA.
+pub fn get_encumbrance_mode1(encumbrance_pda: &AccountView) -> Result<u64, ProgramError> {
+   let data = unsafe {
+      core::slice::from_raw_parts(encumbrance_pda.data_ptr(), encumbrance_pda.data_len())
+   };
+   MmEncumbrancePdaData::read_encumbrance_mode1(data)
 }
 
 /// Open cashout ticket counter on an MM encumbrance PDA.
@@ -28,7 +44,7 @@ pub fn get_open_cashout_tickets(encumbrance_pda: &AccountView) -> Result<u32, Pr
    MmEncumbrancePdaData::read_open_cashout_tickets(data)
 }
 
-/// Vault netting mode (`0` = grids/staircases, `1` = portfolio streaming proofs).
+/// Vault netting mode (`0` = grids/staircases, `1` = streaming proofs, `2` = hybrid).
 pub fn get_portfolio_mode(encumbrance_pda: &AccountView) -> Result<u8, ProgramError> {
    let data = unsafe {
       core::slice::from_raw_parts(encumbrance_pda.data_ptr(), encumbrance_pda.data_len())
@@ -37,11 +53,11 @@ pub fn get_portfolio_mode(encumbrance_pda: &AccountView) -> Result<u8, ProgramEr
 }
 
 /// Gross open total payout (`stake + reserved_profit`) tracked in Mode 1.
-pub fn get_open_total_payout(encumbrance_pda: &AccountView) -> Result<u64, ProgramError> {
+pub fn get_open_total_payout_mode1(encumbrance_pda: &AccountView) -> Result<u64, ProgramError> {
    let data = unsafe {
       core::slice::from_raw_parts(encumbrance_pda.data_ptr(), encumbrance_pda.data_len())
    };
-   MmEncumbrancePdaData::read_open_total_payout(data)
+   MmEncumbrancePdaData::read_open_total_payout_mode1(data)
 }
 
 /// Configured live rollback bucket size (seconds) on `config_pda`.

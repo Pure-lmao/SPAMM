@@ -1,0 +1,45 @@
+# SPAMM Licensing
+
+This repository is licensed under two scopes:
+
+1. **Core Protocol, Aggregator & SDK — CC-BY-NC-4.0 (Non-Commercial)**
+2. **Market Maker Templates & Portfolio Prover — Commercial Use Permitted on the SPAMM Platform**
+
+---
+
+## 1. Core Protocol (`CC-BY-NC-4.0`)
+
+Unless explicitly covered by Section 2 (or a third-party license file inside a subdirectory), all code, specifications, documentation, formal proofs, SDKs, and tooling in this repository — including:
+
+- `aggregator/` (on-chain aggregator program, client tooling, and TypeScript SDK)
+- `formal/` (Lean 4 formal solvency proofs)
+- `docs/`, root specifications, and remaining directories
+
+are licensed under the **Creative Commons Attribution-NonCommercial 4.0 International License (`CC-BY-NC-4.0`)**.
+
+You may share and adapt this material for non-commercial purposes only, with appropriate attribution, under the terms of the CC-BY-NC-4.0 license:
+
+Full legal text: https://creativecommons.org/licenses/by-nc/4.0/legalcode
+
+For commercial licensing of the aggregator or core protocol, contact the maintainers.
+
+---
+
+## 2. Market Maker Templates & Portfolio Prover (Commercial-on-Platform Permission)
+
+The following market maker template, example, and Mode 1 portfolio prover directories:
+
+- `template_market_maker_rfq/`
+- `template_market_maker_pinocchio/`
+- `template_market_maker_anchor/`
+- `market_maker/`
+- `portfolio_prover/`
+
+are licensed under `CC-BY-NC-4.0` **with the following additional commercial permission**:
+
+> **Additional Permission — Commercial Market Making on SPAMM:**
+> Market makers are granted a non-exclusive, royalty-free, worldwide license to use, copy, modify, compile, deploy, and operate the source code in the directories listed above for **commercial purposes strictly in connection with building, operating, quoting, and proving market maker vaults on the SPAMM platform**.
+>
+> This permission does not authorize operating, repackaging, or redistributing the templates or prover as part of a competing aggregation platform or outside the SPAMM ecosystem without prior written permission from the copyright holders.
+
+This permission applies only to the SPAMM-authored files in the directories listed above. Any vendored third-party crates or dependencies remain subject to their own respective licenses (for example, `market_maker/program/doppler/LICENSE`).

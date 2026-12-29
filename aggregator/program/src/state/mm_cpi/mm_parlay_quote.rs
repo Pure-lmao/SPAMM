@@ -28,7 +28,6 @@ fn placeholder_market_id() -> MarketId {
       player: 0,
       mkt: 0,
       period: 0,
-      is_pregame: false,
       operator: Address::default(),
       mint: Address::default(),
    }
@@ -252,6 +251,7 @@ pub struct GetQuoteParlayIxHeader {
    pub instruction_discriminator: u8,
    pub amount: u64,
    pub odds_scaled: u32,
+   pub is_negated: bool,
    pub num_legs: u8,
 }
 
@@ -259,6 +259,7 @@ assert_wire_fields!(GetQuoteParlayIxHeader;
    instruction_discriminator: 1,
    amount: 8,
    odds_scaled: 4,
+   is_negated: 1,
    num_legs: 1,
 );
 
@@ -273,6 +274,7 @@ pub struct GetQuoteParlayIxData {
    pub instruction_discriminator: u8,
    pub amount: u64,
    pub odds_scaled: u32,
+   pub is_negated: bool,
    pub num_legs: u8,
    /// Capacity buffer; only `0..num_legs` are live / written on the wire.
    pub legs: [ParlayLegSel; MAX_PARLAY_LEGS],
@@ -296,9 +298,9 @@ impl GetQuoteParlayIxData {
       if data[0] != GET_QUOTE_PARLAY_IX_DISCRIMINATOR {
          return Err(ProgramError::InvalidInstructionData);
       }
-      // SAFETY: header length and discriminator checked.
       let get_quote_parlay_view =
-         unsafe { GetQuoteParlayIxHeader::view_unchecked(&data[..GET_QUOTE_PARLAY_IX_HEADER_LEN]) };
+         GetQuoteParlayIxHeader::view(&data[..GET_QUOTE_PARLAY_IX_HEADER_LEN])
+            .map_err(|_| ProgramError::InvalidInstructionData)?;
       let header = GetQuoteParlayIxHeader::own(get_quote_parlay_view);
       let num_legs = header.num_legs as usize;
       let mut legs = empty_parlay_leg_sel_buf::<MAX_PARLAY_LEGS>();
@@ -314,6 +316,7 @@ impl GetQuoteParlayIxData {
          instruction_discriminator: header.instruction_discriminator,
          amount: header.amount,
          odds_scaled: header.odds_scaled,
+         is_negated: header.is_negated,
          num_legs: header.num_legs,
          legs,
       })
@@ -330,6 +333,7 @@ impl GetQuoteParlayIxData {
          instruction_discriminator: self.instruction_discriminator,
          amount: self.amount,
          odds_scaled: self.odds_scaled,
+         is_negated: self.is_negated,
          num_legs: self.num_legs,
       };
       zeropod::write(&header, &mut out[..GET_QUOTE_PARLAY_IX_HEADER_LEN])?;

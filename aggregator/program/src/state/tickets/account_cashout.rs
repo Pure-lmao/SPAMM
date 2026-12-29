@@ -35,6 +35,7 @@ pub struct CashoutAccountHeader {
    pub amount: u64,
    pub payout: u64,
    pub timestamp: u64,
+   pub orig_timestamp: u64,
    pub rollback_deadline: u64,
    pub mode0_live_cranked: bool,
    pub orig_event_state_sequence: u16,
@@ -43,6 +44,7 @@ pub struct CashoutAccountHeader {
    pub cashout_event_game_state: EventGameState,
    pub result: BetResult,
    pub num_fillers: u8,
+   pub has_live_escrow: bool,
 }
 
 assert_wire_fields!(CashoutAccountHeader;
@@ -58,6 +60,7 @@ assert_wire_fields!(CashoutAccountHeader;
    amount: 8,
    payout: 8,
    timestamp: 8,
+   orig_timestamp: 8,
    rollback_deadline: 8,
    mode0_live_cranked: 1,
    orig_event_state_sequence: 2,
@@ -66,6 +69,7 @@ assert_wire_fields!(CashoutAccountHeader;
    cashout_event_game_state: 8,
    result: 1,
    num_fillers: 1,
+   has_live_escrow: 1,
 );
 
 pub const CASHOUT_ACCOUNT_HEADER_LEN: usize = match CashoutAccountHeader::SIZE {
@@ -91,15 +95,16 @@ impl CashoutAccountHeader {
          side: self.side,
          amount: self.amount,
          payout: self.payout,
-         timestamp: self.timestamp,
+         timestamp: self.orig_timestamp,
          rollback_deadline: self.rollback_deadline,
          mode0_live_cranked: self.mode0_live_cranked,
          promo_type: PromoType::None,
          promo_account: Address::default(),
-         event_state_sequence: self.cashout_event_state_sequence,
-         event_game_state: self.cashout_event_game_state,
+         event_state_sequence: self.orig_event_state_sequence,
+         event_game_state: self.orig_event_game_state,
          result: self.result,
          num_fillers: self.num_fillers,
+         has_live_escrow: self.has_live_escrow,
       }
    }
 }
@@ -122,6 +127,7 @@ pub struct CashoutAccountData {
    pub amount: u64,
    pub payout: u64,
    pub timestamp: u64,
+   pub orig_timestamp: u64,
    pub rollback_deadline: u64,
    pub mode0_live_cranked: bool,
    pub orig_event_state_sequence: u16,
@@ -130,6 +136,7 @@ pub struct CashoutAccountData {
    pub cashout_event_game_state: EventGameState,
    pub result: BetResult,
    pub num_fillers: u8,
+   pub has_live_escrow: bool,
    pub fillers: [BetFiller; MAX_NUMBER_OF_MMS],
 }
 
@@ -182,7 +189,7 @@ impl CashoutAccountData {
    }
 
    #[inline(always)]
-   fn decode_filler(data: &[u8], filler_i: usize) -> Result<BetFiller, ProgramError> {
+   pub fn decode_filler(data: &[u8], filler_i: usize) -> Result<BetFiller, ProgramError> {
       let off = CASHOUT_ACCOUNT_HEADER_LEN
          .checked_add(filler_i.checked_mul(BET_FILLER_LEN).ok_or(ProgramError::ArithmeticOverflow)?)
          .ok_or(ProgramError::ArithmeticOverflow)?;
@@ -194,6 +201,28 @@ impl CashoutAccountData {
       // SAFETY: slice length equals BET_FILLER_LEN.
       let filler_view = unsafe { BetFiller::view_unchecked(&data[off..end]) };
       Ok(BetFiller::own(filler_view))
+   }
+
+   pub fn write_filler(
+      data: &mut [u8],
+      filler_i: usize,
+      filler: &BetFiller,
+   ) -> Result<(), ProgramError> {
+      let off = CASHOUT_ACCOUNT_HEADER_LEN
+         .checked_add(
+            filler_i
+               .checked_mul(BET_FILLER_LEN)
+               .ok_or(ProgramError::ArithmeticOverflow)?,
+         )
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      let end = off
+         .checked_add(BET_FILLER_LEN)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      if unlikely(end > data.len()) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      zeropod::write(filler, &mut data[off..end])?;
+      Ok(())
    }
 
    #[inline(always)]

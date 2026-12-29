@@ -36,6 +36,7 @@ fn freebet_fill_parlay_success() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: STAKE,
       min_odds_scaled: 15_000,
@@ -66,6 +67,7 @@ fn freebet_fill_parlay_wrong_user() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: STAKE,
       min_odds_scaled: 15_000,
@@ -89,6 +91,7 @@ fn freebet_fill_parlay_operator_whitelist_reject() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: STAKE,
       min_odds_scaled: 15_000,

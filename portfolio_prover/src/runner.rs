@@ -1,6 +1,7 @@
 //! Mode 1 proof-cycle planner, instruction builders, and end-to-end RPC cycle runner.
 
 use std::collections::HashSet;
+use std::fmt::Write;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -15,7 +16,8 @@ use spamm_aggregator::{
          STAGE_LOG_DELTA_IX_DISCRIMINATOR,
       },
       proof_session::{
-         ABORT_PROOF_SESSION_IX_DISCRIMINATOR, CLOSE_PROOF_SESSION_IX_DISCRIMINATOR,
+         ABORT_PROOF_SESSION_IX_DISCRIMINATOR, CACHE_LAST_ISLAND_IX_DISCRIMINATOR,
+         CARRY_CLEAN_ISLANDS_IX_DISCRIMINATOR, CLOSE_PROOF_SESSION_IX_DISCRIMINATOR,
          FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR, GROW_PROOF_SESSION_IX_DISCRIMINATOR,
          START_ISLAND_IX_DISCRIMINATOR, START_PROOF_SESSION_IX_DISCRIMINATOR,
          STEP_VERIFY_TREE_IX_DISCRIMINATOR,
@@ -28,7 +30,7 @@ use spamm_aggregator::{
       ACTIVE_BOOK_HEADER_LEN, ACTIVE_BOOK_LEGS_HEADER_LEN, ACTIVE_BOOK_LEGS_SEED,
       ACTIVE_BOOK_ROWS_SEED, ConfigPdaData, DELTA_STAGE_SEED, MAX_SINGLE_REALLOC_BYTES,
       MM_ACCOUNT_CONFIG_SEED, MM_ENCUMBRANCE_PDA_SEED, MM_INFO_SEED, MmEncumbrancePdaData,
-      PORTFOLIO_MODE_STREAMING, PROOF_SESSION_SEED,
+      PROOF_SESSION_BASE_LEN, PROOF_SESSION_SEED, is_mode1_enabled, proof_session_len_for_rows,
    },
 };
 use zeropod::ZeroPod;
@@ -39,7 +41,6 @@ use crate::mirror::{BookMirror, DeltaEvent};
 
 pub const V1_PACKET_DATA_SIZE: usize = 4_096;
 pub const V1_MAX_TX_BYTES: usize = 3_950;
-pub const LEGACY_MAX_TX_BYTES: usize = 1_180;
 pub const DEFAULT_MAX_DELTA_CHUNK_BYTES: usize = 3_200;
 pub const DEFAULT_MAX_STEP_CU: u64 = 1_300_000;
 pub const DEFAULT_MAX_STEP_BYTES: usize = 3_200;
@@ -206,7 +207,6 @@ impl ProverInstruction {
    ) -> Self {
       let mut data_hex = String::with_capacity(data.len() * 2);
       for b in data {
-         use std::fmt::Write;
          let _ = write!(&mut data_hex, "{b:02x}");
       }
       Self {
@@ -325,12 +325,33 @@ pub fn ix_grow_active_book(
    )
 }
 
-pub fn ix_compact_active_book(pdas: &VaultPdas, authority: &Address) -> ProverInstruction {
+pub fn ix_compact_active_book(
+   pdas: &VaultPdas,
+   authority: &Address,
+   rent_recipient: &Address,
+) -> ProverInstruction {
+   ix_compact_active_book_chunked(pdas, authority, rent_recipient, 0, 0)
+}
+
+pub fn ix_compact_active_book_chunked(
+   pdas: &VaultPdas,
+   authority: &Address,
+   rent_recipient: &Address,
+   max_rows: u16,
+   max_legs: u32,
+) -> ProverInstruction {
+   let mut data = Vec::with_capacity(7);
+   data.push(COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR);
+   if max_rows > 0 || max_legs > 0 {
+      data.extend_from_slice(&max_rows.to_le_bytes());
+      data.extend_from_slice(&max_legs.to_le_bytes());
+   }
    ProverInstruction::new(
       "compact_active_book",
       &pdas.program_id,
       vec![
          meta_signer_ro(*authority),
+         meta_rw(*rent_recipient),
          meta_ro(pdas.mm_program),
          meta_ro(pdas.mm_config_pda),
          meta_ro(pdas.config_pda),
@@ -338,9 +359,10 @@ pub fn ix_compact_active_book(pdas: &VaultPdas, authority: &Address) -> ProverIn
          meta_ro(pdas.mint),
          meta_rw(pdas.active_book_rows_pda),
          meta_rw(pdas.active_book_legs_pda),
+         meta_ro(rent_sysvar_id()),
          meta_ro(clock_sysvar_id()),
       ],
-      &[COMPACT_ACTIVE_BOOK_IX_DISCRIMINATOR],
+      &data,
    )
 }
 
@@ -463,6 +485,7 @@ pub fn ix_abort_delta_stage(
          meta_ro(pdas.config_pda),
          meta_ro(pdas.mm_encumbrance_pda),
          meta_ro(pdas.mint),
+         meta_ro(pdas.active_book_rows_pda),
          meta_rw(pdas.delta_stage_pda),
          meta_ro(clock_sysvar_id()),
       ],
@@ -631,6 +654,20 @@ pub fn ix_finalize_proof_session(
    authority: &Address,
    session_payer: &Address,
 ) -> ProverInstruction {
+   ix_finalize_proof_session_chunked(pdas, authority, session_payer, 0)
+}
+
+pub fn ix_finalize_proof_session_chunked(
+   pdas: &VaultPdas,
+   authority: &Address,
+   session_payer: &Address,
+   max_rows: u16,
+) -> ProverInstruction {
+   let mut data = Vec::with_capacity(3);
+   data.push(FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR);
+   if max_rows > 0 {
+      data.extend_from_slice(&max_rows.to_le_bytes());
+   }
    ProverInstruction::new(
       "finalize_proof_session",
       &pdas.program_id,
@@ -651,7 +688,7 @@ pub fn ix_finalize_proof_session(
          meta_rw(pdas.mm_liability_token_account),
          meta_ro(token_program_id()),
       ],
-      &[FINALIZE_PROOF_SESSION_IX_DISCRIMINATOR],
+      &data,
    )
 }
 
@@ -677,6 +714,65 @@ pub fn ix_abort_proof_session(
          meta_ro(system_program_id()),
       ],
       &[ABORT_PROOF_SESSION_IX_DISCRIMINATOR],
+   )
+}
+
+pub fn ix_carry_clean_islands(
+   pdas: &VaultPdas,
+   authority: &Address,
+   island_id: u16,
+   row_indices: &[u16],
+) -> ProverInstruction {
+   let mut data = Vec::with_capacity(3 + row_indices.len() * 2);
+   data.push(CARRY_CLEAN_ISLANDS_IX_DISCRIMINATOR);
+   data.extend_from_slice(&island_id.to_le_bytes());
+   for &r in row_indices {
+      data.extend_from_slice(&r.to_le_bytes());
+   }
+   ProverInstruction::new(
+      "carry_clean_islands",
+      &pdas.program_id,
+      vec![
+         meta_signer_ro(*authority),
+         meta_ro(pdas.mm_program),
+         meta_ro(pdas.mm_config_pda),
+         meta_ro(pdas.config_pda),
+         meta_ro(pdas.mm_encumbrance_pda),
+         meta_ro(pdas.mint),
+         meta_ro(pdas.active_book_rows_pda),
+         meta_rw(pdas.proof_session_pda),
+         meta_ro(clock_sysvar_id()),
+      ],
+      &data,
+   )
+}
+
+pub fn ix_cache_last_island(
+   pdas: &VaultPdas,
+   authority: &Address,
+   slot: Option<u16>,
+) -> ProverInstruction {
+   let mut data = Vec::with_capacity(3);
+   data.push(CACHE_LAST_ISLAND_IX_DISCRIMINATOR);
+   if let Some(s) = slot {
+      data.extend_from_slice(&s.to_le_bytes());
+   }
+   ProverInstruction::new(
+      "cache_last_island",
+      &pdas.program_id,
+      vec![
+         meta_signer_ro(*authority),
+         meta_ro(pdas.mm_program),
+         meta_ro(pdas.mm_config_pda),
+         meta_ro(pdas.config_pda),
+         meta_ro(pdas.mm_encumbrance_pda),
+         meta_ro(pdas.mint),
+         meta_rw(pdas.active_book_rows_pda),
+         meta_ro(pdas.active_book_legs_pda),
+         meta_rw(pdas.proof_session_pda),
+         meta_ro(clock_sysvar_id()),
+      ],
+      &data,
    )
 }
 
@@ -824,16 +920,6 @@ impl RunCycleConfig {
          compact_min_rows: 2048,
       }
    }
-
-   /// Solana legacy (1,232 B packet) + CU-aware multi-instruction batching profile.
-   pub fn legacy() -> Self {
-      Self {
-         max_tx_bytes: LEGACY_MAX_TX_BYTES,
-         max_delta_chunk_bytes: 680,
-         max_step_bytes: 680,
-         ..Self::v1()
-      }
-   }
 }
 
 impl Default for RunCycleConfig {
@@ -912,6 +998,140 @@ fn compute_grow_steps(
    steps
 }
 
+/// Compute `grow_proof_session` chunk steps (`<= MAX_SINGLE_REALLOC_BYTES` each) before
+/// `start_proof_session`. Returns empty when `start_proof_session` can create or reuse the PDA
+/// directly.
+pub fn compute_grow_proof_session_steps(existing_len: usize, num_rows: usize) -> Vec<u32> {
+   let needed = proof_session_len_for_rows(num_rows);
+   let mut steps = Vec::new();
+   if existing_len == 0 {
+      if needed <= MAX_SINGLE_REALLOC_BYTES {
+         return steps;
+      }
+      let mut rem = needed.saturating_sub(PROOF_SESSION_BASE_LEN);
+      let first = rem.min(MAX_SINGLE_REALLOC_BYTES - PROOF_SESSION_BASE_LEN);
+      steps.push(first as u32);
+      rem -= first;
+      while rem > 0 {
+         let chunk = rem.min(MAX_SINGLE_REALLOC_BYTES);
+         steps.push(chunk as u32);
+         rem -= chunk;
+      }
+   } else if needed > existing_len {
+      let mut rem = needed - existing_len;
+      while rem > 0 {
+         let chunk = rem.min(MAX_SINGLE_REALLOC_BYTES);
+         steps.push(chunk as u32);
+         rem -= chunk;
+      }
+   }
+   steps
+}
+
+pub fn simulate_compact_chunks(book: &BookMirror, max_rows: usize, max_legs: usize) -> usize {
+   let num_rows = book.rows.len();
+   let mut read_row = 0usize;
+   let mut chunks = 0usize;
+   while read_row < num_rows {
+      let mut rows_processed = 0usize;
+      let mut legs_processed = 0usize;
+      while read_row < num_rows && rows_processed < max_rows {
+         let row = &book.rows[read_row];
+         if row.stake == 0 && row.reserved_profit == 0 {
+            read_row += 1;
+            rows_processed += 1;
+            continue;
+         }
+         let n_legs = row.num_legs as usize;
+         if legs_processed > 0 && legs_processed.saturating_add(n_legs) > max_legs {
+            break;
+         }
+         read_row += 1;
+         rows_processed += 1;
+         legs_processed = legs_processed.saturating_add(n_legs);
+      }
+      chunks += 1;
+   }
+   chunks.max(1)
+}
+
+/// Returns true if any live row in `book` has a `rollback_deadline` falling between
+/// `preview_ts` and `snap_ts` (inclusive in either direction).
+pub fn has_rollback_crossing(book: &BookMirror, preview_ts: u64, snap_ts: u64) -> bool {
+   let lo = preview_ts.min(snap_ts);
+   let hi = preview_ts.max(snap_ts);
+   for row in &book.rows {
+      if row.stake == 0 && row.reserved_profit == 0 {
+         continue;
+      }
+      let start = row.leg_start as usize;
+      let end = start + row.num_legs as usize;
+      for leg in &book.legs[start..end] {
+         if leg.rollback_deadline != 0
+            && leg.rollback_deadline >= lo
+            && leg.rollback_deadline <= hi
+         {
+            return true;
+         }
+      }
+   }
+   false
+}
+
+fn push_finalize_and_compact_ixs(
+   out: &mut Vec<(ProverInstruction, u64)>,
+   pdas: &VaultPdas,
+   authority: &Address,
+   mm_admin: &Address,
+   book: &BookMirror,
+   cfg: &RunCycleConfig,
+) -> bool {
+   const FINALIZE_ROWS_PER_CHUNK: usize = 16_384;
+   let finalize_chunks = book.rows.len().max(1).div_ceil(FINALIZE_ROWS_PER_CHUNK);
+   for i in 0..finalize_chunks {
+      let limit = if i + 1 == finalize_chunks {
+         0
+      } else {
+         FINALIZE_ROWS_PER_CHUNK as u16
+      };
+      let chunk_rows = if i + 1 == finalize_chunks {
+         book.rows.len().saturating_sub(i * FINALIZE_ROWS_PER_CHUNK)
+      } else {
+         FINALIZE_ROWS_PER_CHUNK
+      };
+      let fin_cu = 50_000 + (chunk_rows as u64) * 20;
+      out.push((
+         ix_finalize_proof_session_chunked(pdas, authority, authority, limit),
+         fin_cu,
+      ));
+   }
+
+   let compact_rec = should_compact(book, cfg);
+   if compact_rec {
+      const COMPACT_MAX_ROWS: u16 = 2_048;
+      const COMPACT_MAX_LEGS: u32 = 2_500;
+      let est_steps =
+         simulate_compact_chunks(book, COMPACT_MAX_ROWS as usize, COMPACT_MAX_LEGS as usize);
+      if est_steps == 1 {
+         out.push((ix_compact_active_book(pdas, authority, mm_admin), 80_000));
+      } else {
+         for _ in 0..est_steps {
+            out.push((
+               ix_compact_active_book_chunked(
+                  pdas,
+                  authority,
+                  mm_admin,
+                  COMPACT_MAX_ROWS,
+                  COMPACT_MAX_LEGS,
+               ),
+               600_000,
+            ));
+         }
+      }
+   }
+   compact_rec
+}
+
 fn should_compact(book: &BookMirror, cfg: &RunCycleConfig) -> bool {
    let total = book.rows.len();
    let dead = book.dead_row_count();
@@ -929,24 +1149,26 @@ fn should_compact(book: &BookMirror, cfg: &RunCycleConfig) -> bool {
 pub fn build_proof_plan_from_state(
    pdas: &VaultPdas,
    authority: &Address,
+   mm_admin: &Address,
    approved_operators: &HashSet<Address>,
    enc_data: &[u8],
    book_accounts: Option<(&[u8], &[u8])>,
    stale_session_payer: Option<Address>,
+   existing_proof_session_len: usize,
    NV1L_deltas: &[Mode1LogEvent],
    cfg: &RunCycleConfig,
 ) -> Result<(ProofCyclePlan, PortfolioProofPlan), String> {
    let enc_view = MmEncumbrancePdaData::view_checked(enc_data)
       .map_err(|e| format!("MmEncumbrancePdaData::view_checked: {e:?}"))?;
-   if enc_view.portfolio_mode() != PORTFOLIO_MODE_STREAMING {
+   if !is_mode1_enabled(enc_view.portfolio_mode()) {
       return Err(format!(
-         "vault is not in Mode 1 (portfolio_mode = {})",
+         "vault does not have Mode 1 enabled (portfolio_mode = {})",
          enc_view.portfolio_mode()
       ));
    }
 
-   let current_encumbrance = enc_view.encumbrance();
-   let open_total_payout = enc_view.open_total_payout();
+   let current_encumbrance = enc_view.encumbrance_mode1();
+   let open_total_payout = enc_view.open_total_payout_mode1();
    let target_seq = enc_view.seq();
 
    let book_exists = book_accounts.is_some();
@@ -968,7 +1190,7 @@ pub fn build_proof_plan_from_state(
 
    let (need_r, need_l) = book.needed_growth_for_events(&delta_events);
    let grow_steps = compute_grow_steps(book_exists, need_r, need_l);
-   let delta_chunks = book.apply_events_and_encode_deltas(&delta_events, cfg.max_delta_chunk_bytes);
+   let delta_chunks = book.try_apply_events_and_encode_deltas(&delta_events, cfg.max_delta_chunk_bytes)?;
 
    let mut weighted_ixs: Vec<(ProverInstruction, u64)> = Vec::new();
    if let Some(session_payer) = stale_session_payer {
@@ -978,7 +1200,26 @@ pub fn build_proof_plan_from_state(
    if open_total_payout == 0 {
       let compact_rec = book_exists && book.dead_row_count() > 0;
       if compact_rec {
-         weighted_ixs.push((ix_compact_active_book(pdas, authority), 60_000));
+         const COMPACT_MAX_ROWS: u16 = 2_048;
+         const COMPACT_MAX_LEGS: u32 = 2_500;
+         let est_steps =
+            simulate_compact_chunks(&book, COMPACT_MAX_ROWS as usize, COMPACT_MAX_LEGS as usize);
+         if est_steps == 1 {
+            weighted_ixs.push((ix_compact_active_book(pdas, authority, mm_admin), 80_000));
+         } else {
+            for _ in 0..est_steps {
+               weighted_ixs.push((
+                  ix_compact_active_book_chunked(
+                     pdas,
+                     authority,
+                     mm_admin,
+                     COMPACT_MAX_ROWS,
+                     COMPACT_MAX_LEGS,
+                  ),
+                  600_000,
+               ));
+            }
+         }
       }
       let instructions: Vec<ProverInstruction> =
          weighted_ixs.iter().map(|(ix, _)| ix.clone()).collect();
@@ -1023,6 +1264,9 @@ pub fn build_proof_plan_from_state(
    }
    weighted_ixs.push((ix_snapshot_portfolio(pdas, authority), 10_000));
    push_delta_sync_ixs(&mut weighted_ixs, pdas, authority, &delta_chunks, delta_events.len());
+   for add_bytes in compute_grow_proof_session_steps(existing_proof_session_len, book.rows.len()) {
+      weighted_ixs.push((ix_grow_proof_session(pdas, authority, add_bytes), 25_000));
+   }
    weighted_ixs.push((ix_start_proof_session(pdas, authority), 15_000));
 
    let mut total_tree_ops = 0usize;
@@ -1033,18 +1277,17 @@ pub fn build_proof_plan_from_state(
          ix_start_island(pdas, authority, &island.encode_start_island()),
          start_island_cu,
       ));
-      for (step_chunk, step_cu) in
-         island.encode_step_chunks_with_cu(&book, cfg.max_step_cu, cfg.max_step_bytes)
-      {
+      for (step_chunk, step_cu) in island.encode_step_chunks_with_cu(
+         &book,
+         cfg.max_step_cu,
+         cfg.max_step_bytes,
+         cfg.finder.session_ts,
+      ) {
          weighted_ixs.push((ix_step_verify_tree(pdas, authority, &step_chunk), step_cu));
       }
    }
-   weighted_ixs.push((ix_finalize_proof_session(pdas, authority, authority), 50_000));
-
-   let compact_rec = should_compact(&book, cfg);
-   if compact_rec {
-      weighted_ixs.push((ix_compact_active_book(pdas, authority), 80_000));
-   }
+   let compact_rec =
+      push_finalize_and_compact_ixs(&mut weighted_ixs, pdas, authority, mm_admin, &book, cfg);
 
    let instructions: Vec<ProverInstruction> =
       weighted_ixs.iter().map(|(ix, _)| ix.clone()).collect();
@@ -1086,24 +1329,28 @@ mod rpc_runner {
    use solana_keypair::Keypair;
    use solana_message::{VersionedMessage, v1};
    use solana_signer::Signer;
-   use solana_transaction::{Transaction, versioned::VersionedTransaction};
+   use solana_transaction::versioned::VersionedTransaction;
    use spamm_aggregator::state::{
-      MmEncumbrancePdaData, PORTFOLIO_MODE_STREAMING, ProofSessionPdaData,
+      ACTIVE_BOOK_HEADER_LEN, ActiveBookHeader, BOOK_LOCK_COMPACT, DeltaStageHeader,
+      MmAccountConfig, MmEncumbrancePdaData, ProofSessionPdaData, is_mode1_enabled,
    };
-   use zeropod::ZeroPod;
+   use zeropod::{Layout, ZeroPod};
 
    use super::{
-      CycleOutcome, LEGACY_MAX_TX_BYTES, ProofCyclePlan, ProverInstruction, ProverTxBatch,
-      RunCycleConfig, VaultPdas, build_proof_plan_from_state, compute_grow_steps,
-      decode_approved_operators, ix_abort_proof_session, ix_compact_active_book,
-      ix_finalize_proof_session, ix_grow_active_book, ix_set_compute_unit_limit,
-      ix_set_compute_unit_price, ix_snapshot_portfolio, ix_start_island,
-      ix_start_proof_session, ix_step_verify_tree, pack_tx_batches, push_delta_sync_ixs,
-      should_compact,
+      CycleOutcome, ProofCyclePlan, ProverInstruction, ProverTxBatch,
+      RunCycleConfig, VaultPdas, build_proof_plan_from_state, compute_grow_proof_session_steps,
+      compute_grow_steps, decode_approved_operators, has_rollback_crossing, ix_abort_delta_stage,
+      ix_abort_proof_session, ix_cache_last_island, ix_carry_clean_islands,
+      ix_commit_staged_deltas, ix_compact_active_book_chunked,
+      ix_grow_active_book, ix_grow_proof_session, ix_snapshot_portfolio,
+      ix_start_island, ix_start_proof_session, ix_step_verify_tree, pack_tx_batches,
+      push_delta_sync_ixs, push_finalize_and_compact_ixs, should_compact,
    };
-   use crate::finder::find_portfolio_proof_with_config;
+   use crate::finder::{FinderConfig, find_portfolio_proof_excluding};
    use crate::indexer::SolanaRpcClient;
    use crate::mirror::{BookMirror, DeltaEvent};
+   use spamm_aggregator::state::FRAC_WEIGHT_DENOM;
+   use std::collections::HashSet;
 
    fn send_and_confirm_batch(
       rpc: &SolanaRpcClient,
@@ -1112,18 +1359,10 @@ mod rpc_runner {
       cfg: &RunCycleConfig,
    ) -> Result<String, String> {
       let mut last_err = String::new();
-      let use_v1 = cfg.max_tx_bytes > LEGACY_MAX_TX_BYTES;
       let cu_limit = ((batch.estimated_cu * 5) / 4)
          .clamp(200_000, cfg.cu_limit as u64) as u32;
-      let mut ixs = Vec::with_capacity(2 + batch.instructions.len());
-      if !use_v1 {
-         ixs.push(ix_set_compute_unit_limit(cu_limit));
-         if cfg.priority_fee_micro_lamports > 0 {
-            ixs.push(ix_set_compute_unit_price(cfg.priority_fee_micro_lamports));
-         }
-      }
-      ixs.extend_from_slice(&batch.instructions);
-      let solana_ixs = ixs
+      let solana_ixs = batch
+         .instructions
          .iter()
          .map(ProverInstruction::to_solana_instruction)
          .collect::<Result<Vec<_>, String>>()?;
@@ -1134,33 +1373,26 @@ mod rpc_runner {
             .inner()
             .get_latest_blockhash()
             .map_err(|e| format!("getLatestBlockhash: {e}"))?;
-         let sig_res = if use_v1 {
-            let mut tx_cfg = v1::TransactionConfig::empty()
-               .with_compute_unit_limit(cu_limit)
-               .with_loaded_accounts_data_size_limit(64 * 1024 * 1024);
-            if cfg.priority_fee_micro_lamports > 0 {
-               let fee_lamports =
-                  ((cfg.priority_fee_micro_lamports as u128 * cu_limit as u128) / 1_000_000) as u64;
-               if fee_lamports > 0 {
-                  tx_cfg = tx_cfg.with_priority_fee(fee_lamports);
-               }
+         let mut tx_cfg = v1::TransactionConfig::empty()
+            .with_compute_unit_limit(cu_limit)
+            .with_loaded_accounts_data_size_limit(64 * 1024 * 1024);
+         if cfg.priority_fee_micro_lamports > 0 {
+            let fee_lamports =
+               ((cfg.priority_fee_micro_lamports as u128 * cu_limit as u128) / 1_000_000) as u64;
+            if fee_lamports > 0 {
+               tx_cfg = tx_cfg.with_priority_fee(fee_lamports);
             }
-            let msg = v1::Message::try_compile_with_config(
-               &payer_pubkey,
-               &solana_ixs,
-               bh,
-               tx_cfg,
-            )
-            .map_err(|e| format!("v1 compile {}: {e}", batch.label))?;
-            let tx = VersionedTransaction::try_new(VersionedMessage::V1(msg), &[payer])
-               .map_err(|e| format!("v1 sign {}: {e}", batch.label))?;
-            rpc.inner().send_and_confirm_transaction(&tx)
-         } else {
-            let tx =
-               Transaction::new_signed_with_payer(&solana_ixs, Some(&payer_pubkey), &[payer], bh);
-            rpc.inner().send_and_confirm_transaction(&tx)
-         };
-         match sig_res {
+         }
+         let msg = v1::Message::try_compile_with_config(
+            &payer_pubkey,
+            &solana_ixs,
+            bh,
+            tx_cfg,
+         )
+         .map_err(|e| format!("v1 compile {}: {e}", batch.label))?;
+         let tx = VersionedTransaction::try_new(VersionedMessage::V1(msg), &[payer])
+            .map_err(|e| format!("v1 sign {}: {e}", batch.label))?;
+         match rpc.inner().send_and_confirm_transaction(&tx) {
             Ok(sig) => return Ok(sig.to_string()),
             Err(e) => {
                last_err = e.to_string();
@@ -1186,17 +1418,29 @@ mod rpc_runner {
       send_and_confirm_batch(rpc, payer, &batch, cfg)
    }
 
-   fn effective_rpc_finder_config(cfg: &RunCycleConfig) -> crate::finder::FinderConfig {
+   fn effective_rpc_finder_config(cfg: &RunCycleConfig) -> FinderConfig {
       let mut finder = cfg.finder.clone();
       if finder.session_ts == 0 {
          let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-         // Conservative 30s cushion behind wall clock so on-chain `started_at > rollback_deadline`.
+         // Conservative 30s cushion behind wall clock so on-chain `snap_ts > rollback_deadline`.
          finder.session_ts = now.saturating_sub(30);
       }
       finder
+   }
+
+   fn resolve_vault_token_accounts(pdas: &VaultPdas, enc_token: Address, enc_liab: Address) -> VaultPdas {
+      let mut resolved = pdas.clone();
+      let default_addr = Address::default();
+      if enc_token != default_addr {
+         resolved.mm_token_account = enc_token;
+      }
+      if enc_liab != default_addr {
+         resolved.mm_liability_token_account = enc_liab;
+      }
+      resolved
    }
 
    /// Fetch live chain state + `NV1L` deltas and build an exact `ProofCyclePlan` without sending
@@ -1210,27 +1454,45 @@ mod rpc_runner {
       let mut effective_cfg = cfg.clone();
       effective_cfg.finder = effective_rpc_finder_config(cfg);
       let cfg = &effective_cfg;
-      let config_data = rpc
-         .get_account_data(&pdas.config_pda)?
+      let accs = rpc.get_multiple_accounts_data(&[
+         pdas.config_pda,
+         pdas.mm_config_pda,
+         pdas.mm_encumbrance_pda,
+         pdas.active_book_rows_pda,
+         pdas.active_book_legs_pda,
+         pdas.proof_session_pda,
+      ])?;
+      let config_data = accs[0]
+         .as_deref()
          .ok_or_else(|| "ConfigPda not found on-chain".to_string())?;
-      let approved_ops = decode_approved_operators(&config_data)?;
+      let approved_ops = decode_approved_operators(config_data)?;
 
-      let enc_data = rpc
-         .get_account_data(&pdas.mm_encumbrance_pda)?
+      let mm_config_data = accs[1]
+         .as_deref()
+         .ok_or_else(|| "MmConfigPda not found on-chain".to_string())?;
+      let mm_admin = MmAccountConfig::read_admin(mm_config_data)
+         .map_err(|e| format!("MmAccountConfig::read_admin: {e:?}"))?;
+
+      let enc_data = accs[2]
+         .as_deref()
          .ok_or_else(|| "MmEncumbrancePda not found on-chain".to_string())?;
-      let enc_view = MmEncumbrancePdaData::view_checked(&enc_data)
+      let enc_view = MmEncumbrancePdaData::view_checked(enc_data)
          .map_err(|e| format!("MmEncumbrancePdaData: {e:?}"))?;
-      if enc_view.portfolio_mode() != PORTFOLIO_MODE_STREAMING {
+      if !is_mode1_enabled(enc_view.portfolio_mode()) {
          return Err(format!(
-            "vault portfolio_mode is {}, expected 1",
+            "vault portfolio_mode is {}, expected 1 or 2",
             enc_view.portfolio_mode()
          ));
       }
+      let resolved_pdas = resolve_vault_token_accounts(
+         pdas,
+         ZeroPod::own(enc_view.mm_token_account()),
+         ZeroPod::own(enc_view.mm_liability_ata()),
+      );
+      let pdas = &resolved_pdas;
 
-      let rows_opt = rpc.get_account_data(&pdas.active_book_rows_pda)?;
-      let legs_opt = rpc.get_account_data(&pdas.active_book_legs_pda)?;
-      let book_pair = match (&rows_opt, &legs_opt) {
-         (Some(r), Some(l)) => Some((r.as_slice(), l.as_slice())),
+      let book_pair = match (accs[3].as_deref(), accs[4].as_deref()) {
+         (Some(r), Some(l)) => Some((r, l)),
          _ => None,
       };
 
@@ -1245,9 +1507,9 @@ mod rpc_runner {
          ),
       };
 
-      let session_opt = rpc.get_account_data(&pdas.proof_session_pda)?;
-      let stale_payer = match session_opt {
-         Some(ref sdata) if !sdata.is_empty() => {
+      let existing_proof_session_len = accs[5].as_deref().map(|d| d.len()).unwrap_or(0);
+      let stale_payer = match accs[5].as_deref() {
+         Some(sdata) if !sdata.is_empty() => {
             let sv = ProofSessionPdaData::view_checked(sdata)
                .map_err(|e| format!("ProofSessionPdaData: {e:?}"))?;
             if sv.session_active() != 0 {
@@ -1259,25 +1521,30 @@ mod rpc_runner {
          _ => None,
       };
 
-      let deltas = if enc_view.open_total_payout() == 0 {
+      let deltas = if enc_view.open_total_payout_mode1() == 0 {
          Vec::new()
       } else {
-         rpc.fetch_NV1L_delta_gap(
+         rpc.fetch_NV1L_delta_gap_ring_first(
+            &pdas.program_id,
             &pdas.mm_encumbrance_pda,
+            enc_data,
             synced_seq,
             synced_hash,
             enc_view.seq(),
             ZeroPod::own(enc_view.log_hash()),
+            None,
          )?
       };
 
       let (plan, _) = build_proof_plan_from_state(
          pdas,
          authority,
+         &mm_admin,
          &approved_ops,
-         &enc_data,
+         enc_data,
          book_pair,
          stale_payer,
+         existing_proof_session_len,
          &deltas,
          cfg,
       )?;
@@ -1297,32 +1564,56 @@ mod rpc_runner {
       let authority = Address::new_from_array(payer.pubkey().to_bytes());
       let mut txs_sent = 0usize;
 
-      // 1. Fetch ConfigPda, MmEncumbrancePda, ActiveBook PDAs, and ProofSessionPda.
-      let config_data = rpc
-         .get_account_data(&pdas.config_pda)?
+      // 1. Batch-fetch ConfigPda, MmConfigPda, MmEncumbrancePda, ProofSessionPda, DeltaStagePda,
+      //    and ActiveBook PDAs in a single getMultipleAccounts RPC round-trip.
+      let mut init_accs = rpc.get_multiple_accounts_data(&[
+         pdas.config_pda,
+         pdas.mm_config_pda,
+         pdas.mm_encumbrance_pda,
+         pdas.proof_session_pda,
+         pdas.delta_stage_pda,
+         pdas.active_book_rows_pda,
+         pdas.active_book_legs_pda,
+      ])?;
+      let config_data = init_accs[0]
+         .take()
          .ok_or_else(|| "ConfigPda not found on-chain".to_string())?;
       let approved_ops = decode_approved_operators(&config_data)?;
 
-      let enc_data = rpc
-         .get_account_data(&pdas.mm_encumbrance_pda)?
+      let mm_config_data = init_accs[1]
+         .take()
+         .ok_or_else(|| "MmConfigPda not found on-chain".to_string())?;
+      let mm_admin = MmAccountConfig::read_admin(&mm_config_data)
+         .map_err(|e| format!("MmAccountConfig::read_admin: {e:?}"))?;
+
+      let enc_data = init_accs[2]
+         .take()
          .ok_or_else(|| "MmEncumbrancePda not found on-chain".to_string())?;
       let enc_view = MmEncumbrancePdaData::view_checked(&enc_data)
          .map_err(|e| format!("MmEncumbrancePdaData: {e:?}"))?;
-      if enc_view.portfolio_mode() != PORTFOLIO_MODE_STREAMING {
+      if !is_mode1_enabled(enc_view.portfolio_mode()) {
          return Err(format!(
-            "vault portfolio_mode is {}, expected 1",
+            "vault portfolio_mode is {}, expected 1 or 2",
             enc_view.portfolio_mode()
          ));
       }
+      let resolved_pdas = resolve_vault_token_accounts(
+         pdas,
+         ZeroPod::own(enc_view.mm_token_account()),
+         ZeroPod::own(enc_view.mm_liability_ata()),
+      );
+      let pdas = &resolved_pdas;
 
-      let cur_enc = enc_view.encumbrance();
-      let open_payout = enc_view.open_total_payout();
+      let cur_enc = enc_view.encumbrance_mode1();
+      let open_payout = enc_view.open_total_payout_mode1();
       let pre_seq = enc_view.seq();
       let pre_hash: [u8; 32] = ZeroPod::own(enc_view.log_hash());
 
-      // 2. Abort any stale active ProofSessionPda first.
-      if let Some(sdata) = rpc.get_account_data(&pdas.proof_session_pda)? {
+      // 2. Abort any stale active ProofSessionPda first (`abort_proof_session` keeps the PDA open).
+      let mut ps_existing_len = 0usize;
+      if let Some(sdata) = init_accs[3].take() {
          if !sdata.is_empty() {
+            ps_existing_len = sdata.len();
             let sv = ProofSessionPdaData::view_checked(&sdata)
                .map_err(|e| format!("ProofSessionPdaData: {e:?}"))?;
             if sv.session_active() != 0 {
@@ -1339,8 +1630,118 @@ mod rpc_runner {
          }
       }
 
-      let rows_opt = rpc.get_account_data(&pdas.active_book_rows_pda)?;
-      let legs_opt = rpc.get_account_data(&pdas.active_book_legs_pda)?;
+      // 2b. Recover from any interrupted DeltaStagePda commit or chunked compaction.
+      let mut recovered_book_state = false;
+      if let Some(ds_data) = init_accs[4].take() {
+         if !ds_data.is_empty() {
+            let ds_hdr = DeltaStageHeader::view_checked(&ds_data)
+               .map_err(|e| format!("DeltaStageHeader: {e:?}"))?;
+            let ds_payer = *ds_hdr.payer();
+            if ds_hdr.apply_off() == 0 {
+               send_and_confirm_ix(
+                  rpc,
+                  payer,
+                  ix_abort_delta_stage(pdas, &authority, &ds_payer),
+                  15_000,
+                  cfg,
+               )?;
+               txs_sent += 1;
+            } else {
+               recovered_book_state = true;
+               let mut cleared = false;
+               let mut prev_apply_off = ds_hdr.apply_off();
+               for _ in 0..256 {
+                  send_and_confirm_ix(
+                     rpc,
+                     payer,
+                     ix_commit_staged_deltas(pdas, &authority, &ds_payer, 32),
+                     1_200_000,
+                     cfg,
+                  )?;
+                  txs_sent += 1;
+                  match rpc.get_account_data(&pdas.delta_stage_pda)? {
+                     None => {
+                        cleared = true;
+                        break;
+                     }
+                     Some(next_ds) => {
+                        let next_hdr = DeltaStageHeader::view_checked(&next_ds)
+                           .map_err(|e| format!("DeltaStageHeader: {e:?}"))?;
+                        let next_off = next_hdr.apply_off();
+                        if next_off <= prev_apply_off {
+                           return Err(format!(
+                              "DeltaStagePda recovery made no progress (apply_off stuck at {next_off})"
+                           ));
+                        }
+                        prev_apply_off = next_off;
+                     }
+                  }
+               }
+               if !cleared {
+                  return Err("DeltaStagePda still present after 256 commit_staged_deltas recovery attempts".to_string());
+               }
+            }
+         }
+      }
+
+      let mut rows_opt = if recovered_book_state {
+         rpc.get_account_data(&pdas.active_book_rows_pda)?
+      } else {
+         init_accs[5].take()
+      };
+      let mut compacted_recovered = false;
+      if let Some(ref rdata) = rows_opt {
+         if rdata.len() >= ACTIVE_BOOK_HEADER_LEN {
+            let hdr = unsafe { ActiveBookHeader::view_unchecked(&rdata[..ACTIVE_BOOK_HEADER_LEN]) };
+            if hdr.session_locked() == BOOK_LOCK_COMPACT {
+               compacted_recovered = true;
+               let mut unlocked = false;
+               let mut prev_read_row = hdr.compact_read_row();
+               for _ in 0..256 {
+                  send_and_confirm_ix(
+                     rpc,
+                     payer,
+                     ix_compact_active_book_chunked(pdas, &authority, &mm_admin, 2_048, 2_500),
+                     1_000_000,
+                     cfg,
+                  )?;
+                  txs_sent += 1;
+                  rows_opt = rpc.get_account_data(&pdas.active_book_rows_pda)?;
+                  let state = rows_opt
+                     .as_ref()
+                     .filter(|r| r.len() >= ACTIVE_BOOK_HEADER_LEN)
+                     .map(|r| {
+                        let h = unsafe {
+                           ActiveBookHeader::view_unchecked(&r[..ACTIVE_BOOK_HEADER_LEN])
+                        };
+                        (h.session_locked() != BOOK_LOCK_COMPACT, h.compact_read_row())
+                     });
+                  match state {
+                     None | Some((true, _)) => {
+                        unlocked = true;
+                        break;
+                     }
+                     Some((false, next_read_row)) => {
+                        if next_read_row <= prev_read_row {
+                           return Err(format!(
+                              "ActiveBookRowsPda compaction recovery made no progress (compact_read_row stuck at {next_read_row})"
+                           ));
+                        }
+                        prev_read_row = next_read_row;
+                     }
+                  }
+               }
+               if !unlocked {
+                  return Err("ActiveBookRowsPda still locked in BOOK_LOCK_COMPACT after 256 recovery attempts".to_string());
+               }
+            }
+         }
+      }
+      let legs_opt = if recovered_book_state || compacted_recovered {
+         rpc.get_account_data(&pdas.active_book_legs_pda)?
+      } else {
+         init_accs[6].take()
+      };
       let book_exists = rows_opt.is_some() && legs_opt.is_some();
 
       let mut book = match (&rows_opt, &legs_opt) {
@@ -1357,15 +1758,46 @@ mod rpc_runner {
       if open_payout == 0 {
          let mut compacted = false;
          if book_exists && book.dead_row_count() > 0 {
-            send_and_confirm_ix(
-               rpc,
-               payer,
-               ix_compact_active_book(pdas, &authority),
-               80_000,
-               cfg,
-            )?;
-            txs_sent += 1;
-            compacted = true;
+            let mut unlocked = false;
+            let mut prev_read_row: Option<u16> = None;
+            for _ in 0..256 {
+               send_and_confirm_ix(
+                  rpc,
+                  payer,
+                  ix_compact_active_book_chunked(pdas, &authority, &mm_admin, 2_048, 2_500),
+                  1_000_000,
+                  cfg,
+               )?;
+               txs_sent += 1;
+               compacted = true;
+               let r_opt = rpc.get_account_data(&pdas.active_book_rows_pda)?;
+               let state = r_opt
+                  .as_ref()
+                  .filter(|r| r.len() >= ACTIVE_BOOK_HEADER_LEN)
+                  .map(|r| {
+                     let h = unsafe {
+                        ActiveBookHeader::view_unchecked(&r[..ACTIVE_BOOK_HEADER_LEN])
+                     };
+                     (h.session_locked() != BOOK_LOCK_COMPACT, h.compact_read_row())
+                  });
+               match state {
+                  None | Some((true, _)) => {
+                     unlocked = true;
+                     break;
+                  }
+                  Some((false, next_read_row)) => {
+                     if prev_read_row.is_some_and(|p| next_read_row <= p) {
+                        return Err(format!(
+                           "ActiveBookRowsPda empty-book compaction made no progress (compact_read_row stuck at {next_read_row})"
+                        ));
+                     }
+                     prev_read_row = Some(next_read_row);
+                  }
+               }
+            }
+            if !unlocked {
+               return Err("ActiveBookRowsPda still locked in BOOK_LOCK_COMPACT after empty-book compaction".to_string());
+            }
          }
          return Ok(CycleOutcome {
             executed: false,
@@ -1379,12 +1811,15 @@ mod rpc_runner {
       }
 
       // 4. Local preview before spending any tx fees.
-      let preview_NV1L = rpc.fetch_NV1L_delta_gap(
+      let preview_NV1L = rpc.fetch_NV1L_delta_gap_ring_first(
+         &pdas.program_id,
          &pdas.mm_encumbrance_pda,
+         &enc_data,
          book.synced_seq,
          book.synced_log_hash,
          pre_seq,
          pre_hash,
+         None,
       )?;
       let preview_events: Vec<DeltaEvent> = preview_NV1L
          .iter()
@@ -1392,10 +1827,19 @@ mod rpc_runner {
          .collect::<Result<Vec<_>, _>>()?;
 
       let mut preview_book = book.clone();
-      preview_book.apply_events_and_encode_deltas(&preview_events, cfg.max_delta_chunk_bytes);
+      let preview_delta_chunks = preview_book
+         .try_apply_events_and_encode_deltas(&preview_events, cfg.max_delta_chunk_bytes)?;
+      let preview_carried = preview_book.clean_carryable_islands(&approved_ops);
+      let preview_skip: HashSet<u16> = preview_carried
+         .iter()
+         .flat_map(|(_, rows, _)| rows.iter().copied())
+         .collect();
+      let preview_carried_c: u64 = preview_carried.iter().map(|(_, _, c)| *c).sum();
+      let preview_ts = cfg.finder.session_ts;
       let preview_plan =
-         find_portfolio_proof_with_config(&preview_book, &approved_ops, &cfg.finder);
-      let preview_projected = preview_plan.total_c.min(cur_enc);
+         find_portfolio_proof_excluding(&preview_book, &approved_ops, &cfg.finder, &preview_skip);
+      let preview_total_c = preview_carried_c.saturating_add(preview_plan.total_c);
+      let preview_projected = preview_total_c.min(cur_enc);
       let preview_savings = cur_enc.saturating_sub(preview_projected);
 
       // 5. Threshold gate (`--min-savings`).
@@ -1426,75 +1870,128 @@ mod rpc_runner {
          txs_sent += 1;
       }
 
-      let snap_enc_data = rpc
-         .get_account_data(&pdas.mm_encumbrance_pda)?
+      let mut post_accs = rpc.get_multiple_accounts_data(&[
+         pdas.mm_encumbrance_pda,
+         pdas.active_book_rows_pda,
+         pdas.active_book_legs_pda,
+      ])?;
+      let snap_enc_data = post_accs[0]
+         .take()
          .ok_or_else(|| "MmEncumbrancePda disappeared after snapshot".to_string())?;
       let snap_view = MmEncumbrancePdaData::view_checked(&snap_enc_data)
          .map_err(|e| format!("MmEncumbrancePdaData post-snapshot: {e:?}"))?;
       let snap_seq = snap_view.snap_seq();
       let snap_hash: [u8; 32] = ZeroPod::own(snap_view.snap_log_hash());
+      let snap_ts = snap_view.snap_ts();
 
-      // Re-hydrate book after grow so allocated sizes are exact.
-      let post_rows = rpc
-         .get_account_data(&pdas.active_book_rows_pda)?
+      let post_rows = post_accs[1]
+         .take()
          .ok_or_else(|| "ActiveBookRowsPda missing after grow".to_string())?;
-      let post_legs = rpc
-         .get_account_data(&pdas.active_book_legs_pda)?
+      let post_legs = post_accs[2]
+         .take()
          .ok_or_else(|| "ActiveBookLegsPda missing after grow".to_string())?;
-      book = BookMirror::from_onchain_accounts(&post_rows, &post_legs)?;
 
-      let snap_NV1L = rpc.fetch_NV1L_delta_gap(
-         &pdas.mm_encumbrance_pda,
-         book.synced_seq,
-         book.synced_log_hash,
-         snap_seq,
-         snap_hash,
-      )?;
-      let snap_events: Vec<DeltaEvent> = snap_NV1L
-         .iter()
-         .map(DeltaEvent::from_NV1L)
-         .collect::<Result<Vec<_>, _>>()?;
+      // 8 & 9. Reuse preview proof only when sequence, hash, and rollback expiry state match `snap_ts`.
+      let can_reuse_preview = snap_seq == pre_seq
+         && snap_hash == pre_hash
+         && (preview_ts == snap_ts || !has_rollback_crossing(&preview_book, preview_ts, snap_ts));
+      let (sync_items, carried_islands, proof_plan, total_c) = if can_reuse_preview {
+         preview_book.allocated_rows_bytes = post_rows.len();
+         preview_book.allocated_legs_bytes = post_legs.len();
+         book = preview_book;
+         let mut sync_items: Vec<(ProverInstruction, u64)> = Vec::new();
+         push_delta_sync_ixs(
+            &mut sync_items,
+            pdas,
+            &authority,
+            &preview_delta_chunks,
+            preview_events.len(),
+         );
+         (sync_items, preview_carried, preview_plan, preview_total_c)
+      } else {
+         book = BookMirror::from_onchain_accounts(&post_rows, &post_legs)?;
+         let snap_NV1L = rpc.fetch_NV1L_delta_gap_ring_first(
+            &pdas.program_id,
+            &pdas.mm_encumbrance_pda,
+            &snap_enc_data,
+            book.synced_seq,
+            book.synced_log_hash,
+            snap_seq,
+            snap_hash,
+            None,
+         )?;
+         let snap_events: Vec<DeltaEvent> = snap_NV1L
+            .iter()
+            .map(DeltaEvent::from_NV1L)
+            .collect::<Result<Vec<_>, _>>()?;
+         let (extra_r, extra_l) = book.needed_growth_for_events(&snap_events);
+         let mut sync_items: Vec<(ProverInstruction, u64)> =
+            compute_grow_steps(true, extra_r, extra_l)
+               .into_iter()
+               .map(|(add_r, add_l)| (ix_grow_active_book(pdas, &authority, add_r, add_l), 25_000))
+               .collect();
+         let delta_chunks = book
+            .try_apply_events_and_encode_deltas(&snap_events, cfg.max_delta_chunk_bytes)?;
+         push_delta_sync_ixs(&mut sync_items, pdas, &authority, &delta_chunks, snap_events.len());
+         let carried = book.clean_carryable_islands(&approved_ops);
+         let skip: HashSet<u16> = carried
+            .iter()
+            .flat_map(|(_, rows, _)| rows.iter().copied())
+            .collect();
+         let carried_c: u64 = carried.iter().map(|(_, _, c)| *c).sum();
+         let mut snap_finder_cfg = cfg.finder.clone();
+         snap_finder_cfg.session_ts = snap_ts;
+         let plan = find_portfolio_proof_excluding(&book, &approved_ops, &snap_finder_cfg, &skip);
+         let tot = carried_c.saturating_add(plan.total_c);
+         (sync_items, carried, plan, tot)
+      };
 
-      // Top up growth (if extra bets arrived before snapshot) + pack all delta chunks.
-      let (extra_r, extra_l) = book.needed_growth_for_events(&snap_events);
-      let mut sync_items: Vec<(ProverInstruction, u64)> = compute_grow_steps(true, extra_r, extra_l)
-         .into_iter()
-         .map(|(add_r, add_l)| (ix_grow_active_book(pdas, &authority, add_r, add_l), 25_000))
-         .collect();
-      let delta_chunks =
-         book.apply_events_and_encode_deltas(&snap_events, cfg.max_delta_chunk_bytes);
-      push_delta_sync_ixs(&mut sync_items, pdas, &authority, &delta_chunks, snap_events.len());
-
-      // 8 & 9. Re-solve at exact `snap_seq`, then pack proof session (+ optional compact) into
-      // minimal CU/V1 multi-instruction txs!
-      let proof_plan = find_portfolio_proof_with_config(&book, &approved_ops, &cfg.finder);
       let mut proof_items = sync_items;
+      for add_bytes in compute_grow_proof_session_steps(ps_existing_len, book.rows.len()) {
+         proof_items.push((ix_grow_proof_session(pdas, &authority, add_bytes), 25_000));
+      }
       proof_items.push((ix_start_proof_session(pdas, &authority), 15_000));
+      for (slot, rows, _) in &carried_islands {
+         let carry_cu = 8_000 + (rows.len() as u64) * 35;
+         proof_items.push((ix_carry_clean_islands(pdas, &authority, *slot, rows), carry_cu));
+      }
+      let will_compact = should_compact(&book, cfg);
+      let mut free_cache_slots = if will_compact {
+         0
+      } else {
+         book.free_cache_slots()
+      };
       for island in &proof_plan.islands {
          let start_island_cu = 8_000 + (island.global_rows.len() as u64) * 40;
          proof_items.push((
             ix_start_island(pdas, &authority, &island.encode_start_island()),
             start_island_cu,
          ));
-         for (step_chunk, step_cu) in
-            island.encode_step_chunks_with_cu(&book, cfg.max_step_cu, cfg.max_step_bytes)
-         {
+         for (step_chunk, step_cu) in island.encode_step_chunks_with_cu(
+            &book,
+            cfg.max_step_cu,
+            cfg.max_step_bytes,
+            snap_ts,
+         ) {
             proof_items.push((ix_step_verify_tree(pdas, &authority, &step_chunk), step_cu));
          }
+         let is_full_weight = island.row_weights.len() != island.global_rows.len()
+            || island.row_weights.iter().all(|&w| w == FRAC_WEIGHT_DENOM);
+         if free_cache_slots > 0 && is_full_weight && island.global_rows.len() >= 2 {
+            let cache_cu = 10_000 + (island.global_rows.len() as u64) * 50;
+            proof_items.push((ix_cache_last_island(pdas, &authority, None), cache_cu));
+            free_cache_slots -= 1;
+         }
       }
-      proof_items.push((ix_finalize_proof_session(pdas, &authority, &authority), 50_000));
-
-      let compacted = should_compact(&book, cfg);
-      if compacted {
-         proof_items.push((ix_compact_active_book(pdas, &authority), 80_000));
-      }
+      let compacted =
+         push_finalize_and_compact_ixs(&mut proof_items, pdas, &authority, &mm_admin, &book, cfg);
 
       for batch in pack_tx_batches(proof_items, &authority, cfg.max_step_cu, cfg.max_tx_bytes)? {
          send_and_confirm_batch(rpc, payer, &batch, cfg)?;
          txs_sent += 1;
       }
 
-      let final_projected = proof_plan.total_c.min(cur_enc);
+      let final_projected = total_c.min(cur_enc);
       Ok(CycleOutcome {
          executed: true,
          reason: "proof finalized".to_string(),

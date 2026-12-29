@@ -8,7 +8,7 @@ import {
    SPL_TOKEN_PROGRAM_ID,
    SYSVAR_RENT_ID,
    SYSTEM_PROGRAM_ID,
-} from './constants.js';
+} from './constants';
 import {
    encodeFillCashoutQuoteIxData,
    encodeFillCashoutParlayQuoteIxData,
@@ -31,8 +31,10 @@ import {
    GET_QUOTE_PARLAY_IX_DISCRIMINATOR,
    MM_FILL_BET_RFQ_IX_DISCRIMINATOR,
    MM_FILL_PARLAY_RFQ_IX_DISCRIMINATOR,
+   PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR,
+   SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR,
    WITHDRAW_FROM_TOKEN_ACCOUNT_IX_DISCRIMINATOR,
-} from './codex.js';
+} from './codex';
 import {
    getAta,
    getEventStatePda,
@@ -55,7 +57,7 @@ import type {
    GetQuoteParlayIxData,
    MarketId,
    ParlayLegSel,
-} from './types.js';
+} from './types';
 import {
    validateEventGameState,
    validateEventId,
@@ -71,7 +73,7 @@ import {
    validateOdds,
    validateU16,
    validateU32Bigint,
-} from './validate.js';
+} from './validate';
 
 export {
    CLOSE_EVENT_IX_DISCRIMINATOR,
@@ -84,11 +86,13 @@ export {
    INIT_PROGRAM_IX_DISCRIMINATOR,
    MM_FILL_BET_RFQ_IX_DISCRIMINATOR,
    MM_FILL_PARLAY_RFQ_IX_DISCRIMINATOR,
+   PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR,
+   SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR,
    SET_RFQ_SIGNER_IX_DISCRIMINATOR,
    UPDATE_EVENT_STATE_IX_DISCRIMINATOR,
    WITHDRAW_FROM_TOKEN_ACCOUNT_IX_DISCRIMINATOR,
    WRITE_ARBITRARY_DATA_IX_DISCRIMINATOR,
-} from './codex.js';
+} from './codex';
 
 /**
  * Payload for MM **`get_quote`** (same wire as aggregator CPI `GetQuoteIxData`).
@@ -108,6 +112,7 @@ export type MmGetQuote = {
 export type MmGetQuoteParlay = {
    amount: bigint;
    minOddsScaled: bigint;
+   isNegated: boolean;
    legs: readonly ParlayLegSel[];
 };
 
@@ -137,7 +142,10 @@ export async function getInitProgramIx(
       ],
       data: encodeMarketMakerInstructionData({
          kind: 'initProgram',
-         data: { admin: feepayer, rfqSigner: rfqSigner ?? feepayer },
+         data: {
+            admin: feepayer,
+            rfqSigner: rfqSigner ?? feepayer,
+         },
       }),
    };
 }
@@ -178,12 +186,59 @@ export async function getSetRfqSignerIx(
    };
 }
 
+export async function getSetAllowRfqWithoutPdasIx(
+   admin: Address,
+   mmProgram: Address,
+   allowRfqWithoutPdas: boolean,
+): Promise<Instruction> {
+   const [configPda] = await getMmConfigPda(mmProgram);
+   return {
+      programAddress: mmProgram,
+      accounts: [ws(admin), rw(configPda), ro(SYSTEM_PROGRAM_ID)],
+      data: encodeMarketMakerInstructionData({
+         kind: 'setAllowRfqWithoutPdas',
+         allowRfqWithoutPdas,
+      }),
+   };
+}
+
+export async function getPullLiabilityShortfallIx(
+   mmProgram: Address,
+   mint: Address,
+   amount: bigint,
+): Promise<Instruction> {
+   const [configPda] = await getMmConfigPda(mmProgram);
+   const [mmInfoPda] = await getMmInfoPda(mmProgram);
+   const mmTokenAta = await getAta(configPda, mint);
+   const [encumbrancePda] = await getMmEncumbrancePda(mmProgram, mint);
+   const liabilityAta = await getAta(encumbrancePda, mint);
+   return {
+      programAddress: mmProgram,
+      accounts: [
+         rs(mmInfoPda),
+         rw(configPda),
+         rw(mmTokenAta),
+         rw(liabilityAta),
+         ro(mint),
+         ro(SPL_TOKEN_PROGRAM_ID),
+      ],
+      data: encodeMarketMakerInstructionData({
+         kind: 'pullLiabilityShortfall',
+         data: {
+            instructionDiscriminator: PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR,
+            amount,
+         },
+      }),
+   };
+}
+
 /** MM **`fill_bet_rfq`** CPI entry for single-bet RFQ (normally invoked by aggregator; exposed for tests). */
 export async function getMmFillBetRfqIx(
    user: Address,
    mmProgram: Address,
    marketId: MarketId,
    amountToSend: bigint,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const [configPda] = await getMmConfigPda(mmProgram);
    const [marketDataPda] = await getMmMarketDataPda(mmProgram, marketId);
@@ -200,6 +255,7 @@ export async function getMmFillBetRfqIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
+         ro(frontend),
          rs((await getMmInfoPda(mmProgram))[0]),
          rw(marketDataPda),
          rw(eventStatePda),
@@ -219,6 +275,7 @@ export async function getMmFillParlayRfqIx(
    mmProgram: Address,
    mint: Address,
    amountToSend: bigint,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const [configPda] = await getMmConfigPda(mmProgram);
    const mmTokenAta = await getAta(configPda, mint);
@@ -232,6 +289,7 @@ export async function getMmFillParlayRfqIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
+         ro(frontend),
          rs((await getMmInfoPda(mmProgram))[0]),
          rw(configPda),
          rw(mmTokenAta),
@@ -393,6 +451,7 @@ export async function getMmGetQuoteIx(
    quote: MmGetQuote,
    mmProgram: Address,
    user: Address,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const data: GetQuoteIxData = {
       instructionDiscriminator: GET_QUOTE_IX_DISCRIMINATOR,
@@ -410,7 +469,7 @@ export async function getMmGetQuoteIx(
    const ixData = encodeGetQuoteIxData(data);
    return {
       programAddress: mmProgram,
-      accounts: [ro(user), ro(CLOCK_ID), ro(marketDataPda), ro(eventStatePda), ro(mmConfigPda)],
+      accounts: [ro(user), ro(frontend), ro(CLOCK_ID), ro(marketDataPda), ro(eventStatePda), ro(mmConfigPda)],
       data: ixData,
    };
 }
@@ -424,12 +483,14 @@ export async function getMmGetQuoteParlayIx(
    quote: MmGetQuoteParlay,
    mmProgram: Address,
    user: Address,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const numLegs = quote.legs.length;
    const data: GetQuoteParlayIxData = {
       instructionDiscriminator: GET_QUOTE_PARLAY_IX_DISCRIMINATOR,
       amount: quote.amount,
       oddsScaled: quote.minOddsScaled,
+      isNegated: quote.isNegated,
       numLegs,
       legs: quote.legs,
    };
@@ -438,6 +499,7 @@ export async function getMmGetQuoteParlayIx(
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
+      ro(frontend),
       ro(CLOCK_ID),
       ro(mmConfigPda),
    ];
@@ -536,6 +598,7 @@ export async function getMmGetCashoutQuoteIx(
    params: Omit<GetCashoutQuoteIxData, 'instructionDiscriminator'>,
    mmProgram: Address,
    user: Address,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const full: GetCashoutQuoteIxData = {
       instructionDiscriminator: GET_CASHOUT_QUOTE_IX_DISCRIMINATOR,
@@ -550,6 +613,7 @@ export async function getMmGetCashoutQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
+         ro(frontend),
          ro(CLOCK_ID),
          ro(marketDataPda),
          ro(eventStatePda),
@@ -607,6 +671,7 @@ export async function getMmGetCashoutQuoteParlayIx(
    params: Omit<GetCashoutQuoteParlayIxData, 'instructionDiscriminator'>,
    mmProgram: Address,
    user: Address,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const full: GetCashoutQuoteParlayIxData = {
       instructionDiscriminator: GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR,
@@ -617,6 +682,7 @@ export async function getMmGetCashoutQuoteParlayIx(
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
+      ro(frontend),
       ro(CLOCK_ID),
       ro(mmConfigPda),
    ];
@@ -678,6 +744,7 @@ export async function getMmFillCashoutRfqIx(
    marketId: MarketId,
    amountToSend: bigint,
    paymentDest: Address,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const [configPda] = await getMmConfigPda(mmProgram);
    const [marketDataPda] = await getMmMarketDataPda(mmProgram, marketId);
@@ -692,6 +759,7 @@ export async function getMmFillCashoutRfqIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
+         ro(frontend),
          rs((await getMmInfoPda(mmProgram))[0]),
          rw(marketDataPda),
          rw(eventStatePda),
@@ -716,6 +784,7 @@ export async function getMmFillCashoutParlayRfqIx(
    mint: Address,
    amountToSend: bigint,
    paymentDest: Address,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const [configPda] = await getMmConfigPda(mmProgram);
    const mmTokenAta = await getAta(configPda, mint);
@@ -727,6 +796,7 @@ export async function getMmFillCashoutParlayRfqIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
+         ro(frontend),
          rs((await getMmInfoPda(mmProgram))[0]),
          rw(configPda),
          rw(mmTokenAta),
@@ -772,7 +842,15 @@ export type MarketMakerInstructionInput =
         odds1: bigint;
         odds2?: bigint;
      }
-   | { kind: 'initProgram'; feepayer: Address; mmProgram: Address }
+   | { kind: 'initProgram'; feepayer: Address; mmProgram: Address; rfqSigner?: Address }
+   | { kind: 'setRfqSigner'; admin: Address; mmProgram: Address; rfqSigner: Address }
+   | { kind: 'createTokenAccount'; admin: Address; mmProgram: Address; mint: Address }
+   | {
+        kind: 'setAllowRfqWithoutPdas';
+        admin: Address;
+        mmProgram: Address;
+        allowRfqWithoutPdas: boolean;
+     }
    | { kind: 'initEvent'; feepayer: Address; eventId: EventId; mmProgram: Address; eventBody?: Uint8Array }
    | {
         kind: 'updateEventState';
@@ -791,8 +869,30 @@ export type MarketMakerInstructionInput =
      }
    | { kind: 'closeEvent'; auth: Address; eventId: EventId; mmProgram: Address }
    | { kind: 'closeMarket'; auth: Address; marketId: MarketId; mmProgram: Address }
-   | { kind: 'getQuote'; quote: MmGetQuote; mmProgram: Address; user: Address }
-   | { kind: 'getQuoteParlay'; quote: MmGetQuoteParlay; mmProgram: Address; user: Address }
+   | { kind: 'getQuote'; quote: MmGetQuote; mmProgram: Address; user: Address; frontend?: Address }
+   | { kind: 'getQuoteParlay'; quote: MmGetQuoteParlay; mmProgram: Address; user: Address; frontend?: Address }
+   | {
+        kind: 'fillBetRfq';
+        user: Address;
+        mmProgram: Address;
+        marketId: MarketId;
+        amountToSend: bigint;
+        frontend?: Address;
+     }
+   | {
+        kind: 'fillParlayRfq';
+        user: Address;
+        mmProgram: Address;
+        mint: Address;
+        amountToSend: bigint;
+        frontend?: Address;
+     }
+   | {
+        kind: 'pullLiabilityShortfall';
+        mmProgram: Address;
+        mint: Address;
+        amount: bigint;
+     }
    | {
         kind: 'fillBetQuote';
         params: Omit<FillBetQuoteIxData, 'instructionDiscriminator'>;
@@ -813,6 +913,7 @@ export type MarketMakerInstructionInput =
         params: Omit<GetCashoutQuoteIxData, 'instructionDiscriminator'>;
         mmProgram: Address;
         user: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillCashoutQuote';
@@ -826,6 +927,7 @@ export type MarketMakerInstructionInput =
         params: Omit<GetCashoutQuoteParlayIxData, 'instructionDiscriminator'>;
         mmProgram: Address;
         user: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillCashoutParlayQuote';
@@ -842,6 +944,7 @@ export type MarketMakerInstructionInput =
         marketId: MarketId;
         amountToSend: bigint;
         paymentDest: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillCashoutParlayRfq';
@@ -850,6 +953,14 @@ export type MarketMakerInstructionInput =
         mint: Address;
         amountToSend: bigint;
         paymentDest: Address;
+        frontend?: Address;
+     }
+   | {
+        kind: 'withdrawFromTokenAccount';
+        admin: Address;
+        mmProgram: Address;
+        destinationAta: Address;
+        mint: Address;
      }
    | { kind: 'writeArbitraryData'; admin: Address; mmProgram: Address; account: Address; data: Uint8Array }
    | { kind: 'forceClosePda'; auth: Address; pda: Address; mmProgram: Address };
@@ -872,7 +983,17 @@ export async function getInstructionIx(input: MarketMakerInstructionInput): Prom
             input.odds2,
          );
       case 'initProgram':
-         return getInitProgramIx(input.feepayer, input.mmProgram);
+         return getInitProgramIx(input.feepayer, input.mmProgram, input.rfqSigner);
+      case 'setRfqSigner':
+         return getSetRfqSignerIx(input.admin, input.mmProgram, input.rfqSigner);
+      case 'createTokenAccount':
+         return getCreateTokenAccountIx(input.admin, input.mmProgram, input.mint);
+      case 'setAllowRfqWithoutPdas':
+         return getSetAllowRfqWithoutPdasIx(
+            input.admin,
+            input.mmProgram,
+            input.allowRfqWithoutPdas,
+         );
       case 'initEvent':
          return getInitEventIx(input.feepayer, input.eventId, input.mmProgram, input.eventBody);
       case 'updateEventState':
@@ -890,19 +1011,37 @@ export async function getInstructionIx(input: MarketMakerInstructionInput): Prom
       case 'closeMarket':
          return getCloseMarketIx(input.auth, input.mmProgram, input.marketId);
       case 'getQuote':
-         return getMmGetQuoteIx(input.quote, input.mmProgram, input.user);
+         return getMmGetQuoteIx(input.quote, input.mmProgram, input.user, input.frontend);
       case 'getQuoteParlay':
-         return getMmGetQuoteParlayIx(input.quote, input.mmProgram, input.user);
+         return getMmGetQuoteParlayIx(input.quote, input.mmProgram, input.user, input.frontend);
+      case 'fillBetRfq':
+         return getMmFillBetRfqIx(
+            input.user,
+            input.mmProgram,
+            input.marketId,
+            input.amountToSend,
+            input.frontend,
+         );
+      case 'fillParlayRfq':
+         return getMmFillParlayRfqIx(
+            input.user,
+            input.mmProgram,
+            input.mint,
+            input.amountToSend,
+            input.frontend,
+         );
+      case 'pullLiabilityShortfall':
+         return getPullLiabilityShortfallIx(input.mmProgram, input.mint, input.amount);
       case 'fillBetQuote':
          return getMmFillBetQuoteIx(input.params, input.mmProgram, input.user, input.liabilityAta);
       case 'fillParlayQuote':
          return getMmFillParlayQuoteIx(input.params, input.mmProgram, input.user, input.liabilityAta, input.mint);
       case 'getCashoutQuote':
-         return getMmGetCashoutQuoteIx(input.params, input.mmProgram, input.user);
+         return getMmGetCashoutQuoteIx(input.params, input.mmProgram, input.user, input.frontend);
       case 'fillCashoutQuote':
          return getMmFillCashoutQuoteIx(input.params, input.mmProgram, input.user, input.paymentDest);
       case 'getCashoutQuoteParlay':
-         return getMmGetCashoutQuoteParlayIx(input.params, input.mmProgram, input.user);
+         return getMmGetCashoutQuoteParlayIx(input.params, input.mmProgram, input.user, input.frontend);
       case 'fillCashoutParlayQuote':
          return getMmFillCashoutParlayQuoteIx(
             input.params,
@@ -918,6 +1057,7 @@ export async function getInstructionIx(input: MarketMakerInstructionInput): Prom
             input.marketId,
             input.amountToSend,
             input.paymentDest,
+            input.frontend,
          );
       case 'fillCashoutParlayRfq':
          return getMmFillCashoutParlayRfqIx(
@@ -926,6 +1066,14 @@ export async function getInstructionIx(input: MarketMakerInstructionInput): Prom
             input.mint,
             input.amountToSend,
             input.paymentDest,
+            input.frontend,
+         );
+      case 'withdrawFromTokenAccount':
+         return getWithdrawFromTokenAccountIx(
+            input.admin,
+            input.mmProgram,
+            input.destinationAta,
+            input.mint,
          );
       case 'writeArbitraryData':
          return getWriteArbitraryDataIx(input.admin, input.mmProgram, input.account, input.data);

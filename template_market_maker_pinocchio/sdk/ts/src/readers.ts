@@ -21,8 +21,8 @@ import {
 import {
    PINOCCHIO_TEMPLATE_MM_CONFIG_PDA,
    PINOCCHIO_TEMPLATE_MM_PROGRAM_ID,
-} from './constants.js';
-import { collateralAta, liabilityAta } from './instructions.js';
+} from './constants';
+import { collateralAta, liabilityAta } from './instructions';
 import type {
    ActiveBookLegsAccountData,
    ActiveBookRowsAccountData,
@@ -34,7 +34,7 @@ import type {
    MmMarketDataAccountData,
    NettingAccountData,
    ProofSessionAccountData,
-} from './types.js';
+} from './types';
 
 const PROGRAM = PINOCCHIO_TEMPLATE_MM_PROGRAM_ID;
 

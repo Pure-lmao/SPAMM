@@ -29,6 +29,7 @@ export function rfqBody(user: Address, amount: bigint, legs: readonly Leg[], bet
       user: String(user),
       betId: betId.toString(),
       amount: amount.toString(),
+      isNegated: false,
       selections: selections(legs),
    };
 }

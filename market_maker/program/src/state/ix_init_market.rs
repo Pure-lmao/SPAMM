@@ -7,7 +7,7 @@ use spamm_aggregator::state::MarketId;
 pub const INIT_MARKET_IX_DATA_MIN_LEN: usize = MarketId::WIRE_SIZE;
 
 /// Decoded from variable-length instruction data: `market_id` wire then the oracle **body** bytes
-/// (copied after the 6-byte header; account `space = 6 + max(n, 12)` so Doppler can write 12 body bytes).
+/// (copied after the 92-byte header+seq; account `space = 92 + max(n, 12)` so Doppler can write 12 body bytes).
 #[repr(C)]
 pub struct InitMarketIxPayload<'a> {
    pub market_id: MarketId,

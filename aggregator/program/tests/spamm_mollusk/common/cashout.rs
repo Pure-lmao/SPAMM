@@ -25,7 +25,7 @@ use super::fill::bet_token_ata;
 use super::fixtures::*;
 
 /// Fixed accounts before the first MM group on `fill_cashout` (through `clock_sysvar`).
-pub const FILL_CASHOUT_MM_GROUP_OFFSET: usize = 16;
+pub const FILL_CASHOUT_MM_GROUP_OFFSET: usize = 17;
 /// `fill_cashout` accounts per MM after the fixed prefix.
 pub const FILL_CASHOUT_MM_ACCOUNTS: usize = 9;
 
@@ -68,6 +68,7 @@ pub fn fill_cashout_metas_one_mm(
       escrow_pda_meta,
       escrow_ata_meta,
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(associated_token::ID, false),
@@ -143,6 +144,7 @@ pub fn fill_parlay_cashout_metas(
       escrow_pda_meta,
       escrow_ata_meta,
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(associated_token::ID, false),
@@ -224,6 +226,7 @@ pub fn fill_rfq_cashout_metas(
       escrow_pda_meta,
       escrow_ata_meta,
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(associated_token::ID, false),
@@ -301,6 +304,7 @@ pub fn fill_rfq_parlay_cashout_metas(
       escrow_pda_meta,
       escrow_ata_meta,
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(associated_token::ID, false),
@@ -368,6 +372,7 @@ pub fn claim_cashout_escrow_metas(
       AccountMeta::new(original_bet_pda, false),
       AccountMeta::new(cashout_pda, false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
       AccountMeta::new_readonly(sys, false),
@@ -375,6 +380,25 @@ pub fn claim_cashout_escrow_metas(
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(sys, false),
    ]
+}
+
+pub fn claim_cashout_escrow_metas_with_event_seqs(
+   escrow_pda: Pubkey,
+   escrow_ata: Pubkey,
+   original_bet_pda: Pubkey,
+   cashout_pda: Pubkey,
+   event_seq_pdas: &[Pubkey],
+) -> Vec<AccountMeta> {
+   let mut metas = claim_cashout_escrow_metas(
+      escrow_pda,
+      escrow_ata,
+      original_bet_pda,
+      cashout_pda,
+   );
+   for &es in event_seq_pdas {
+      metas.push(AccountMeta::new_readonly(es, false));
+   }
+   metas
 }
 
 pub fn claim_cashout_escrow_instruction(
@@ -391,6 +415,26 @@ pub fn claim_cashout_escrow_instruction(
          escrow_ata,
          original_bet_pda,
          cashout_pda,
+      ),
+   )
+}
+
+pub fn claim_cashout_escrow_instruction_with_event_seqs(
+   escrow_pda: Pubkey,
+   escrow_ata: Pubkey,
+   original_bet_pda: Pubkey,
+   cashout_pda: Pubkey,
+   event_seq_pdas: &[Pubkey],
+) -> Instruction {
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &[CLAIM_CASHOUT_ESCROW_IX_DISCRIMINATOR],
+      claim_cashout_escrow_metas_with_event_seqs(
+         escrow_pda,
+         escrow_ata,
+         original_bet_pda,
+         cashout_pda,
+         event_seq_pdas,
       ),
    )
 }
@@ -416,8 +460,11 @@ pub fn revert_cashout_metas(
       AccountMeta::new(encumbrance_pda(), false),
       AccountMeta::new(liability_token_ata(), false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(token::ID, false),
+      AccountMeta::new_readonly(sys, false),
+      AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
       AccountMeta::new_readonly(sys, false),
    ]
 }
@@ -437,6 +484,48 @@ pub fn revert_cashout_instruction(
          escrow_pda,
          escrow_ata,
       ),
+   )
+}
+
+pub fn revert_cashout_instruction_with_event_seq(
+   original_bet_pda: Pubkey,
+   cashout_pda: Pubkey,
+   escrow_pda: Pubkey,
+   escrow_ata: Pubkey,
+   event_seq_pda: Pubkey,
+) -> Instruction {
+   let mut metas = revert_cashout_metas(
+      original_bet_pda,
+      cashout_pda,
+      escrow_pda,
+      escrow_ata,
+   );
+   metas[18] = AccountMeta::new_readonly(event_seq_pda, false);
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &[REVERT_CASHOUT_IX_DISCRIMINATOR],
+      metas,
+   )
+}
+
+pub fn revert_cashout_instruction_with_fillers(
+   original_bet_pda: Pubkey,
+   cashout_pda: Pubkey,
+   escrow_pda: Pubkey,
+   escrow_ata: Pubkey,
+   filler_accounts: &[AccountMeta],
+) -> Instruction {
+   let mut metas = revert_cashout_metas(
+      original_bet_pda,
+      cashout_pda,
+      escrow_pda,
+      escrow_ata,
+   );
+   metas.extend_from_slice(filler_accounts);
+   Instruction::new_with_bytes(
+      agg_program_id(),
+      &[REVERT_CASHOUT_IX_DISCRIMINATOR],
+      metas,
    )
 }
 

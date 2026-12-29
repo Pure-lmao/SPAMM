@@ -19,13 +19,15 @@ import {
    encodeRfqCashoutMessageBytes,
    encodeRfqCashoutParlayMessageBytes,
    encodeRfqParlayMessageBytes,
-} from './codex/index.js';
+} from './codex/index';
 import {
    getFillRfqBetIx,
    getFillRfqCashoutIx,
    getFillRfqParlayCashoutIx,
    getFillRfqParlayIx,
-} from './instructions/index.js';
+   type FrontendAccount,
+} from './instructions/index';
+import type { NetworkOrProgramId } from './network';
 import {
    decodeRfqSignatureBase64,
    encodeMmHelloAuthMessage,
@@ -34,7 +36,7 @@ import {
    type RfqHttpRequestJson,
    type RfqQuoteJson,
    type RfqWsHelloMessage,
-} from './rfq_api.js';
+} from './rfq_api';
 import {
    RFQ_SIGNATURE_LEN,
    type FillRfqBetIxData,
@@ -55,12 +57,12 @@ import {
    type SignedRfqParlayQuote,
    type RfqFillIxFromQuote,
    type RfqCashoutFillIxFromQuote,
-} from './types.js';
+} from './types';
 import {
    validateOfferExpiry,
    validateFillRfqBetIxData,
    validateFillRfqParlayIxData,
-} from './validate.js';
+} from './validate';
 
 /** Verify an ed25519 signature for a Solana address (raw message bytes, no off-chain envelope). */
 export async function verifyEd25519SignatureForAddress(
@@ -129,7 +131,7 @@ export async function signMmHelloAuth(
       type: 'mm.hello',
       mmProgramId: input.mmProgramId,
       rfqSigner: rfqSigner.address,
-      timestamp,
+      timestamp: Number(timestamp),
       signature: encodeRfqSignatureBase64(signature),
    };
 }
@@ -139,7 +141,7 @@ export async function verifyMmHelloAuth(hello: RfqWsHelloMessage): Promise<boole
    const message = encodeMmHelloAuthMessage({
       mmProgramId: hello.mmProgramId,
       rfqSigner: hello.rfqSigner,
-      timestamp: hello.timestamp,
+      timestamp: BigInt(hello.timestamp),
    });
    return verifyEd25519SignatureForAddress(
       hello.rfqSigner as Address,
@@ -313,6 +315,7 @@ export function signedRfqParlayToFillIxData(
       oddsScaled: quote.offer.oddsScaled,
       offerExpiry: quote.offer.offerExpiry,
       makerSalt: quote.offer.makerSalt,
+      isNegated: quote.offer.isNegated,
       numLegs: quote.offer.numLegs,
       legs: quote.offer.legs,
       signature: quote.signature,
@@ -363,7 +366,8 @@ export function rfqRequestAndQuoteToFillIxData(
    if (amount > maxStake) {
       throw new RangeError('amount must be <= quote.maxStake');
    }
-   validateOfferExpiry(quote.offerExpiry, 'quote.offerExpiry', nowUnixSecs);
+   const offerExpiry = BigInt(quote.offerExpiry);
+   validateOfferExpiry(offerExpiry, 'quote.offerExpiry', nowUnixSecs);
    if (quote.legOddsScaled.length !== request.selections.length) {
       throw new RangeError(
          `legOddsScaled.length (${quote.legOddsScaled.length}) must equal selections.length (${request.selections.length})`,
@@ -385,7 +389,7 @@ export function rfqRequestAndQuoteToFillIxData(
          eventGameState: sel.eventGameState,
          maxStake,
          oddsScaled,
-         offerExpiry: quote.offerExpiry,
+         offerExpiry,
          makerSalt: BigInt(quote.makerSalt),
          signature,
       };
@@ -408,11 +412,12 @@ export function rfqRequestAndQuoteToFillIxData(
    const data: FillRfqParlayIxData = {
       betId: BigInt(request.betId),
       amount,
+      isNegated: request.isNegated,
       numLegs: n,
       legs,
       maxStake,
       oddsScaled,
-      offerExpiry: quote.offerExpiry,
+      offerExpiry,
       makerSalt: BigInt(quote.makerSalt),
       signature,
    };
@@ -428,6 +433,9 @@ export async function getFillRfqIxFromData(
    feepayer: Address,
    user: Address,
    hasActiveNetting: boolean,
+   frontend?: FrontendAccount,
+   allowRfqWithoutPdas = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    if (fill.kind === 'fillRfqBet') {
       return getFillRfqBetIx(
@@ -436,6 +444,9 @@ export async function getFillRfqIxFromData(
          user,
          fill.mmProgram,
          hasActiveNetting,
+         frontend,
+         allowRfqWithoutPdas,
+         networkOrProgramId,
       );
    }
    return getFillRfqParlayIx(
@@ -443,6 +454,9 @@ export async function getFillRfqIxFromData(
       feepayer,
       user,
       fill.mmProgram,
+      frontend,
+      hasActiveNetting,
+      networkOrProgramId,
    );
 }
 
@@ -453,16 +467,25 @@ export async function getFillRfqCashoutIxFromData(
    fill: Extract<RfqCashoutFillIxFromQuote, { kind: 'fillRfqCashout' }>,
    feepayer: Address,
    bet: BetAccountData,
+   frontend?: FrontendAccount,
+   allowRfqWithoutPdas?: boolean,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction>;
 export async function getFillRfqCashoutIxFromData(
    fill: Extract<RfqCashoutFillIxFromQuote, { kind: 'fillRfqParlayCashout' }>,
    feepayer: Address,
    parlay: ParlayBetAccountData,
+   frontend?: FrontendAccount,
+   allowRfqWithoutPdas?: boolean,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction>;
 export async function getFillRfqCashoutIxFromData(
    fill: RfqCashoutFillIxFromQuote,
    feepayer: Address,
    ticket: BetAccountData | ParlayBetAccountData,
+   frontend?: FrontendAccount,
+   allowRfqWithoutPdas = false,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    if (fill.kind === 'fillRfqCashout') {
       return getFillRfqCashoutIx(
@@ -471,6 +494,9 @@ export async function getFillRfqCashoutIxFromData(
          ticket as BetAccountData,
          fill.marketId,
          fill.mmProgram,
+         frontend,
+         allowRfqWithoutPdas,
+         networkOrProgramId,
       );
    }
    return getFillRfqParlayCashoutIx(
@@ -479,6 +505,8 @@ export async function getFillRfqCashoutIxFromData(
       ticket as ParlayBetAccountData,
       fill.marketIds,
       fill.mmProgram,
+      frontend,
+      networkOrProgramId,
    );
 }
 

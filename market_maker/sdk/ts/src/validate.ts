@@ -1,4 +1,4 @@
-import { ADDRESS_LEN, MAX_PARLAY_LEGS, ODDS_SCALE } from './constants.js';
+import { ADDRESS_LEN, MAX_PARLAY_LEGS, ODDS_SCALE } from './constants';
 import { numSidesForMkt, Sport } from 'spamm-aggregator-sdk';
 import {
    type EventGameState,
@@ -13,7 +13,7 @@ import {
    type GetCashoutQuoteParlayIxData,
    type MarketId,
    type ParlayLegSel,
-} from './types.js';
+} from './types';
 
 const U8_MAX = 255;
 export const U16_MAX = 65535;
@@ -112,6 +112,8 @@ export function validateSportEnum(sport: Sport, label = 'sport'): void {
       case Sport.Golf:
       case Sport.Cricket:
       case Sport.Motorsports:
+      case Sport.Mma:
+      case Sport.Boxing:
       case Sport.Cs2:
       case Sport.Dota:
       case Sport.Lol:
@@ -141,9 +143,6 @@ export function validateMarketId(m: MarketId, label = 'marketId'): void {
    validateU64(m.player, `${label}.player`);
    validateU16(m.mkt, `${label}.mkt`);
    validateU8(m.period, `${label}.period`);
-   if (typeof m.isPregame !== 'boolean') {
-      throw new TypeError(`${label}.isPregame must be a boolean`);
-   }
 }
 
 export function validateGetQuoteIxData(data: GetQuoteIxData, label = 'getQuote'): void {
@@ -171,6 +170,9 @@ export function validateParlayLegSel(leg: ParlayLegSel, label: string): void {
 export function validateGetQuoteParlayIxData(ix: GetQuoteParlayIxData, label = 'getQuoteParlay'): void {
    validatePositiveU64(ix.amount, `${label}.amount`);
    validateOdds(ix.oddsScaled, `${label}.oddsScaled`);
+   if (typeof ix.isNegated !== 'boolean') {
+      throw new TypeError(`${label}.isNegated must be a boolean`);
+   }
    validateU8(ix.numLegs, `${label}.numLegs`);
    if (ix.numLegs < 2 || ix.numLegs > MAX_PARLAY_LEGS) {
       throw new RangeError(`${label}.numLegs must be in [2, ${MAX_PARLAY_LEGS}]`);
@@ -246,6 +248,9 @@ export function validateGetCashoutQuoteParlayIxData(
    validateU64(ix.minPayout, `${label}.minPayout`);
    if (ix.minPayout > ix.payout) {
       throw new RangeError(`${label}.minPayout must be <= payout`);
+   }
+   if (typeof ix.isNegated !== 'boolean') {
+      throw new TypeError(`${label}.isNegated must be a boolean`);
    }
    validateU8(ix.numLegs, `${label}.numLegs`);
    if (ix.numLegs < 2 || ix.numLegs > MAX_PARLAY_LEGS) {

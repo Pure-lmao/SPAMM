@@ -3,11 +3,11 @@ use pinocchio::{
    ProgramResult, Address
 };
 use pinocchio_log::log;
-use pinocchio_system::instructions::CreateAccount;
+use pinocchio_system::ID as SYSTEM_ID;
 
 use crate::checks::admin_is;
 use spamm_aggregator::{
-   helpers::{get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
+   helpers::{create_pda_account, get_rent, verify_rent_sysvar, verify_signer, verify_system_program},
    state::{
       market_id_pda_seed_parts, MarketId, MmMarketDataPdaData,
       MM_MARKET_DATA_PDA_DISCRIMINATOR, MM_MARKET_DATA_PDA_MIN_LEN, MM_MARKET_DATA_PDA_SEED,
@@ -35,7 +35,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       log!("init_market: admin");
       return Err(ProgramError::IncorrectAuthority);
    }
-   if unlikely(market.lamports() > 0 || market.data_len() > 0) {
+   if unlikely(market.data_len() != 0 || !market.owned_by(&SYSTEM_ID)) {
       log!("init_market: account must be empty");
       return Err(ProgramError::InvalidAccountData);
    }
@@ -60,19 +60,20 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       Seed::from(&bump_seed as &[u8]),
    ];
    let signers = [Signer::from(&signer_seeds)];
-   CreateAccount {
-      from: feepayer,
-      to: market,
-      lamports: get_rent(rent_sysvar, space)?,
+   create_pda_account(
+      feepayer,
+      market,
+      get_rent(rent_sysvar, space)?,
       space,
-      owner: program_id,
-   }
-   .invoke_signed(&signers)?;
+      program_id,
+      &signers,
+   )?;
    let mut body = market.try_borrow_mut()?;
    let initial = MmMarketDataPdaData {
       discriminator: MM_MARKET_DATA_PDA_DISCRIMINATOR,
       bump,
+      market_id,
    };
-   zeropod::write(&initial, body.as_mut())?;
+   zeropod::write(&initial, &mut body[..MM_MARKET_DATA_PDA_MIN_LEN])?;
    Ok(())
 }

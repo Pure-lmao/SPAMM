@@ -81,7 +81,16 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
             return Err(ProgramError::InvalidInstructionData);
          }
       }
-      x if x == MarketResultStatus::Cancelled as u8 || x == MarketResultStatus::Push as u8 => {}
+      x if x == MarketResultStatus::Cancelled as u8 => {}
+      x if x == MarketResultStatus::Push as u8 => {
+         let allows_push = split_market_info(event_id.sport, player, mkt)
+            .map(|info| info.has_push)
+            .unwrap_or(true);
+         if unlikely(!allows_push) {
+            log!("post_market_result: Push not allowed on non-pushable market");
+            return Err(ProgramError::InvalidInstructionData);
+         }
+      }
       _ => {
          log!("post_market_result: invalid status");
          return Err(ProgramError::InvalidInstructionData);

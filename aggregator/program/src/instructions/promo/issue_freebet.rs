@@ -10,7 +10,7 @@
 //! 6. `system_program` (readonly)
 //! 7. `clock_sysvar` (readonly)
 //!
-//! Data: `freebet_id u32`, `expiry u32`, `amount u64`, `min_odds_scaled u32`, `max_odds_scaled u32`,
+//! Data: `freebet_id u32`, `expiry u64`, `amount u64`, `min_odds_scaled u32`, `max_odds_scaled u32`,
 //! `min_legs u8`, `num_mms u8`, `num_operators u8`, then `Address × num_mms`, then `Address × num_operators`.
 
 use pinocchio::{

@@ -7,14 +7,14 @@ import {
    decodeEventStateData,
    decodeMmAccountConfig,
    decodeMmOracleMarketData,
-} from './codex.js';
+} from './codex';
 import type {
    EventId,
    EventStateData,
    MarketId,
    MmAccountConfig,
    MmOracleMarketData,
-} from './types.js';
+} from './types';
 import { getMmConfigPda, getEventStatePda, getMmMarketDataPda } from 'spamm-aggregator-sdk';
 
 export type ProgramAccountRaw = Readonly<{

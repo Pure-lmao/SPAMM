@@ -6,4 +6,6 @@ pub enum TemplateError {
    NotAdmin,
    #[msg("token vault is empty")]
    EmptyVault,
+   #[msg("market account does not match market_id")]
+   BadAccount,
 }

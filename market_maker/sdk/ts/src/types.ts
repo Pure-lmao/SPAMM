@@ -1,6 +1,6 @@
 import type { Address } from '@solana/kit';
 
-import { ADDRESS_LEN, MAX_PARLAY_LEGS, MAX_RFQ_PARLAY_LEGS, U32_LEN, U64_LEN } from './constants.js';
+import { ADDRESS_LEN, MAX_PARLAY_LEGS, MAX_RFQ_PARLAY_LEGS, U32_LEN, U64_LEN } from './constants';
 
 export { MAX_PARLAY_LEGS, MAX_RFQ_PARLAY_LEGS};
 
@@ -12,15 +12,16 @@ export const EVENT_GAME_STATE_LEN = 8;
 /** `update_event_state` payload length (after discriminator byte). `EventId::WIRE_SIZE` + `u16` + `EventGameState`. */
 export const UPDATE_EVENT_STATE_IX_PAYLOAD_LEN = EVENT_ID_WIRE_SIZE + 2 + EVENT_GAME_STATE_LEN;
 /** `MarketId` wire without `operator` and `mint`. */
-export const MARKET_ID_BODY_WIRE_SIZE = EVENT_ID_WIRE_SIZE + U64_LEN + 2 + 1 + 1;
+export const MARKET_ID_BODY_WIRE_SIZE = EVENT_ID_WIRE_SIZE + U64_LEN + 2 + 1;
 export const MARKET_ID_WIRE_SIZE = MARKET_ID_BODY_WIRE_SIZE + ADDRESS_LEN + ADDRESS_LEN;
-/** MM `["config"]` PDA header (`disc` + `bump` + `admin` + `rfq_signer`). Account may be longer. */
-export const MM_CONFIG_PDA_HEADER_LEN = 1 + 1 + ADDRESS_LEN + ADDRESS_LEN;
+/** MM `["config"]` PDA header (`disc` + `bump` + `admin` + `rfq_signer` + `allow_rfq_without_pdas`). Account may be longer. */
+export const MM_CONFIG_PDA_HEADER_LEN = 1 + 1 + ADDRESS_LEN + ADDRESS_LEN + 1;
 
 /** `EventStateData` header on-chain (`other.rs`). Account may be longer. */
 export const EVENT_STATE_HEADER_LEN = 1 + 1 + EVENT_ID_WIRE_SIZE + 2 + EVENT_GAME_STATE_LEN;
 export const INIT_PROGRAM_IX_DATA_LEN = 2 * ADDRESS_LEN;
 export const FILL_RFQ_IX_WIRE_LEN = 9;
+export const PULL_LIABILITY_SHORTFALL_IX_WIRE_LEN = 9;
 /** Full MM `get_quote` ix data (includes leading discriminator). */
 export const GET_QUOTE_IX_WIRE_LEN =
    1 + U64_LEN + U32_LEN + MARKET_ID_WIRE_SIZE + 1 + EVENT_GAME_STATE_LEN + 2;
@@ -32,13 +33,13 @@ export const GET_CASHOUT_QUOTE_IX_WIRE_LEN =
 export const FILL_CASHOUT_QUOTE_IX_WIRE_LEN =
    1 + U64_LEN + U64_LEN + MARKET_ID_WIRE_SIZE + 1 + EVENT_GAME_STATE_LEN + 2;
 export const PARLAY_LEG_SEL_LEN = MARKET_ID_WIRE_SIZE + 1 + 2 + EVENT_GAME_STATE_LEN;
-export const GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN = 1 + U64_LEN + U64_LEN + U64_LEN + 1;
+export const GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN = 1 + U64_LEN + U64_LEN + U64_LEN + 1 + 1;
 export const getCashoutQuoteParlayIxWireLen = (numLegs: number): number =>
    GET_CASHOUT_QUOTE_PARLAY_IX_HEADER_LEN + numLegs * PARLAY_LEG_SEL_LEN;
 export const FILL_CASHOUT_PARLAY_QUOTE_IX_WIRE_LEN = 1 + U64_LEN + U64_LEN;
 export const PARLAY_LEG_QUOTED_LEN = PARLAY_LEG_SEL_LEN + U32_LEN;
 export const PARLAY_LEG_WIRE_LEN = PARLAY_LEG_QUOTED_LEN + 1;
-export const GET_QUOTE_PARLAY_IX_HEADER_LEN = 1 + U64_LEN + U32_LEN + 1;
+export const GET_QUOTE_PARLAY_IX_HEADER_LEN = 1 + U64_LEN + U32_LEN + 1 + 1;
 /** Max MM `get_quote_parlay` ix data (includes leading discriminator `122`). */
 /** Max MM `get_quote_parlay` ix data (includes leading discriminator `122`). Prefer {@link getQuoteParlayIxWireLen}. */
 export const GET_QUOTE_PARLAY_IX_WIRE_LEN_MAX = GET_QUOTE_PARLAY_IX_HEADER_LEN + MAX_PARLAY_LEGS * PARLAY_LEG_SEL_LEN;
@@ -52,10 +53,10 @@ export const FILL_QUOTE_PARLAY_IX_WIRE_LEN = 1 + U64_LEN + U32_LEN + U64_LEN;
 export const UPDATE_ORACLE_IX_PAYLOAD_LEN = U32_LEN + U32_LEN + U32_LEN + U32_LEN;
 
 /**
- * Oracle PDA after `init_market`: 6-byte header (`disc` + `bump` + `u32` sequence) + three `u32` odds.
- * On-chain space is `6 + max(body, 12)` = **18** bytes. The third odds word may be 0.
+ * Oracle PDA after `init_market`: 88-byte `MmMarketData` header (`disc` + `bump` + `market_id`)
+ * + `u32` sequence + three `u32` odds. On-chain space is `92 + max(body, 12)` = **104** bytes.
  */
-export const MM_ORACLE_ACCOUNT_LEN = 18;
+export const MM_ORACLE_ACCOUNT_LEN = 2 + MARKET_ID_WIRE_SIZE + U32_LEN + 3 * U32_LEN;
 
 /** Wire `u8` (`state/ids.rs`). */
 export enum Sport {
@@ -69,6 +70,8 @@ export enum Sport {
    Golf = 7,
    Motorsports = 8,
    Cricket = 9,
+   Mma = 10,
+   Boxing = 11,
    Cs2 = 101,
    Dota = 102,
    Lol = 103,
@@ -86,7 +89,6 @@ export type MarketId = {
    player: bigint;
    mkt: number;
    period: number;
-   isPregame: boolean;
    operator: Address;
    mint: Address;
 };
@@ -128,6 +130,7 @@ export type GetQuoteParlayIxData = {
    instructionDiscriminator: number;
    amount: bigint;
    oddsScaled: bigint;
+   isNegated: boolean;
    numLegs: number;
    legs: readonly ParlayLegSel[];
 };
@@ -147,6 +150,7 @@ export type MmAccountConfig = {
    bump: number;
    admin: Address;
    rfqSigner: Address;
+   allowRfqWithoutPdas: boolean;
 };
 
 /** Event state PDA (`EVENT_STATE_DISCRIMINATOR`). */
@@ -163,10 +167,11 @@ export type EventStateData = {
    gameState: EventGameState;
 };
 
-/** Oracle / market-data PDA: 6-byte header + three `u32` LE odds (third may be 0). */
+/** Oracle / market-data PDA: 88-byte header (`disc` + `bump` + `marketId`) + `u32` sequence + three `u32` LE odds. */
 export type MmOracleMarketData = {
    discriminator: number;
    bump: number;
+   marketId: MarketId;
    sequence: bigint;
    odds0: bigint;
    odds1: bigint;
@@ -220,6 +225,7 @@ export type GetCashoutQuoteParlayIxData = {
    amount: bigint;
    payout: bigint;
    minPayout: bigint;
+   isNegated: boolean;
    numLegs: number;
    legs: ParlayLegSel[];
 };
@@ -238,6 +244,11 @@ export type InitProgramIxData = {
 export type FillRfqIxData = {
    instructionDiscriminator: number;
    amountToSend: bigint;
+};
+
+export type PullLiabilityShortfallIxData = {
+   instructionDiscriminator: number;
+   amount: bigint;
 };
 
 export type MmReturnData = {
@@ -262,8 +273,11 @@ export type DecodedMarketMakerInstruction =
    | { kind: 'updateOracle'; sequence: bigint; odds0: bigint; odds1: bigint; odds2: bigint }
    | { kind: 'initProgram'; data: InitProgramIxData }
    | { kind: 'setRfqSigner' }
+   | { kind: 'createTokenAccount' }
+   | { kind: 'setAllowRfqWithoutPdas'; allowRfqWithoutPdas: boolean }
    | { kind: 'fillBetRfq'; data: FillRfqIxData }
    | { kind: 'fillParlayRfq'; data: FillRfqIxData }
+   | { kind: 'pullLiabilityShortfall'; data: PullLiabilityShortfallIxData }
    | { kind: 'getQuote'; data: GetQuoteIxData }
    | { kind: 'fillBetQuote'; data: FillBetQuoteIxData }
    | { kind: 'getQuoteParlay'; data: GetQuoteParlayIxData }
@@ -284,5 +298,6 @@ export type DecodedMarketMakerInstruction =
      }
    | { kind: 'closeEvent'; eventId: EventId }
    | { kind: 'closeMarket'; marketId: MarketId }
+   | { kind: 'withdrawFromTokenAccount' }
    | { kind: 'writeArbitraryData'; data: Uint8Array }
    | { kind: 'forceClosePda' };

@@ -1,6 +1,6 @@
 //! Promotional freebet PDA: constraints + Available/Used state.
 //!
-//! PDA seeds: **`["freebet", auth, freebet_id_le]`** (see [`FREEBET_ACCOUNT_SEED`]).
+//! PDA seeds: **`["freebet", auth, mint, freebet_id_le]`** (see [`FREEBET_ACCOUNT_SEED`]).
 //! Layout: fixed [`FreebetAccountHeader`] + trailing `Address` × `num_mms` + `Address` × `num_operators`.
 
 use pinocchio::{Address, address::address_eq, error::ProgramError, hint::{likely, unlikely}};

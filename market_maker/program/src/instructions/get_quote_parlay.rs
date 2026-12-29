@@ -14,6 +14,8 @@
 //! no staging array — to keep the BPF stack frame within the 4 KiB limit.
 
 use pinocchio::{AccountView, Address, hint::unlikely};
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+use pinocchio::syscalls::sol_set_return_data;
 use pinocchio_log::log;
 use zeropod::{Layout, ZeroPod};
 
@@ -30,7 +32,8 @@ use spamm_aggregator::{
    QuoteResult,
    constants::{MAX_PARLAY_LEGS, ODDS_SCALE},
    state::{
-      parlay_quote_return_wire_len, PARLAY_LEG_SEL_LEN, PARLAY_QUOTE_RETURN_WIRE_LEN,
+      parlay_quote_return_wire_len, INVALID_SPORT, PARLAY_LEG_SEL_LEN,
+      PARLAY_QUOTE_RETURN_WIRE_LEN,
       mm_parlay_quote::{ParlayLegQuoted, ParlayLegSel},
       mm_quote::GetParlayQuoteReturnWire,
    },
@@ -112,11 +115,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
          return Ok(());
       }
       let sport = leg.market_id.event_id.sport;
-      if unlikely(
-         (sport == 0) ||
-         (sport > 10 && sport < 101) ||
-         (sport > 101 && sport < 110)
-      ) {
+      if unlikely(sport == INVALID_SPORT) {
          log!("get_quote_parlay: invalid sport");
          set_get_parlay_quote_return_data(0, 0, 0, [0; MAX_PARLAY_LEGS])?;
          return Ok(());
@@ -140,7 +139,7 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       return Ok(());
    }
 
-   let odds_scaled = match product_parlay_odds(n, &legs_out[..n]) {
+   let yes_odds_scaled = match product_parlay_odds(n, &legs_out[..n]) {
       Ok(v) => v,
       Err(_) => {
          log!("get_quote_parlay: arithmetic overflow");
@@ -149,11 +148,30 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
       }
    };
 
-   if unlikely(odds_scaled <= ODDS_SCALE as u32) {
-      log!("get_quote_parlay: combined odds below ODDS_SCALE (1.0): {}", odds_scaled);
+   if unlikely(yes_odds_scaled <= ODDS_SCALE as u32) {
+      log!("get_quote_parlay: combined odds below ODDS_SCALE (1.0): {}", yes_odds_scaled);
       set_get_parlay_quote_return_data(0, 0, 0, [0; MAX_PARLAY_LEGS])?;
       return Ok(());
    }
+
+   let odds_scaled = if header.is_negated {
+      // Naive complement pricing: O_NO = floor(O_YES * ODDS_SCALE / (O_YES - ODDS_SCALE)).
+      let denom = (yes_odds_scaled as u128) - ODDS_SCALE;
+      match (yes_odds_scaled as u128)
+         .checked_mul(ODDS_SCALE)
+         .and_then(|num| num.checked_div(denom))
+         .and_then(|v| u32::try_from(v).ok())
+      {
+         Some(v) if v > ODDS_SCALE as u32 => v,
+         _ => {
+            log!("get_quote_parlay: negated odds overflow or <= ODDS_SCALE");
+            set_get_parlay_quote_return_data(0, 0, 0, [0; MAX_PARLAY_LEGS])?;
+            return Ok(());
+         }
+      }
+   } else {
+      yes_odds_scaled
+   };
 
    if unlikely(odds_scaled < header.odds_scaled) {
       log!("get_quote_parlay: combined odds below caller min hint");
@@ -162,7 +180,9 @@ pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) 
    }
 
    let max_amount = core::cmp::min(header.amount, MAX_QUOTE_STAKE_UNITS);
-   let leg_odds_arr = {
+   let leg_odds_arr = if header.is_negated {
+      [0u32; MAX_PARLAY_LEGS]
+   } else {
       let mut out = [0u32; MAX_PARLAY_LEGS];
       for i in 0..n {
          out[i] = legs_out.get(i).map(|l| l.odds_scaled).unwrap_or(0);
@@ -203,7 +223,7 @@ fn set_get_parlay_quote_return_data(
    }
    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
    unsafe {
-      pinocchio::syscalls::sol_set_return_data(out.as_ptr(), wire_len as u64);
+      sol_set_return_data(out.as_ptr(), wire_len as u64);
    }
    #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
    {

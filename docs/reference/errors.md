@@ -59,6 +59,7 @@ the transaction, not to retry.
 | `47` | `ProofStackOverflow` | DFS stack exceeded `MAX_STACK_DEPTH` (48) or underflowed. | Emit fewer nested `SplitMarket` ops or flatten the tree. |
 | `48` | `MarketNotSplittable` | Target market cannot be split with `SplitMarket`. | Emit a leaf op for that market instead. |
 | `49` | `LateRollbackInsufficientBuffer` | Late rollback would push encumbrance above the liability ATA balance. | Top up the vault before the late rollback, or accept the earlier on-time rollback. |
+| `50` | `BetOutsideValidSeqRange` | Live bet timestamp exceeds `max_valid_ts` for its `event_state_sequence` (or `seq` was skipped) in `EventSeqPda`. | Roll back the live ticket with `rollback_bet` before settling. |
 
 ## Reading errors in TypeScript
 
@@ -66,20 +67,20 @@ the transaction, not to retry.
 code rather than on message text:
 
 ```ts
-import { SpammError, decodeSpammError } from 'spamm-aggregator-sdk';
+import { SpammErrorCode, parseSpammErrorCode } from 'spamm-aggregator-sdk';
 
 try {
    await sendTransaction();
 } catch (err) {
-   const code = decodeSpammError(err);
-   if (code === SpammError.QuoteExpired) {
+   const code = parseSpammErrorCode(err);
+   if (code === SpammErrorCode.QuoteExpired) {
       // request a fresh RFQ quote
    }
 }
 ```
 
-`SpammError` is a `const enum`-style object in `sdk/ts/src/errors.ts`; use
-`SpammError.ProgramPaused` and friends for readable branches.
+`SpammErrorCode` is a numeric enum in `aggregator/sdk/ts/src/errors.ts`; use
+`SpammErrorCode.ProgramPaused` and friends for readable branches.
 
 ## Common multi-error situations
 

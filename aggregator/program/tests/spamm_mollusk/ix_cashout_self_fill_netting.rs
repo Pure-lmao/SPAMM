@@ -24,7 +24,7 @@ use spamm_aggregator::state::{
 use crate::common::{
    admin, assert_account_closed_or_system_empty, assert_ok_record_cu, bet_pda_for, bet_token_ata,
    cashout_escrow_pda_for, cashout_escrow_placeholder, cashout_parlay_pda_for, cashout_pda_for,
-   claim_cashout_escrow_metas, close_netting_account_instruction, config_pda,
+   claim_cashout_escrow_metas_with_event_seqs, close_netting_account_instruction, config_pda,
    create_netting_account_instruction, decode_bet, decode_cashout, event_id_soccer,
    event_id_soccer_b, fill_bet_instruction, fill_bet_instruction_mms,
    fill_bet_netting_placeholder, fill_cashout_instruction, fill_parlay_cashout_instruction,
@@ -84,6 +84,7 @@ fn settle_cashout_multi_ix(
       AccountMeta::new_readonly(owner_mm.program_id, false),
       AccountMeta::new(owner_mm.liability_ata(), false),
       AccountMeta::new_readonly(config_pda(), false),
+      AccountMeta::new_readonly(crate::common::agg_program_id(), false),
       AccountMeta::new_readonly(mint_pubkey(), false),
       AccountMeta::new_readonly(mollusk_svm_programs_token::token::ID, false),
       AccountMeta::new_readonly(cashout_escrow_pda_for(&user(), orig_bet_id, false), false),
@@ -125,13 +126,12 @@ fn set_live_cashout_delay(env: &mut Env, delay: u32) {
    assert!(env.run_ix(ix).program_result.is_ok(), "set_live_cashout_delay");
 }
 
-fn mkt_soccer_ou025(eid: spamm_aggregator::state::EventId, is_pregame: bool) -> MarketId {
+fn mkt_soccer_ou025(eid: spamm_aggregator::state::EventId, _is_pregame: bool) -> MarketId {
    MarketId {
       event_id: eid,
       player: 0,
       mkt: 51,
       period: 1,
-      is_pregame,
       operator: pinocchio::Address::new_from_array(*market_operator().as_array()),
       mint: pinocchio::Address::new_from_array(*mint_pubkey().as_array()),
    }
@@ -333,7 +333,6 @@ fn pregame_multi_filler_zeroes_self_fill_slot_in_place_and_settles_other() {
 fn live_multi_filler_defers_unwind_to_claim_escrow_and_zeroes_in_place() {
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body1 = oracle_body_two_outcome(20_000, 20_000);
    let body2 = oracle_body_two_outcome(22_000, 18_000);
    let mm1 = MmKeys::default_mm();
@@ -406,11 +405,13 @@ fn live_multi_filler_defers_unwind_to_claim_escrow_and_zeroes_in_place() {
    assert_eq!(co_mid.amount, stake);
 
    // After delay, claim_cashout_escrow unwinds mm1 and zeroes its slot in place.
+   let eseq_claim = crate::common::event_seq_pda(&mid.event_id, &mid.operator);
+   env.upsert(eseq_claim, system_owned_empty());
    env.set_clock_unix_timestamp((1_000 + TEST_LIVE_CASHOUT_DELAY + 1) as i64);
    let claim_ix = solana_instruction::Instruction::new_with_bytes(
       crate::common::agg_program_id(),
       &[CLAIM_CASHOUT_ESCROW_IX_DISCRIMINATOR],
-      claim_cashout_escrow_metas(escrow, escrow_ata, bet, co),
+      claim_cashout_escrow_metas_with_event_seqs(escrow, escrow_ata, bet, co, &[eseq_claim]),
    );
    let r_claim = env.run_ix(claim_ix);
    assert_ok_record_cu("self_fill/live_multi_filler_claim", &r_claim);
@@ -440,6 +441,15 @@ fn live_multi_filler_defers_unwind_to_claim_escrow_and_zeroes_in_place() {
    }
    let eseq = crate::common::event_seq_pda(&mid.event_id, &mid.operator);
    env.upsert(eseq, system_owned_empty());
+   assert!(env
+      .run_ix(crate::common::post_event_seq_instruction(
+         admin(),
+         &mid.event_id,
+         mid.operator,
+         &[(2, u64::MAX)],
+      ))
+      .program_result
+      .is_ok());
    let r_settle = env.run_ix(settle_cashout_multi_ix(
       &mm1,
       co,
@@ -459,8 +469,6 @@ fn live_parlay_self_fill_defers_unwind_to_claim_escrow() {
    let mut env = Env::new();
    let mut m1 = market_spread_pregame(event_id_soccer());
    let mut m2 = market_soccer_ft_pregame(event_id_soccer_b());
-   m1.is_pregame = false;
-   m2.is_pregame = false;
    let b1 = oracle_body_two_outcome(20_000, 20_000);
    let b2 = oracle_body_three_outcome(20_000, 20_000, 20_000);
    let mm = MmKeys::default_mm();
@@ -476,6 +484,7 @@ fn live_parlay_self_fill_defers_unwind_to_claim_escrow() {
    let l0 = parlay_leg(m1, 0, 2, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 2, EventGameState::zeroed());
    let fill = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: stake,
       min_odds_scaled: 15_000,
@@ -515,11 +524,15 @@ fn live_parlay_self_fill_defers_unwind_to_claim_escrow() {
    assert_eq!(read_encumbrance(&env, &mm.encumbrance()), enc_after_fill);
    assert_eq!(read_open_cashout_tickets(&env, &mm.encumbrance()), 1);
 
+   let es1 = crate::common::event_seq_pda(&m1.event_id, &m1.operator);
+   let es2 = crate::common::event_seq_pda(&m2.event_id, &m2.operator);
+   env.upsert(es1, system_owned_empty());
+   env.upsert(es2, system_owned_empty());
    env.set_clock_unix_timestamp((1_000 + TEST_LIVE_CASHOUT_DELAY + 1) as i64);
    let claim_ix = solana_instruction::Instruction::new_with_bytes(
       crate::common::agg_program_id(),
       &[CLAIM_CASHOUT_ESCROW_IX_DISCRIMINATOR],
-      claim_cashout_escrow_metas(escrow, escrow_ata, bet, co),
+      claim_cashout_escrow_metas_with_event_seqs(escrow, escrow_ata, bet, co, &[es1, es2]),
    );
    let r_claim = env.run_ix(claim_ix);
    assert_ok_record_cu("self_fill/live_parlay_claim", &r_claim);
@@ -535,7 +548,6 @@ fn live_parlay_self_fill_defers_unwind_to_claim_escrow() {
 fn live_mode1_single_self_fill_claim_emits_remove_and_clears_book() {
    let mut env = Env::new();
    let mut mid = market_spread_pregame(event_id_soccer());
-   mid.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let mm = MmKeys::default_mm();
    env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
@@ -599,11 +611,13 @@ fn live_mode1_single_self_fill_claim_emits_remove_and_clears_book() {
    assert_eq!(read_encumbrance(&env, &mm.encumbrance()), enc_after_fill);
    assert_eq!(read_open_cashout_tickets(&env, &mm.encumbrance()), 1);
 
+   let es_mode1 = crate::common::event_seq_pda(&mid.event_id, &mid.operator);
+   env.upsert(es_mode1, system_owned_empty());
    env.set_clock_unix_timestamp((1_000 + TEST_LIVE_CASHOUT_DELAY + 1) as i64);
    let claim_ix = solana_instruction::Instruction::new_with_bytes(
       crate::common::agg_program_id(),
       &[CLAIM_CASHOUT_ESCROW_IX_DISCRIMINATOR],
-      claim_cashout_escrow_metas(escrow, escrow_ata, bet, co),
+      claim_cashout_escrow_metas_with_event_seqs(escrow, escrow_ata, bet, co, &[es_mode1]),
    );
    let r_claim = env.run_ix(claim_ix);
    assert_ok_record_cu("self_fill/live_mode1_claim", &r_claim);

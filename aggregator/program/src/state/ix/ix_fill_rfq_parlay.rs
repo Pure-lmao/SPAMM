@@ -35,6 +35,7 @@ pub struct FillRfqParlayIxHeader {
    pub max_stake: u64,
    pub offer_expiry: u64,
    pub maker_salt: u64,
+   pub is_negated: bool,
    pub num_legs: u8,
 }
 
@@ -45,6 +46,7 @@ assert_wire_fields!(FillRfqParlayIxHeader;
    max_stake: 8,
    offer_expiry: 8,
    maker_salt: 8,
+   is_negated: 1,
    num_legs: 1,
 );
 
@@ -62,6 +64,7 @@ pub struct FillRfqParlayView<'a> {
    pub odds_scaled: u32,
    pub offer_expiry: u64,
    pub maker_salt: u64,
+   pub is_negated: bool,
    pub num_legs: u8,
    pub leg_bytes: &'a [u8],
 }
@@ -78,9 +81,9 @@ impl<'a> FillRfqParlayView<'a> {
       if data.len() < FILL_RFQ_PARLAY_IX_HEADER_LEN + IX_ED25519_SIGNATURE_LEN {
          return Err(ProgramError::InvalidInstructionData);
       }
-      // SAFETY: header length checked.
       let fill_rfq_parlay_view =
-         unsafe { FillRfqParlayIxHeader::view_unchecked(&data[..FILL_RFQ_PARLAY_IX_HEADER_LEN]) };
+         FillRfqParlayIxHeader::view(&data[..FILL_RFQ_PARLAY_IX_HEADER_LEN])
+            .map_err(|_| ProgramError::InvalidInstructionData)?;
       let header = FillRfqParlayIxHeader::own(fill_rfq_parlay_view);
       let num = header.num_legs as usize;
       const LABEL: &str = "fill_rfq_parlay";
@@ -103,6 +106,7 @@ impl<'a> FillRfqParlayView<'a> {
          odds_scaled: header.odds_scaled,
          offer_expiry: header.offer_expiry,
          maker_salt: header.maker_salt,
+         is_negated: header.is_negated,
          num_legs: header.num_legs,
          leg_bytes: &data[FILL_RFQ_PARLAY_IX_HEADER_LEN..body_len],
       };
@@ -112,8 +116,10 @@ impl<'a> FillRfqParlayView<'a> {
          return Err(SpammError::StakeExceedsMaxStake.into());
       }
       validate_odds_above_scale(parsed.odds_scaled, LABEL)?;
-      validate_parlay_leg_quoted_at(num, |i| parsed.leg(i), LABEL)?;
-      ensure_parlay_odds_product_matches_at(num, |i| parsed.leg(i), parsed.odds_scaled)?;
+      validate_parlay_leg_quoted_at(num, |i| parsed.leg(i), parsed.is_negated, LABEL)?;
+      if !parsed.is_negated {
+         ensure_parlay_odds_product_matches_at(num, |i| parsed.leg(i), parsed.odds_scaled)?;
+      }
       let mut sig = [0u8; IX_ED25519_SIGNATURE_LEN];
       sig.copy_from_slice(&data[body_len..]);
       Ok((parsed, sig))
@@ -128,6 +134,7 @@ pub struct FillRfqParlayIxData {
    pub odds_scaled: u32,
    pub offer_expiry: u64,
    pub maker_salt: u64,
+   pub is_negated: bool,
    pub num_legs: u8,
    /// Capacity buffer; only `0..num_legs` are written on the wire.
    #[cfg(not(target_os = "solana"))]
@@ -169,6 +176,7 @@ impl FillRfqParlayIxData {
          max_stake: self.max_stake,
          offer_expiry: self.offer_expiry,
          maker_salt: self.maker_salt,
+         is_negated: self.is_negated,
          num_legs: self.num_legs,
       };
       zeropod::write(&header, &mut out[..FILL_RFQ_PARLAY_IX_HEADER_LEN])?;

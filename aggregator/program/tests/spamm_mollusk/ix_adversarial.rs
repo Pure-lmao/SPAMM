@@ -25,6 +25,7 @@ fn fill_parlay_slippage_from_adversarial_quote() {
    let bet = parlay_bet_pda_for(&user(), 9001);
    env.upsert(bet, system_owned_empty());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 9001,
       amount: 5_000_000,
       min_odds_scaled: 16_000,
@@ -53,6 +54,7 @@ fn fill_parlay_short_transfer_insufficient_liquidity() {
    let bet = parlay_bet_pda_for(&user(), 9002);
    env.upsert(bet, system_owned_empty());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id: 9002,
       amount: 5_000_000,
       min_odds_scaled: 15_000,
@@ -142,6 +144,28 @@ fn fill_bet_short_transfer_skips_maker() {
       &[(&keys, fill_bet_netting_placeholder())],
       &mid,
    ));
+   // [H-03]: short-transferring MM is skipped; as the sole MM, auction finishes with NoQuotesAvailable.
    assert_spamm_err(&r, SpammError::NoQuotesAvailable);
    env.assert_accounts_unchanged(&snap);
+
+   // [H-03]: with an honest fallback MM behind the short-transferring adversarial MM,
+   // fill_bet refunds/skips the adversarial MM and fills cleanly via the honest MM.
+   let honest = MmKeys::default_mm();
+   let bet2 = bet_pda_for(&user(), 9005);
+   env.upsert(bet2, system_owned_empty());
+   let data2 = FillBetIxData { bet_id: 9005, ..data };
+   let r2 = env.run_ix(fill_bet_instruction_mms(
+      &data2,
+      bet2,
+      &[
+         (&keys, fill_bet_netting_placeholder()),
+         (&honest, fill_bet_netting_placeholder()),
+      ],
+      &mid,
+   ));
+   assert!(
+      r2.program_result.is_ok(),
+      "2-MM auction should fall through to honest MM when first MM short-transfers: {:?}",
+      r2.program_result
+   );
 }

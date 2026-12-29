@@ -1,9 +1,9 @@
 //! Boosted auction fill for a single bet (user pays stake; issuer settles later).
 //!
-//! Accounts: **14** then **9 × N** (`N` = number of market makers).
-//! `fill_bet`'s 11, with `issuer_pda`, `issuer_ata`, and `boost_pda` inserted after `user_ata`.
+//! Accounts: **15** then **9 × N** (`N` = number of market makers).
+//! `fill_bet`'s 12, with `issuer_pda`, `issuer_ata`, and `boost_pda` inserted after `user_ata`.
 //!
-//! **Fixed (14)**
+//! **Fixed (15)**
 //! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
 //! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
@@ -13,11 +13,12 @@
 //! 6. `boost_pda` (writable) — marked used after a successful fill
 //! 7. `bet_pda` (writable)
 //! 8. `config_pda` (readonly)
-//! 9. `mint` (readonly)
-//! 10. `token_program` (readonly)
-//! 11. `rent_sysvar` (readonly)
-//! 12. `system_program` (readonly)
-//! 13. `clock_sysvar` (readonly)
+//! 9. `aggregator_program` (readonly) — self-CPI target for Mode 1 `emit_mode1_log`
+//! 10. `mint` (readonly)
+//! 11. `token_program` (readonly)
+//! 12. `rent_sysvar` (readonly)
+//! 13. `system_program` (readonly)
+//! 14. `clock_sysvar` (readonly)
 //!
 //! **Per MM (9 each)**
 //! 0. `mm_program` (readonly)
@@ -36,14 +37,12 @@ use pinocchio::{AccountView, ProgramResult, error::ProgramError};
 use pinocchio_log::log;
 
 use crate::{
-   state::PromoType,
+   errors::SpammError,
    helpers::{
-      assert_boost_single_fillers, clock_unix_timestamp_u64, decode_and_verify_boost, mark_boost_used,
-      verify_boost_before_fill, verify_clock_sysvar, verify_token_account, verify_token_program,
+      mark_boost_used, prepare_boost_fill, verify_self_program,
    },
    instructions::fill::fill_bet::{FillBetStake, run_fill_bet},
-   errors::SpammError,
-   state::{split_promo_id_prefix, FillBetIxData},
+   state::{FillBetIxData, PromoType, split_promo_id_prefix},
 };
 
 pub const BOOSTED_FILL_BET_IX_DISCRIMINATOR: u8 = 30;
@@ -60,6 +59,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       boost_pda,
       bet_pda,
       config_pda,
+      aggregator_program,
       mint,
       token_program,
       rent_sysvar,
@@ -70,26 +70,22 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       log!("boosted_fill_bet: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
+   verify_self_program(aggregator_program)?;
 
    let (boost_id, ix_body) = split_promo_id_prefix(data, SpammError::InvalidBoost)?;
    let parsed = FillBetIxData::decode(ix_body)?;
-   verify_token_program(token_program)?;
-   verify_clock_sysvar(clock_sysvar)?;
-   let boost = decode_and_verify_boost(
+   let boost = prepare_boost_fill(
       boost_pda,
       issuer_pda,
+      issuer_ata,
+      user,
+      mint,
+      token_program,
+      clock_sysvar,
       boost_id,
-      mint.address(),
-   )?;
-   verify_token_account(true, issuer_ata, issuer_pda, mint, token_program, true)?;
-   let now = clock_unix_timestamp_u64(clock_sysvar)?;
-   verify_boost_before_fill(
-      &boost,
-      user.address(),
       parsed.amount,
       1,
       &[parsed.market_id.operator],
-      now,
    )?;
    run_fill_bet(
       feepayer,
@@ -111,8 +107,8 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          promo_type: PromoType::Boost,
          promo_account: *boost_pda.address(),
          freebet: None,
+         boost: Some(&boost),
       },
    )?;
-   assert_boost_single_fillers(bet_pda, &boost)?;
    mark_boost_used(boost_pda)
 }

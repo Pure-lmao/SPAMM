@@ -47,18 +47,11 @@ pub const MAX_NUMBER_OF_MMS: usize = 5;
 /// Max MMs per `get_quote_proxy` / `get_parlay_quote_proxy` (quote-only; larger than fill cap).
 pub const MAX_NUMBER_OF_MMS_PROXY: usize = 20;
 
-/// Max SPL token sub-instructions in one `settle_bet` CPI batch (tight bound):
-/// 5 fillers × (1 enc→user + 1 bet→…) + bet→user (stake) + bet→user (dust) + ATA close = 13.
+/// Max SPL token sub-instructions in one `settle_bet` CPI batch (5 fillers × 2 transfers = 10, headroom 13).
 pub const SETTLE_BET_TOKEN_BATCH_IX_CAP: usize = 13;
 
 /// Flattened CPI account slots for that batch (`Transfer` / `CloseAccount` each use 3 accounts).
 pub const SETTLE_BET_TOKEN_BATCH_CPI_ACCOUNTS: usize = SETTLE_BET_TOKEN_BATCH_IX_CAP * 3;
-
-/// Max SPL token sub-instructions in `settle_parlay` batch CPI.
-pub const SETTLE_PARLAY_TOKEN_BATCH_IX_CAP: usize = 8;
-
-/// Flattened CPI account slots for `settle_parlay` batch (`Transfer` / `CloseAccount` each use 3 accounts).
-pub const SETTLE_PARLAY_TOKEN_BATCH_CPI_ACCOUNTS: usize = SETTLE_PARLAY_TOKEN_BATCH_IX_CAP * 3;
 
 /// Max `Transfer::DATA_LEN` / `CloseAccount::DATA_LEN` in batch is 9; use 9 for buffer sizing.
 pub const SETTLE_TOKEN_BATCH_MAX_INNER_DATA: usize = 9;
@@ -95,9 +88,6 @@ pub const MIN_MINT_DECIMALS: u8 = 1;
 /// Largest accepted SPL mint decimals. If this changes, update `min_amount_for_decimals` in `account_verify.rs`.
 pub const MAX_MINT_DECIMALS: u8 = 10;
 
-/// CPI account slots for an RFQ-sized parlay quote (`4 + 2 * MAX_RFQ_PARLAY_LEGS`).
-pub const MAX_RFQ_PARLAY_QUOTE_CPI_ACCOUNTS: usize = 4 + 2 * MAX_RFQ_PARLAY_LEGS;
-
 /// Max MM program ids on a freebet whitelist (`num_mms == 0` means any MM).
 pub const MAX_PROMO_ALLOWED_MMS: usize = 10;
 
@@ -107,6 +97,9 @@ pub const MAX_PROMO_ALLOWED_OPERATORS: usize = 5;
 /// Push / Cancelled / RolledBack / half-grade freebet reinstatement window: 3 days
 pub const FREEBET_REINSTATE_SECS: u32 = 3 * 24 * 60 * 60;
 
+/// Maximum allowed odds boost in basis points (300% = 30_000 bps).
+pub const MAX_BOOST_BPS: u32 = 30_000;
+
 /// Hold-open cooldown before `config.authority` may close an immutable Result PDA.
 pub const RESULT_PDA_HOLD_OPEN_HOURS: u32 = 72;
 pub const RESULT_PDA_HOLD_OPEN_SECS: u32 = RESULT_PDA_HOLD_OPEN_HOURS * 3600;
@@ -114,16 +107,9 @@ pub const RESULT_PDA_HOLD_OPEN_SECS: u32 = RESULT_PDA_HOLD_OPEN_HOURS * 3600;
 /// Max operators approved for netting on `ConfigPdaData`.
 pub const MAX_APPROVED_NETTING_OPERATORS: usize = 32;
 
-/// Seconds after `last_verified_ts` before permissionless Mode 1 proof fallback opens.
-pub const PROOF_FALLBACK_TIMEOUT_SECS: u32 = 300;
-
-/// Seconds after proof session start before anyone may abort a stale session.
-pub const PROOF_ABORT_STALE_SECS: u32 = 120;
-
 /// RFQ signed-message network domain values (first byte of canonical quote messages; kind is second).
 pub const RFQ_NETWORK_MAINNET: u8 = 1;
 pub const RFQ_NETWORK_DEVNET: u8 = 2;
-pub const RFQ_NETWORK_LOCAL: u8 = 3;
 
 /// Baked into RFQ ed25519 messages so a quote from another cluster cannot verify here.
 pub const RFQ_NETWORK_DOMAIN: u8 = if cfg!(feature = "mainnet") {

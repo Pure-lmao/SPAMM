@@ -9,6 +9,8 @@ use crate::assert_wire_fields;
 pub const FILL_BET_RFQ_IX_DISCRIMINATOR: u8 = 130;
 /// Parlay RFQ collateral CPI (`fill_parlay_rfq`).
 pub const FILL_PARLAY_RFQ_IX_DISCRIMINATOR: u8 = 131;
+/// Late-rollback liability shortfall pull CPI (`pull_liability_shortfall`).
+pub const PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR: u8 = 132;
 /// Cashout RFQ payment CPI (`fill_cashout_rfq`).
 pub const FILL_CASHOUT_RFQ_IX_DISCRIMINATOR: u8 = 144;
 /// Parlay cashout RFQ payment CPI (`fill_cashout_parlay_rfq`).
@@ -39,6 +41,7 @@ impl FillRfqIxData {
       }
       if data[0] != FILL_BET_RFQ_IX_DISCRIMINATOR
          && data[0] != FILL_PARLAY_RFQ_IX_DISCRIMINATOR
+         && data[0] != PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR
          && data[0] != FILL_CASHOUT_RFQ_IX_DISCRIMINATOR
          && data[0] != FILL_CASHOUT_PARLAY_RFQ_IX_DISCRIMINATOR
       {

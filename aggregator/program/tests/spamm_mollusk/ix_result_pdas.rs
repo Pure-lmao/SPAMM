@@ -1,5 +1,6 @@
 //! Suite 1: Result PDAs, deterministic score/market evaluation, immutability, and live rollbacks.
 
+use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_pubkey::Pubkey;
 
@@ -12,16 +13,20 @@ use spamm_aggregator::state::{
 };
 
 use crate::common::{
-   admin, apply_results_to_parlay_instruction, assert_account_closed_or_system_empty,
+   admin, agg_program_id, apply_results_to_parlay_instruction, assert_account_closed_or_system_empty,
    assert_ok_record_cu, assert_program_err, assert_spamm_err, bet_pda_for, bet_token_ata,
-   close_old_result_instruction, decode_parlay_bet, encumbrance_pda, event_id_basketball,
-   event_id_soccer, event_id_soccer_b, event_result_pda, fill_bet_instruction,
+   clock_sysvar_pubkey, close_old_event_result_instruction, config_pda, decode_parlay_bet,
+   encumbrance_pda, event_id_basketball,
+   event_id_soccer, event_id_soccer_b, event_result_pda, event_seq_pda, fill_bet_instruction,
    fill_bet_netting_placeholder, fill_parlay_instruction, fill_rfq_parlay_instruction,
-   market_ml_pregame, market_operator, market_result_pda, market_spread_pregame, mint_pubkey,
+   market_ml_pregame, market_operator, market_result_pda, market_soccer_ft_pregame,
+   market_spread_pregame, mint_pubkey,
    oracle_body_three_outcome, oracle_body_two_outcome, parlay_bet_pda_for, parlay_leg,
-   parlay_legs_fill, post_event_result_instruction, post_market_result_instruction,
+   parlay_legs_fill, post_event_result_instruction, post_event_seq_instruction,
+   post_market_result_instruction,
    read_encumbrance, read_token_balance, rfq_max_leg_markets_odds, rfq_parlay_legs_from_markets,
-   rollback_bet_instruction, settle_bet_instruction_with_result, settle_parlay_instruction,
+   rollback_bet_instruction, settle_bet_instruction_with_result,
+   settle_bet_instruction_with_result_and_seq, settle_parlay_instruction,
    settle_parlay_instruction_for, sign_rfq_parlay_quote, system_owned_empty,
    uniform_parlay_combined_odds, user, user_collateral_ata, wrong_signer, Env, MmKeys,
    RFQ_OFFER_EXPIRY,
@@ -33,7 +38,6 @@ fn soccer_mkt(eid: EventId, mkt: u16, period: u8) -> MarketId {
       player: 0,
       mkt,
       period,
-      is_pregame: true,
       operator: market_operator(),
       mint: mint_pubkey(),
    }
@@ -43,7 +47,10 @@ fn fill_single(env: &mut Env, bet_id: u64, mid: MarketId, side: u8, stake: u64) 
    let bet = bet_pda_for(&user(), bet_id);
    let bat = bet_token_ata(&bet);
    env.upsert(bet, system_owned_empty());
-   let seq = if mid.is_pregame { 1 } else { 2 };
+   let seq = env
+      .get_account(&crate::common::event_state_pda(&mid.event_id))
+      .and_then(|acc| acc.data.get(13..15).map(|b| u16::from_le_bytes([b[0], b[1]])))
+      .unwrap_or(1);
    let data = FillBetIxData {
       bet_id,
       market_id: mid,
@@ -284,7 +291,6 @@ fn market_result_player_props() {
       player: 77,
       mkt: 11201,
       period: 1,
-      is_pregame: true,
       operator: market_operator(),
       mint: mint_pubkey(),
    };
@@ -293,7 +299,6 @@ fn market_result_player_props() {
       player: 99,
       mkt: 11101,
       period: 1,
-      is_pregame: true,
       operator: market_operator(),
       mint: mint_pubkey(),
    };
@@ -303,7 +308,15 @@ fn market_result_player_props() {
       player: 0,
       mkt: 53,
       period: 0,
-      is_pregame: true,
+      operator: market_operator(),
+      mint: mint_pubkey(),
+   };
+   // Generic-sport whole-line market (Golf O/U 1.0, mkt 54 -> has_push = true).
+   let m_push = MarketId {
+      event_id: EventId { event: 4001, league: 1, sport: 7 },
+      player: 0,
+      mkt: 54,
+      period: 0,
       operator: market_operator(),
       mint: mint_pubkey(),
    };
@@ -313,6 +326,7 @@ fn market_result_player_props() {
       (m_anytime, b2.as_slice()),
       (m_first, b2.as_slice()),
       (m_qtr, b2.as_slice()),
+      (m_push, b2.as_slice()),
       (m_tq, b2.as_slice()),
    ]);
 
@@ -321,12 +335,14 @@ fn market_result_player_props() {
    let (b2_p, a2_p) = fill_single(&mut env, 1202, m_first, 0, stake);
    let (b3_p, a3_p) = fill_single(&mut env, 1203, m_qtr, 0, stake);
    let (b4_p, a4_p) = fill_single(&mut env, 1204, m_tq, 0, stake);
+   let (b5_p, a5_p) = fill_single(&mut env, 1205, m_push, 0, stake);
 
    let mr1 = market_result_pda(&m_anytime);
    let mr2 = market_result_pda(&m_first);
    let mr3 = market_result_pda(&m_qtr);
    let mr4 = market_result_pda(&m_tq);
-   for p in [mr1, mr2, mr3, mr4] {
+   let mr5 = market_result_pda(&m_push);
+   for p in [mr1, mr2, mr3, mr4, mr5] {
       env.upsert(p, system_owned_empty());
    }
 
@@ -338,6 +354,14 @@ fn market_result_player_props() {
       0,
    ));
    assert_program_err(&bad_nth_half, ProgramError::InvalidInstructionData);
+   // Push must be rejected on non-pushable markets (e.g. Nth Scorer, has_push = false).
+   let bad_nth_push = env.run_ix(post_market_result_instruction(
+      admin(),
+      &m_first,
+      MarketResultStatus::Push,
+      0,
+   ));
+   assert_program_err(&bad_nth_push, ProgramError::InvalidInstructionData);
    let bad_qtr_side = env.run_ix(post_market_result_instruction(
       admin(),
       &m_qtr,
@@ -357,7 +381,7 @@ fn market_result_player_props() {
       .run_ix(post_market_result_instruction(
          admin(),
          &m_first,
-         MarketResultStatus::Push,
+         MarketResultStatus::Cancelled,
          0,
       ))
       .program_result
@@ -380,12 +404,22 @@ fn market_result_player_props() {
       ))
       .program_result
       .is_ok());
+   assert!(env
+      .run_ix(post_market_result_instruction(
+         admin(),
+         &m_push,
+         MarketResultStatus::Push,
+         0,
+      ))
+      .program_result
+      .is_ok());
 
    for (id, bet, _bat, mr, exp) in [
       (1201, b1, a1, mr1, 8_000_000),
       (1202, b2_p, a2_p, mr2, 4_000_000),
       (1203, b3_p, a3_p, mr3, 6_000_000),
       (1204, b4_p, a4_p, mr4, 4_000_000),
+      (1205, b5_p, a5_p, mr5, 4_000_000),
    ] {
       let pre = read_token_balance(&env, &user_collateral_ata());
       assert!(env
@@ -443,19 +477,19 @@ fn result_pda_immutability_and_auth() {
    ));
    assert_spamm_err(&dup, SpammError::ResultAlreadyPosted);
 
-   // Operator cannot close Result PDA
+   // Aggregator admin cannot close another operator's Result PDA
    env.set_clock_unix_timestamp((5_000 + RESULT_PDA_HOLD_OPEN_SECS + 10) as i64);
-   let op_close = env.run_ix(close_old_result_instruction(user(), er_pda));
-   assert_program_err(&op_close, ProgramError::IncorrectAuthority);
+   let admin_close = env.run_ix(close_old_event_result_instruction(admin(), er_pda, &eid, 1));
+   assert_program_err(&admin_close, ProgramError::IncorrectAuthority);
 
-   // `config.authority` cannot close before RESULT_PDA_HOLD_OPEN_SECS
+   // Operator cannot close before RESULT_PDA_HOLD_OPEN_SECS
    env.set_clock_unix_timestamp((5_000 + RESULT_PDA_HOLD_OPEN_SECS - 1) as i64);
-   let early = env.run_ix(close_old_result_instruction(admin(), er_pda));
+   let early = env.run_ix(close_old_event_result_instruction(user(), er_pda, &eid, 1));
    assert_program_err(&early, ProgramError::InvalidInstructionData);
 
-   // After hold-open cooldown, `config.authority` closes cleanly
+   // After hold-open cooldown, the Market Operator (`user()`) closes cleanly and reclaims rent
    env.set_clock_unix_timestamp((5_000 + RESULT_PDA_HOLD_OPEN_SECS) as i64);
-   let closed = env.run_ix(close_old_result_instruction(admin(), er_pda));
+   let closed = env.run_ix(close_old_event_result_instruction(user(), er_pda, &eid, 1));
    assert_ok_record_cu("close_old_result", &closed);
    assert_account_closed_or_system_empty(&env, &er_pda);
 }
@@ -486,6 +520,7 @@ fn parlay_early_loss_and_full_win() {
    let bet = parlay_bet_pda_for(&user(), bet_id);
    env.upsert(bet, system_owned_empty());
    let data = FillRfqParlayIxData {
+      is_negated: false,
       bet_id,
       amount: stake,
       max_stake: 50_000_000,
@@ -527,21 +562,21 @@ fn parlay_early_loss_and_full_win() {
       er7,
       Some(7),
    );
-   assert_eq!(ix.accounts.len(), 16);
+   assert_eq!(ix.accounts.len(), 17);
    let r = env.run_ix(ix);
    assert_ok_record_cu("settle_parlay/early_loss_40leg", &r);
    assert_account_closed_or_system_empty(&env, &bet);
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
 }
 
-/// 6. Live rollback rejects pregame legs (`!is_pregame`) and lets a parlay continue as `ModifiedWin`.
+/// 6. Live rollback rejects pregame legs (`seq < 2`) and lets a parlay continue as `ModifiedWin`.
 #[test]
 fn live_rollback_continues_parlay_as_modified_win() {
    let mut env = Env::new();
    let eid1 = event_id_soccer();
    let eid2 = event_id_soccer_b();
-   let mut m_live = market_spread_pregame(eid1);
-   m_live.is_pregame = false;
+   let m_live = market_spread_pregame(eid1);
+   crate::common::set_test_market_pregame(&m_live, false);
    let m_pre = market_spread_pregame(eid2);
    let b1 = oracle_body_two_outcome(20_000, 20_000);
    let b2 = oracle_body_two_outcome(30_000, 30_000);
@@ -553,6 +588,7 @@ fn live_rollback_continues_parlay_as_modified_win() {
    let bet = parlay_bet_pda_for(&user(), bet_id);
    env.upsert(bet, system_owned_empty());
    let payload = FillParlayIxData {
+      is_negated: false,
       bet_id,
       amount: stake,
       min_odds_scaled: 15_000,
@@ -603,4 +639,131 @@ fn live_rollback_continues_parlay_as_modified_win() {
    assert!(r_settle.program_result.is_ok(), "{:?}", r_settle);
    assert_eq!(read_token_balance(&env, &user_collateral_ata()), pre_u + 12_000_000);
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), 0);
+}
+
+/// Coverage: `close_old_result` (disc 106) closes an expired `MarketResultPda` cleanly.
+#[test]
+fn close_old_market_result_pda_succeeds() {
+   let mut env = Env::new();
+   env.bootstrap_agg_only();
+   env.set_clock_unix_timestamp(1_000);
+   let eid = event_id_soccer();
+   let mid = MarketId {
+      event_id: eid,
+      player: 7,
+      mkt: 1005,
+      period: 0,
+      operator: market_operator(),
+      mint: mint_pubkey(),
+   };
+   let mr = market_result_pda(&mid);
+   env.upsert(mr, system_owned_empty());
+   assert!(env
+      .run_ix(post_market_result_instruction(
+         admin(),
+         &mid,
+         MarketResultStatus::Resolved,
+         0,
+      ))
+      .program_result
+      .is_ok());
+   // Advance past RESULT_CLOSE_AGE (60 days).
+   env.set_clock_unix_timestamp(1_000 + 60 * 86_400 + 1);
+   let mut close_data = Vec::with_capacity(1 + EventId::WIRE_SIZE + 8 + 2 + 1);
+   close_data.push(spamm_aggregator::instructions::CLOSE_OLD_RESULT_IX_DISCRIMINATOR);
+   close_data.extend_from_slice(&mid.event_id.as_wire_bytes());
+   close_data.extend_from_slice(&mid.player.to_le_bytes());
+   close_data.extend_from_slice(&mid.mkt.to_le_bytes());
+   close_data.push(mid.period);
+   let close_ix = Instruction::new_with_bytes(
+      agg_program_id(),
+      &close_data,
+      vec![
+         AccountMeta::new(market_operator(), true),
+         AccountMeta::new_readonly(config_pda(), false),
+         AccountMeta::new(mr, false),
+         AccountMeta::new_readonly(clock_sysvar_pubkey(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+      ],
+   );
+   let r_close = env.run_ix(close_ix);
+   assert!(r_close.program_result.is_ok(), "close_old_result(MarketResultPda) failed: {:?}", r_close);
+   assert_account_closed_or_system_empty(&env, &mr);
+}
+
+/// Regression [C-03]: live bet placed at `bet_seq > last_posted_seq` must NOT bypass
+/// `EventSeqPda` validation on `settle_bet` (`BetOutsideValidSeqRange`).
+#[test]
+fn event_seq_pda_rejects_live_bet_beyond_last_posted_seq() {
+   let mut env = Env::new();
+   let eid = event_id_soccer();
+   let mid = market_soccer_ft_pregame(eid);
+   let body = oracle_body_three_outcome(20_000, 30_000, 30_000);
+   env.bootstrap_mm_with_markets(&[(mid, body.as_slice())]);
+   env.set_clock_unix_timestamp(2_000);
+   env.patch_event_state_sequence(&eid, 3);
+
+   let bet_id = 9_403u64;
+   let bet = bet_pda_for(&user(), bet_id);
+   env.upsert(bet, system_owned_empty());
+   let fill = FillBetIxData {
+      bet_id,
+      market_id: mid,
+      side: 0,
+      amount: 10_000_000,
+      min_odds_scaled: 15_000,
+      event_state_sequence: 3,
+      event_game_state: EventGameState::zeroed(),
+   };
+   let r_fill = env.run_ix(fill_bet_instruction(
+      &fill,
+      bet,
+      &mid,
+      fill_bet_netting_placeholder(),
+   ));
+   assert!(r_fill.program_result.is_ok(), "live fill failed: {:?}", r_fill);
+
+   // Operator posts EventResultPda and EventSeqPda containing only seq = 2 (seq = 3 not posted).
+   let er = event_result_pda(&eid, &market_operator(), 1);
+   env.upsert(er, system_owned_empty());
+   assert!(env
+      .run_ix(post_event_result_instruction(
+         market_operator(),
+         &eid,
+         market_operator(),
+         1,
+         EventResultStatus::Final,
+         1,
+         0,
+      ))
+      .program_result
+      .is_ok());
+   let es = event_seq_pda(&eid, &market_operator());
+   env.upsert(es, system_owned_empty());
+   assert!(env
+      .run_ix(post_event_seq_instruction(
+         market_operator(),
+         &eid,
+         market_operator(),
+         &[(2, 1_500)],
+      ))
+      .program_result
+      .is_ok());
+
+   let settle_ix = settle_bet_instruction_with_result_and_seq(bet, bet_id, er, es);
+   let r_settle = env.run_ix(settle_ix.clone());
+   assert_spamm_err(&r_settle, SpammError::BetOutsideValidSeqRange);
+
+   // Once seq = 3 is posted with timestamp >= bet timestamp, settlement succeeds cleanly.
+   assert!(env
+      .run_ix(post_event_seq_instruction(
+         market_operator(),
+         &eid,
+         market_operator(),
+         &[(3, 2_000)],
+      ))
+      .program_result
+      .is_ok());
+   let r_settle_ok = env.run_ix(settle_ix);
+   assert!(r_settle_ok.program_result.is_ok(), "settle after seq=3 posted failed: {:?}", r_settle_ok);
 }

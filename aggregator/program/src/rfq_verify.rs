@@ -1,9 +1,9 @@
 //! brine-ed25519 verification for RFQ quote signatures.
 
-use pinocchio::{error::ProgramError, hint::unlikely, Address};
+use pinocchio::{address::address_eq, error::ProgramError, hint::unlikely, Address};
 use pinocchio_log::log;
 
-use brine_ed25519::verify;
+use brine_ed25519::verify_strict;
 
 use crate::errors::SpammError;
 
@@ -24,11 +24,15 @@ pub fn verify_rfq_ed25519_signature_parts(
    signature: &[u8; 64],
    parts: &[&[u8]],
 ) -> Result<(), ProgramError> {
+   if unlikely(address_eq(rfq_signer, &Address::default())) {
+      log!("verify_rfq_ed25519_signature: zero rfq_signer");
+      return Err(SpammError::InvalidRfqSignature.into());
+   }
    if unlikely(parts.is_empty() || parts.iter().all(|p| p.is_empty())) {
       log!("verify_rfq_ed25519_signature: empty message");
       return Err(ProgramError::InvalidInstructionData);
    }
-   verify(rfq_signer, signature, parts).map_err(|_| {
+   verify_strict(rfq_signer, signature, parts).map_err(|_| {
       log!("verify_rfq_ed25519_signature: signature invalid");
       SpammError::InvalidRfqSignature.into()
    })

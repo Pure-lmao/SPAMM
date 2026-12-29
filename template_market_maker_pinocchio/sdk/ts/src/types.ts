@@ -2,6 +2,7 @@ export { NettingKind } from 'spamm-aggregator-sdk';
 export type {
    ActiveBookLegsAccountData,
    ActiveBookRowsAccountData,
+   CarryCleanIslandsIxData,
    DeltaOp,
    EventGameState,
    EventId,

@@ -20,8 +20,8 @@ use crate::{
    errors::SpammError,
    helpers::{
       get_encumbrance, get_token_account_balance, verify_config_pda, verify_mint, verify_mm_admin,
-      verify_mm_encumbrance_pda, verify_mm_program_executable, verify_signer, verify_token_account,
-      verify_token_program,
+      verify_mm_encumbrance_pda, verify_mm_program_executable, verify_signer,
+      verify_token_program, verify_vault_liability_ata, verify_vault_mm_token_account,
    },
    readers::read_u64_le_unchecked,
    state::MM_ENCUMBRANCE_PDA_SEED,
@@ -61,10 +61,21 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       return Err(ProgramError::InvalidAccountOwner);
    };
 
-   verify_token_account(true,
-      mm_liability_token_account, mm_encumbrance_pda, mint, token_program, true)?;
-   verify_token_account(true,
-      mm_token_account, mm_config_pda, mint, token_program, true)?;
+   verify_vault_liability_ata(
+      true,
+      mm_liability_token_account,
+      mm_encumbrance_pda,
+      mint,
+      token_program,
+   )?;
+   verify_vault_mm_token_account(
+      true,
+      mm_token_account,
+      mm_config_pda,
+      mm_encumbrance_pda,
+      mint,
+      token_program,
+   )?;
 
    if data.len() != 8 {
       log!("withdraw_from_liability_account: data length mismatch");

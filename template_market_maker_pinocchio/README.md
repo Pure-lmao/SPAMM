@@ -1,6 +1,8 @@
 This program is provided as a clean base for building a market maker program from. It will be audited in future to give you peace of mind that it is secure. It currently returns quotes of 0 for all requests. To build upon it, all you need to do is implement the placeholder functions in `src/price/` (`single`, `parlay`, `cashout_single`, `cashout_parlay`), change the `constants.rs` to be based on your program id, and change the market data pda struct/init/update functions to suit the quoting method you wish to use. It currently uses a basic function for market data pda updates, but you probably want to use something like a Doppler update, like in the program in the `market_maker` example. This means updates take fewer CUs.
 
-**Aggregator wiring (SDK helpers in `sdk/ts/src/aggregator.ts`):** after `init_program` / `create_token_account`, call aggregator `register_mm`, then `init_mm_mint_vault` per mint. For RFQ, set `rfq_signer` on `MmAccountConfig`. On quote / RFQ fill CPIs, account index 1 is `frontend` (system program = none / tracking-only). When `frontend` signs the outer tx, the aggregator CPIs it **without** the signer bit — this template must not require `is_signer` on that account.
+**Aggregator wiring:** local wrappers live in `sdk/ts/src/aggregator.ts` (re-exporting from the main aggregator SDK in `aggregator/sdk/ts/src/`). After `init_program` / `create_token_account`, call aggregator `register_mm`, then `init_mm_mint_vault` per mint. For RFQ, set `rfq_signer` on `MmAccountConfig`. On quote / RFQ fill CPIs, account index 1 is `frontend` (system program = none / tracking-only). When `frontend` signs the outer tx, the aggregator CPIs it **without** the signer bit — this template must not require `is_signer` on that account.
+
+See also: [MM CPI Spec](../docs/reference/mm-cpi-spec.md) and [Deploy your first market maker](../docs/tutorials/mm-deploy-first-maker.md).
 
 
 The most basic system for odds might be something like setting each outcome odds in the market data pda, and quoting up to a market exposure limit:
@@ -8,7 +10,7 @@ The most basic system for odds might be something like setting each outcome odds
 ```rust
 struct MarketData {
    discriminator: u8,
-   sequence: u64,
+   sequence: u16,
    odds0_scaled: u32,
    odds1_scaled: u32,
    market_max_exposure: u64,
@@ -101,7 +103,7 @@ You might choose to offer an orderbook-like quote system where smaller amounts f
 ```rust 
 struct MarketData {
    discriminator: u8,
-   sequence: u64,
+   sequence: u16,
    quote_side0: bool,
    quote_side1: bool,
    midpoint_odds_scaled: u32,
@@ -180,3 +182,7 @@ fn fill_quote(amount_to_fill: u64, side: u8, amount_to_send: u64) {
    MarketData::update(market_data_pda, market_data);
 }
 ```
+
+## License
+
+This template may be used commercially by market makers building and quoting on the SPAMM platform. See [`LICENSE`](../LICENSE).

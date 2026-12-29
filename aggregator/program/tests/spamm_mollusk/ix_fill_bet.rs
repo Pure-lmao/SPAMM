@@ -174,7 +174,6 @@ fn fill_bet_invalid_sport_wire_byte_rejected() {
 fn fill_bet_live_market_sequence_two_success() {
    let mut env = Env::new();
    let mut mid_live = market_spread_pregame(event_id_soccer());
-   mid_live.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid_live, body.as_slice())]);
    env.patch_event_state_sequence(&event_id_soccer(), 2);
@@ -211,7 +210,6 @@ fn fill_bet_live_spread_nets() {
    let mut env = Env::new();
    let eid = event_id_soccer();
    let mut mid_live = market_spread_pregame(eid);
-   mid_live.is_pregame = false;
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid_live, body.as_slice())]);
    env.create_netting_for_soccer_event();
@@ -232,7 +230,7 @@ fn fill_bet_live_spread_nets() {
    let r = env.run_ix(fill_bet_instruction(&data, bet, &mid_live, np));
    assert_ok_record_cu("fill_bet/1_mm/live_nets", &r);
    let b = decode_bet(&env, &bet);
-   assert!(b.fillers[0].is_potentially_netted);
+   assert_eq!(b.fillers[0].netting_route, 1);
    // Live (rollbackable) leg: every cell reserves at least the stake; the winning cell holds the
    // full payout, so the peak is stake + profit.
    let payout = 3_000_000 + calc_potential_profit(3_000_000, 20_000).unwrap();
@@ -313,7 +311,7 @@ fn fill_bet_pregame_sequence_mismatch() {
    };
    let ix = fill_bet_instruction(&data, bet, &mid, fill_bet_netting_placeholder());
    let r = env.run_ix(ix);
-   assert_program_err(&r, ProgramError::InvalidInstructionData);
+   assert_spamm_err(&r, SpammError::NoQuotesAvailable);
 }
 
 #[test]
@@ -402,7 +400,6 @@ fn fill_bet_with_netting_line_m4() {
       player: 0,
       mkt: 4,
       period: 1,
-      is_pregame: true,
       operator: crate::common::fixtures::market_operator(),
       mint: crate::common::fixtures::mint_pubkey(),
    };
@@ -425,7 +422,7 @@ fn fill_bet_with_netting_line_m4() {
    assert_ok_record_cu("fill_bet/1_mm/netting_m4", &r);
    assert_bet_after_fill(&env, &bet_pda_for(&user(), crate::common::BET_ID_NET_A), 8_000_000, 0);
    let b1 = decode_bet(&env, &bet_pda_for(&user(), crate::common::BET_ID_NET_A));
-   assert!(b1.fillers[0].is_potentially_netted);
+   assert_eq!(b1.fillers[0].netting_route, 1);
    let p8 = 8_000_000 + calc_potential_profit(8_000_000, odds).unwrap();
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), enc0 + p8 as i64);
    assert_eq!(read_netting_kind_and_peak(&env, &np).1, p8);
@@ -443,7 +440,7 @@ fn fill_bet_with_netting_line_m4() {
    assert_ok_record_cu("fill_bet/1_mm/netting_m4_accumulate", &r2);
    assert_bet_after_fill(&env, &bet_pda_for(&user(), crate::common::BET_ID_NET_B), 6_000_000, 0);
    let b2 = decode_bet(&env, &bet_pda_for(&user(), crate::common::BET_ID_NET_B));
-   assert!(b2.fillers[0].is_potentially_netted);
+   assert_eq!(b2.fillers[0].netting_route, 1);
    let p6 = 6_000_000 + calc_potential_profit(6_000_000, odds).unwrap();
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), enc1 + p6 as i64);
    assert_eq!(read_netting_kind_and_peak(&env, &np).1, p8 + p6);
@@ -458,7 +455,6 @@ fn fill_bet_netting_m4_offset_opposing_sides() {
       player: 0,
       mkt: 4,
       period: 1,
-      is_pregame: true,
       operator: crate::common::fixtures::market_operator(),
       mint: crate::common::fixtures::mint_pubkey(),
    };
@@ -477,7 +473,7 @@ fn fill_bet_netting_m4_offset_opposing_sides() {
    let p5 = 5_000_000 + calc_potential_profit(5_000_000, odds).unwrap();
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), enc0 + p5 as i64);
    assert_eq!(read_netting_kind_and_peak(&env, &np).1, p5);
-   assert!(b1.fillers[0].is_potentially_netted);
+   assert_eq!(b1.fillers[0].netting_route, 1);
 
    let r2 = run_fill_bet(&mut env, 711, mid, 1, 4_000_000, 15_000, np);
    assert_ok_record_cu("fill_bet/1_mm/netting_m4_offset", &r2);
@@ -489,7 +485,7 @@ fn fill_bet_netting_m4_offset_opposing_sides() {
       "hedge does not raise peak: side-1 payout (8M) and cancel refund (9M) stay below side-0 payout"
    );
    assert_eq!(read_netting_kind_and_peak(&env, &np).1, p5);
-   assert!(b2.fillers[0].is_potentially_netted);
+   assert_eq!(b2.fillers[0].netting_route, 1);
 }
 
 #[test]
@@ -501,7 +497,6 @@ fn fill_bet_netting_rejects_mismatched_period_pda() {
       player: 0,
       mkt: 1,
       period: 2,
-      is_pregame: true,
       operator: crate::common::fixtures::market_operator(),
       mint: crate::common::fixtures::mint_pubkey(),
    };
@@ -521,7 +516,6 @@ fn fill_bet_netting_first_half_ah() {
       player: 0,
       mkt: 400,
       period: 2,
-      is_pregame: true,
       operator: crate::common::fixtures::market_operator(),
       mint: crate::common::fixtures::mint_pubkey(),
    };
@@ -537,7 +531,7 @@ fn fill_bet_netting_first_half_ah() {
    let r = run_fill_bet(&mut env, 722, mid, 0, 5_000_000, 15_000, np);
    assert!(r.program_result.is_ok(), "{:?}", r);
    let b = decode_bet(&env, &bet_pda_for(&user(), 722));
-   assert!(b.fillers[0].is_potentially_netted);
+   assert_eq!(b.fillers[0].netting_route, 1);
    let p = 5_000_000 + calc_potential_profit(5_000_000, 20_000).unwrap();
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), enc0 + p as i64);
    assert_eq!(read_netting_kind_and_peak(&env, &np).1, p);
@@ -552,7 +546,6 @@ fn fill_bet_netting_skips_player_market() {
       player: 1,
       mkt: 200,
       period: 1,
-      is_pregame: true,
       operator: crate::common::fixtures::market_operator(),
       mint: crate::common::fixtures::mint_pubkey(),
    };
@@ -563,7 +556,7 @@ fn fill_bet_netting_skips_player_market() {
    let r = run_fill_bet(&mut env, 721, mid, 0, 5_000_000, 15_000, netting_pda_for_event(&eid));
    assert!(r.program_result.is_ok(), "{:?}", r);
    let b = decode_bet(&env, &bet_pda_for(&user(), 721));
-   assert!(!b.fillers[0].is_potentially_netted);
+   assert_ne!(b.fillers[0].netting_route, 1);
    let payout = (5_000_000 + calc_potential_profit(5_000_000, 20_000).unwrap()) as i64;
    assert_eq!(read_encumbrance(&env, &encumbrance_pda()), enc0 + payout);
 }
@@ -652,10 +645,10 @@ fn fill_bet_event_state_sequence_zero_rejected() {
 #[test]
 fn fill_bet_live_market_sequence_one_rejected() {
    let mut env = Env::new();
-   let mut mid_live = market_spread_pregame(event_id_soccer());
-   mid_live.is_pregame = false;
+   let mid_live = market_spread_pregame(event_id_soccer());
    let body = oracle_body_two_outcome(20_000, 20_000);
    let _ = env.bootstrap_mm_with_markets(&[(mid_live, body.as_slice())]);
+   env.patch_event_state_sequence(&event_id_soccer(), 2);
    let bet = bet_pda_for(&user(), 805);
    env.upsert(bet, system_owned_empty());
    let data = FillBetIxData {
@@ -668,7 +661,7 @@ fn fill_bet_live_market_sequence_one_rejected() {
       event_game_state: EventGameState::zeroed(),
    };
    let r = env.run_ix(fill_bet_instruction(&data, bet, &mid_live, fill_bet_netting_placeholder()));
-   assert_program_err(&r, ProgramError::InvalidInstructionData);
+   assert_spamm_err(&r, SpammError::NoQuotesAvailable);
 }
 
 #[test]
@@ -882,6 +875,7 @@ fn fill_frontend_tracking_and_signer_modes() {
    let l0 = parlay_leg(m1, 0, 1, EventGameState::zeroed());
    let l1 = parlay_leg(m2, 1, 1, EventGameState::zeroed());
    let p_data = FillParlayIxData {
+      is_negated: false,
       bet_id: 9903,
       amount: 2_000_000,
       min_odds_scaled: 15_000,
@@ -944,6 +938,7 @@ fn fill_frontend_tracking_and_signer_modes() {
       9905,
    );
    let rfq5 = FillRfqParlayIxData {
+      is_negated: false,
       bet_id: 9905,
       amount: 2_000_000,
       max_stake: 4_000_000,
@@ -957,4 +952,152 @@ fn fill_frontend_tracking_and_signer_modes() {
    ix5.accounts[1] = AccountMeta::new_readonly(off_curve_tracking, false);
    assert!(env.run_ix(ix5).program_result.is_ok());
    assert_eq!(decode_parlay_bet(&env, &p5).frontend.as_ref(), off_curve_tracking.as_ref());
+}
+
+/// Hardcoded Doppler `update_oracle` (`disc = 0`, 2 accounts) writes `seq` at offset 88 and
+/// `odds: [u32; 3]` at offset 92 in the 104-byte `MmMarketData` PDA without touching `market_id`
+/// (`2..88`), rejects stale/replayed sequences, and feeds updated odds into `fill_bet`.
+#[test]
+fn doppler_update_oracle_updates_seq_and_odds_preserving_market_id() {
+   const DOPPLER_ADMIN: [u8; 32] = [
+      0xa0, 0xfb, 0x1d, 0xb5, 0xb0, 0xfa, 0xcb, 0x98, 0x11, 0x70, 0x22, 0x87, 0x48, 0x8d, 0xfd,
+      0x59, 0xc3, 0xda, 0x10, 0x2e, 0x60, 0x9b, 0xfc, 0xfd, 0x8d, 0xf1, 0x63, 0x7d, 0xd1, 0xbf,
+      0x73, 0xb7,
+   ];
+
+   let mut env = Env::new();
+   env.bootstrap_default_mm_spread();
+   let mid = market_spread_pregame(event_id_soccer());
+   let market_pda = crate::common::market_data_pda(&mid);
+   let doppler_admin = Pubkey::new_from_array(DOPPLER_ADMIN);
+   env.upsert(
+      doppler_admin,
+      solana_account::Account {
+         lamports: 1_000_000_000,
+         data: vec![],
+         owner: solana_sdk_ids::system_program::ID,
+         executable: false,
+         rent_epoch: 0,
+      },
+   );
+
+   let build_doppler_ix = |seq: u32, odds: [u32; 3]| -> solana_instruction::Instruction {
+      let mut data = Vec::with_capacity(17);
+      data.push(0u8);
+      data.extend_from_slice(&seq.to_le_bytes());
+      for o in odds {
+         data.extend_from_slice(&o.to_le_bytes());
+      }
+      solana_instruction::Instruction {
+         program_id: mm_program_id(),
+         accounts: vec![
+            AccountMeta::new_readonly(doppler_admin, true),
+            AccountMeta::new(market_pda, false),
+         ],
+         data,
+      }
+   };
+
+   let r1 = env.run_ix(build_doppler_ix(7, [25_000, 17_500, 0]));
+   assert!(
+      r1.program_result.is_ok(),
+      "doppler update_oracle failed: {:?}",
+      r1.program_result
+   );
+
+   let acct = env.get_account(&market_pda).expect("market pda present");
+   assert_eq!(acct.data.len(), 104);
+   assert_eq!(&acct.data[2..88], &mid.as_bytes());
+   assert_eq!(&acct.data[88..92], &7u32.to_le_bytes());
+   assert_eq!(&acct.data[92..96], &25_000u32.to_le_bytes());
+   assert_eq!(&acct.data[96..100], &17_500u32.to_le_bytes());
+   assert_eq!(&acct.data[100..104], &0u32.to_le_bytes());
+
+   // Replayed sequence must be rejected by Doppler (error code 2).
+   let r_stale = env.run_ix(build_doppler_ix(7, [30_000, 15_000, 0]));
+   assert_program_err(&r_stale, ProgramError::Custom(2));
+
+   // Wrong admin signer must be rejected by Doppler (error code 1) without mutating bytes.
+   let mut bad_admin_ix = build_doppler_ix(8, [30_000, 15_000, 0]);
+   bad_admin_ix.accounts[0] = AccountMeta::new_readonly(user(), true);
+   let r_bad_admin = env.run_ix(bad_admin_ix);
+   assert_program_err(&r_bad_admin, ProgramError::Custom(1));
+   let acct_after_bad = env.get_account(&market_pda).expect("market pda present");
+   assert_eq!(&acct_after_bad.data[88..92], &7u32.to_le_bytes());
+   assert_eq!(&acct_after_bad.data[92..96], &25_000u32.to_le_bytes());
+
+   // Subsequent fill_bet reads the new 25_000 odds from offset 92.
+   let r_fill = run_fill_bet(
+      &mut env,
+      crate::common::BET_ID_BASIC,
+      mid,
+      0,
+      10_000_000,
+      24_000,
+      fill_bet_netting_placeholder(),
+   );
+   assert!(
+      r_fill.program_result.is_ok(),
+      "fill_bet after doppler update failed: {:?}",
+      r_fill.program_result
+   );
+   let bet = decode_bet(&env, &bet_pda_for(&user(), crate::common::BET_ID_BASIC));
+   assert_eq!(bet.payout, 25_000_000);
+
+   // Regression [H-07]: suspended/sub-1.0x odds (0 or 10_000) written via Doppler must be
+   // declined by `get_quote`, so `fill_bet` rejects with `NoValidQuotes`.
+   let r_zero = env.run_ix(build_doppler_ix(8, [10_000, 0, 0]));
+   assert!(r_zero.program_result.is_ok(), "doppler zero update failed: {:?}", r_zero);
+   let r_fill_susp = run_fill_bet(
+      &mut env,
+      crate::common::BET_ID_BASIC + 1,
+      mid,
+      0,
+      10_000_000,
+      10_001,
+      fill_bet_netting_placeholder(),
+   );
+   assert_spamm_err(&r_fill_susp, SpammError::NoQuotesAvailable);
+
+   // Regression [H-08]: pre-funding a deterministic MM market PDA with 1 lamport must not
+   // brick `init_market`.
+   let mid2 = spamm_aggregator::state::MarketId {
+      event_id: event_id_soccer(),
+      player: 0,
+      mkt: 2,
+      period: 1,
+      operator: crate::common::market_operator(),
+      mint: crate::common::mint_pubkey(),
+   };
+   let md2 = crate::common::market_data_pda(&mid2);
+   env.upsert(
+      md2,
+      solana_account::Account {
+         lamports: 1,
+         data: vec![],
+         owner: solana_sdk_ids::system_program::ID,
+         executable: false,
+         rent_epoch: 0,
+      },
+   );
+   let mut init_data = Vec::with_capacity(spamm_aggregator::state::MarketId::WIRE_SIZE + 12);
+   init_data.extend_from_slice(&mid2.as_bytes());
+   init_data.extend_from_slice(&crate::common::oracle_body_two_outcome(20_000, 20_000));
+   let r_init = env.run_ix(env.mm_ix(
+      111,
+      init_data,
+      vec![
+         AccountMeta::new(crate::common::mm_admin(), true),
+         AccountMeta::new_readonly(crate::common::mm_config_pda(), false),
+         AccountMeta::new(md2, false),
+         AccountMeta::new_readonly(crate::common::rent_sysvar_pubkey(), false),
+         AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
+      ],
+   ));
+   assert!(
+      r_init.program_result.is_ok(),
+      "init_market on 1-lamport pre-funded PDA failed: {:?}",
+      r_init.program_result
+   );
+   assert_eq!(env.get_account(&md2).unwrap().data.len(), 104);
 }

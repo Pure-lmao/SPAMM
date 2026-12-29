@@ -10,7 +10,7 @@ use spamm_aggregator::{
 pub const UPDATE_MARKET_IX_DISCRIMINATOR: u8 = 115;
 
 /// Admin refresh of a market PDA. This template stores only the framework
-/// header (discriminator + bump), so the instruction checks the account and
+/// header (discriminator + bump + market_id), so the instruction checks the account and
 /// returns. Write any body you add after that header here.
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let market_id = MarketId::decode(data).ok_or(ProgramError::InvalidInstructionData)?;

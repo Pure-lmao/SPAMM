@@ -8,16 +8,16 @@ mod checks;
 
 pub use constants::ID;
 
-use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
+use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult, nostd_panic_handler};
 use pinocchio_log::log;
 
-pinocchio::nostd_panic_handler!();
+nostd_panic_handler!();
 
 #[cfg(feature = "bpf-entrypoint")]
 mod bpf_entrypoint {
-   use pinocchio::{AccountView, Address, ProgramResult};
+   use pinocchio::{AccountView, Address, ProgramResult, program_entrypoint};
 
-   pinocchio::program_entrypoint!(process_instruction);
+   program_entrypoint!(process_instruction);
 
    fn process_instruction(
       program_id: &Address,

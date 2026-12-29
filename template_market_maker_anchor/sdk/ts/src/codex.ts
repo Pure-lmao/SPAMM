@@ -6,18 +6,20 @@ import {
    getMarketIdEncoder,
 } from 'spamm-aggregator-sdk';
 
-import type { EventGameState, EventId, MarketId } from './types.js';
+import type { EventGameState, EventId, MarketId } from './types';
 import {
    CLOSE_EVENT_IX_DISCRIMINATOR,
    CLOSE_MARKET_IX_DISCRIMINATOR,
    INIT_EVENT_IX_DISCRIMINATOR,
    INIT_MARKET_IX_DISCRIMINATOR,
    INIT_PROGRAM_IX_DISCRIMINATOR,
+   PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR,
+   SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR,
    SET_RFQ_SIGNER_IX_DISCRIMINATOR,
    UPDATE_EVENT_STATE_IX_DISCRIMINATOR,
    UPDATE_MARKET_IX_DISCRIMINATOR,
    WITHDRAW_FROM_TOKEN_ACCOUNT_IX_DISCRIMINATOR,
-} from './constants.js';
+} from './constants';
 
 const addressEncoder = getAddressEncoder();
 
@@ -48,6 +50,10 @@ export function encodeSetRfqSignerIxData(): Uint8Array {
    return Uint8Array.of(SET_RFQ_SIGNER_IX_DISCRIMINATOR);
 }
 
+export function encodeSetAllowRfqWithoutPdasIxData(allowRfqWithoutPdas: boolean): Uint8Array {
+   return Uint8Array.of(SET_ALLOW_RFQ_WITHOUT_PDAS_IX_DISCRIMINATOR, allowRfqWithoutPdas ? 1 : 0);
+}
+
 export function encodeInitEventIxData(eventId: EventId): Uint8Array {
    return withDisc(INIT_EVENT_IX_DISCRIMINATOR, new Uint8Array(getEventIdEncoder().encode(eventId)));
 }
@@ -63,6 +69,7 @@ export function encodeCloseEventIxData(eventId: EventId): Uint8Array {
 export function encodeUpdateMarketIxData(marketId: MarketId): Uint8Array {
    return withDisc(UPDATE_MARKET_IX_DISCRIMINATOR, new Uint8Array(getMarketIdEncoder().encode(marketId)));
 }
+
 
 export function encodeCloseMarketIxData(marketId: MarketId): Uint8Array {
    return withDisc(CLOSE_MARKET_IX_DISCRIMINATOR, new Uint8Array(getMarketIdEncoder().encode(marketId)));
@@ -97,4 +104,9 @@ export function encodeFillRfqIxData(discriminator: number, amountToSend: bigint)
       n >>= 8n;
    }
    return withDisc(discriminator, amount);
+}
+
+/** `pull_liability_shortfall`: discriminator 132 + `amount` u64 LE. */
+export function encodePullLiabilityShortfallIxData(amount: bigint): Uint8Array {
+   return encodeFillRfqIxData(PULL_LIABILITY_SHORTFALL_IX_DISCRIMINATOR, amount);
 }

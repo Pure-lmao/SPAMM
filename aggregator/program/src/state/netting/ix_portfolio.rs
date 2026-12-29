@@ -11,7 +11,8 @@ use crate::{
       ids::EventId,
       netting::account_portfolio::{
          FRAC_WEIGHT_DENOM, ISLAND_MASK_BYTES, ISLAND_MASK_WORDS, MAX_CLIQUE_GROUPS,
-         MAX_ISLAND_ROWS, MAX_SINGLE_REALLOC_BYTES, TICKET_KIND_PARLAY, TICKET_KIND_SINGLE,
+         MAX_ISLAND_ROWS, MAX_SINGLE_REALLOC_BYTES, TICKET_KIND_NEGATED_PARLAY,
+         TICKET_KIND_PARLAY, TICKET_KIND_SINGLE,
       },
    },
 };
@@ -28,6 +29,11 @@ pub const TREE_OP_LEAF_CLIQUES: u8 = 2;
 pub const TREE_OP_LEAF_EVENT_GRID: u8 = 3;
 pub const TREE_OP_LEAF_EVENT_STAIRCASE: u8 = 4;
 pub const TREE_OP_LEAF_FIGHT_GRID: u8 = 5;
+pub const TREE_OP_LEAF_GRID_CHUNK: u8 = 6;
+
+pub const LEAF_CHUNK_KIND_EVENT_GRID: u8 = 1;
+pub const LEAF_CHUNK_KIND_EVENT_STAIRCASE: u8 = 2;
+pub const LEAF_CHUNK_KIND_FIGHT_GRID: u8 = 3;
 
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
@@ -272,7 +278,8 @@ pub fn parse_next_delta_op<'a>(
          let num_legs = hdr_w.num_legs() as usize;
          *off += DELTA_ADD_NEW_HEADER_WIRE_LEN;
          let valid_kind = (kind == TICKET_KIND_SINGLE && num_legs == 1)
-            || (kind == TICKET_KIND_PARLAY && (2..=MAX_RFQ_PARLAY_LEGS).contains(&num_legs));
+            || ((kind == TICKET_KIND_PARLAY || kind == TICKET_KIND_NEGATED_PARLAY)
+               && (2..=MAX_RFQ_PARLAY_LEGS).contains(&num_legs));
          if unlikely(!valid_kind || (stake == 0 && reserved_profit == 0)) {
             return Err(ProgramError::InvalidInstructionData);
          }
@@ -332,7 +339,8 @@ pub fn parse_next_delta_op<'a>(
          let num_legs = hdr_w.num_legs() as usize;
          *off += DELTA_ROLLBACK_NEW_HEADER_WIRE_LEN;
          let valid_kind = (kind == TICKET_KIND_SINGLE && num_legs == 1)
-            || (kind == TICKET_KIND_PARLAY && (2..=MAX_RFQ_PARLAY_LEGS).contains(&num_legs));
+            || ((kind == TICKET_KIND_PARLAY || kind == TICKET_KIND_NEGATED_PARLAY)
+               && (2..=MAX_RFQ_PARLAY_LEGS).contains(&num_legs));
          if unlikely(!valid_kind || (stake == 0 && reserved_profit == 0)) {
             return Err(ProgramError::InvalidInstructionData);
          }
@@ -436,6 +444,13 @@ pub enum ParsedTreeOp {
    LeafEventGrid { local_row: usize, leg_idx: u32 },
    LeafEventStaircase { local_row: usize, leg_idx: u32 },
    LeafFightGrid { local_row: usize, leg_idx: u32 },
+   LeafGridChunk {
+      kind: u8,
+      local_row: usize,
+      leg_idx: u32,
+      cell_start: u16,
+      cell_end: u16,
+   },
 }
 
 /// Decode the next `TreeOp` at `*off` from `data`, advancing `*off`.
@@ -508,6 +523,24 @@ pub fn parse_next_tree_op(data: &[u8], off: &mut usize) -> Result<ParsedTreeOp, 
          let leg_idx = data[*off + 2] as u32;
          *off += 3;
          Ok(ParsedTreeOp::LeafFightGrid { local_row, leg_idx })
+      }
+      TREE_OP_LEAF_GRID_CHUNK => {
+         if unlikely(*off + 8 > data.len()) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         let kind = data[*off];
+         let local_row = unsafe { read_u16_le_unchecked(data.as_ptr(), *off + 1) as usize };
+         let leg_idx = data[*off + 3] as u32;
+         let cell_start = unsafe { read_u16_le_unchecked(data.as_ptr(), *off + 4) };
+         let cell_end = unsafe { read_u16_le_unchecked(data.as_ptr(), *off + 6) };
+         *off += 8;
+         Ok(ParsedTreeOp::LeafGridChunk {
+            kind,
+            local_row,
+            leg_idx,
+            cell_start,
+            cell_end,
+         })
       }
       _ => Err(ProgramError::InvalidInstructionData),
    }

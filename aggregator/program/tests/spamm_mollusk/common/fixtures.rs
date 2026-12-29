@@ -185,7 +185,6 @@ pub fn market_ml_pregame(eid: EventId) -> MarketId {
       player: 0,
       mkt: 0,
       period: 0,
-      is_pregame: true,
       operator: market_operator(),
       mint: mint_pubkey(),
    }
@@ -206,7 +205,6 @@ pub fn market_spread_pregame(eid: EventId) -> MarketId {
       player: 0,
       mkt: 400,
       period: 1,
-      is_pregame: true,
       operator: market_operator(),
       mint: mint_pubkey(),
    }
@@ -218,11 +216,34 @@ pub fn market_soccer_ft_pregame(eid: EventId) -> MarketId {
       player: 0,
       mkt: 1,
       period: 1,
-      is_pregame: true,
       operator: market_operator(),
       mint: mint_pubkey(),
    }
 }
+
+pub fn set_test_market_pregame(mid: &MarketId, is_pregame: bool) {
+   use std::collections::BTreeSet;
+   use std::sync::Mutex;
+   let set = TEST_LIVE_MARKETS.get_or_init(|| Mutex::new(BTreeSet::new()));
+   let mut guard = set.lock().unwrap();
+   let wire = mid.as_bytes();
+   if is_pregame {
+      guard.remove(&wire);
+   } else {
+      guard.insert(wire);
+   }
+}
+
+pub fn test_market_is_pregame(mid: &MarketId) -> bool {
+   use std::collections::BTreeSet;
+   use std::sync::Mutex;
+   let set = TEST_LIVE_MARKETS.get_or_init(|| Mutex::new(BTreeSet::new()));
+   !set.lock().unwrap().contains(&mid.as_bytes())
+}
+
+static TEST_LIVE_MARKETS: std::sync::OnceLock<
+   std::sync::Mutex<std::collections::BTreeSet<[u8; spamm_aggregator::state::MARKET_ID_LEN]>>,
+> = std::sync::OnceLock::new();
 
 /// Two-outcome oracle body: `u32` scaled odds per side (LE).
 pub fn oracle_body_two_outcome(odds_a: u32, odds_b: u32) -> [u8; 8] {

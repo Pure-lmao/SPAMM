@@ -21,6 +21,10 @@ use crate::state::promo::PromoType;
 pub const BET_ACCOUNT_SEED: &[u8] = b"bet";
 pub const BET_ACCOUNT_DISCRIMINATOR: u8 = 1;
 
+pub const NETTING_ROUTE_GROSS_ONLY: u8 = 0;
+pub const NETTING_ROUTE_MODE0_NETTED: u8 = 1;
+pub const NETTING_ROUTE_MODE1_STREAMING: u8 = 2;
+
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
 pub struct BetFiller {
@@ -30,7 +34,10 @@ pub struct BetFiller {
    /// so remaining + cashed always sum to the original reservation.
    pub reserved_profit: u64,
    pub odds_scaled: u32,
-   pub is_potentially_netted: bool,
+   /// `0` = gross-only Mode 0, `1` = Mode 0 `NettingPda`, `2` = Mode 1 streaming.
+   pub netting_route: u8,
+   /// Mode 1 fill sequence (`0` for Mode 0 routes or after a late rollback).
+   pub mode1_fill_seq: u64,
 }
 
 assert_wire_fields!(BetFiller;
@@ -38,7 +45,8 @@ assert_wire_fields!(BetFiller;
    amount: 8,
    reserved_profit: 8,
    odds_scaled: 4,
-   is_potentially_netted: 1,
+   netting_route: 1,
+   mode1_fill_seq: 8,
 );
 
 pub const BET_FILLER_LEN: usize = match BetFiller::SIZE {
@@ -121,6 +129,8 @@ pub struct BetAccountHeader {
    pub event_game_state: EventGameState,
    pub result: BetResult,
    pub num_fillers: u8,
+   /// `true` while a live cashout escrow PDA is open for this ticket.
+   pub has_live_escrow: bool,
 }
 
 wire_offsets!(bet_account_header_offsets for BetAccountHeader {
@@ -143,6 +153,7 @@ wire_offsets!(bet_account_header_offsets for BetAccountHeader {
    event_game_state: 8,
    result: 1,
    num_fillers: 1,
+   has_live_escrow: 1,
 });
 
 /// GPA / memcmp offsets (must stay in sync with `aggregator/sdk/ts` readers).
@@ -188,6 +199,7 @@ pub struct BetAccountData {
    pub event_game_state: EventGameState,
    pub result: BetResult,
    pub num_fillers: u8,
+   pub has_live_escrow: bool,
    /// Only `0..num_fillers` are meaningful.
    pub fillers: [BetFiller; MAX_NUMBER_OF_MMS],
 }
@@ -248,7 +260,7 @@ impl BetAccountData {
       Ok(())
    }
 
-   fn decode_filler(data: &[u8], filler_i: usize) -> Result<BetFiller, ProgramError> {
+   pub fn decode_filler(data: &[u8], filler_i: usize) -> Result<BetFiller, ProgramError> {
       let off = BET_ACCOUNT_HEADER_LEN
          .checked_add(
             filler_i
@@ -267,6 +279,28 @@ impl BetAccountData {
       Ok(BetFiller::own(filler_view))
    }
 
+   pub fn write_filler(
+      data: &mut [u8],
+      filler_i: usize,
+      filler: &BetFiller,
+   ) -> Result<(), ProgramError> {
+      let off = BET_ACCOUNT_HEADER_LEN
+         .checked_add(
+            filler_i
+               .checked_mul(BET_FILLER_LEN)
+               .ok_or(ProgramError::ArithmeticOverflow)?,
+         )
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      let end = off
+         .checked_add(BET_FILLER_LEN)
+         .ok_or(ProgramError::ArithmeticOverflow)?;
+      if unlikely(end > data.len()) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      zeropod::write(filler, &mut data[off..end])?;
+      Ok(())
+   }
+
    #[inline(always)]
    pub fn write_header_and_fillers(
       out: &mut [u8],
@@ -283,6 +317,17 @@ impl BetAccountData {
          let off = BET_ACCOUNT_HEADER_LEN + i * BET_FILLER_LEN;
          zeropod::write(&fillers[i], &mut out[off..off + BET_FILLER_LEN])?;
       }
+      Ok(())
+   }
+
+   #[inline(always)]
+   pub fn write_has_live_escrow(data: &mut [u8], has_live_escrow: bool) -> Result<(), ProgramError> {
+      if unlikely(data.len() < BET_ACCOUNT_HEADER_LEN) {
+         return Err(ProgramError::InvalidAccountData);
+      }
+      // SAFETY: header length checked.
+      let bet_view = unsafe { BetAccountHeader::view_unchecked_mut(&mut data[..BET_ACCOUNT_HEADER_LEN]) };
+      bet_view.set_has_live_escrow(has_live_escrow)?;
       Ok(())
    }
 

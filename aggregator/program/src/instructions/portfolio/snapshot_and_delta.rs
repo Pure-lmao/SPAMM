@@ -16,12 +16,13 @@ use crate::{
    },
    state::{
       ACTIVE_BOOK_HEADER_LEN, ActiveBookHeader, BOOK_LOCK_UNLOCKED, BOOK_ROW_FLAG_IS_MULTI_EVENT,
-      BOOK_ROW_FLAG_IS_PARLAY, BookLeg, BookRow, DELTA_ADD_NEW_LEG_WIRE_LEN, DeltaAddNewLegWire,
-      EventId, LOG_OP_ADD, LOG_OP_REMOVE, MAX_BOOK_ROWS, MmEncumbrancePdaData,
-      PORTFOLIO_MODE_STREAMING, ParsedDeltaOp, TICKET_KIND_PARLAY, TICKET_KIND_SINGLE,
-      compute_book_row_mod_max_profit, compute_book_row_ticket_type_hash_with, fold_log_hash,
-      fold_rollback_log_hash, get_or_add_book_operator, parse_next_delta_op, read_book_leg,
-      read_book_operator, read_book_row, write_book_leg, write_book_row,
+      BOOK_ROW_FLAG_IS_NEGATED, BOOK_ROW_FLAG_IS_PARLAY, BookLeg, BookRow,
+      DELTA_ADD_NEW_LEG_WIRE_LEN, DeltaAddNewLegWire, EventId, LOG_OP_ADD, LOG_OP_REMOVE,
+      MAX_BOOK_ROWS, MmEncumbrancePdaData, NO_ISLAND_ID, ParsedDeltaOp, TICKET_KIND_NEGATED_PARLAY,
+      TICKET_KIND_PARLAY, canonical_book_leg_odds, compute_book_row_mod_max_profit,
+      compute_book_row_ticket_type_hash_with, fold_log_hash, fold_rollback_log_hash,
+      get_or_add_book_operator, is_mode1_enabled, mark_cached_island_dirty, parse_next_delta_op,
+      read_book_leg, read_book_operator, read_book_row, write_book_leg, write_book_row,
    },
 };
 
@@ -84,7 +85,7 @@ pub fn process_snapshot(accounts: &mut [AccountView], data: &[u8]) -> ProgramRes
    let now = clock_unix_timestamp_u64(clock_sysvar)?;
    let mut raw = mm_encumbrance_pda.try_borrow_mut()?;
    let v = MmEncumbrancePdaData::view_checked_mut(raw.as_mut())?;
-   if unlikely(v.portfolio_mode() != PORTFOLIO_MODE_STREAMING) {
+   if unlikely(!is_mode1_enabled(v.portfolio_mode())) {
       return Err(SpammError::PortfolioModeMismatch.into());
    }
    let seq = v.seq();
@@ -95,6 +96,7 @@ pub fn process_snapshot(accounts: &mut [AccountView], data: &[u8]) -> ProgramRes
    v.set_snap_log_hash(&log_hash)?;
    v.set_snap_cum_payout_added(cum_added)?;
    v.set_snap_cum_payouts_paid(cum_paid)?;
+   v.set_post_snap_unverified_loss_released(0)?;
    v.set_snap_ts(now)?;
    Ok(())
 }
@@ -128,6 +130,8 @@ fn decrement_book_row(
          .live_rows
          .checked_sub(1)
          .ok_or(ProgramError::ArithmeticOverflow)?;
+   } else if row.num_legs <= 1 || (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0 {
+      row.modified_win_max_profit = 0;
    } else {
       let n_legs = row.num_legs as usize;
       for l in 0..n_legs {
@@ -136,6 +140,7 @@ fn decrement_book_row(
       let (mod_max, _) = compute_book_row_mod_max_profit(
          row.stake,
          row.reserved_profit,
+         false,
          &legs_scratch[..n_legs],
       )?;
       row.modified_win_max_profit = mod_max;
@@ -161,16 +166,21 @@ fn increment_book_row(
       .reserved_profit
       .checked_add(add_profit)
       .ok_or(ProgramError::ArithmeticOverflow)?;
-   let n_legs = row.num_legs as usize;
-   for l in 0..n_legs {
-      legs_scratch[l] = read_book_leg(legs_data, row.leg_start + l as u32)?;
+   if row.num_legs <= 1 || (row.flags & BOOK_ROW_FLAG_IS_NEGATED) != 0 {
+      row.modified_win_max_profit = 0;
+   } else {
+      let n_legs = row.num_legs as usize;
+      for l in 0..n_legs {
+         legs_scratch[l] = read_book_leg(legs_data, row.leg_start + l as u32)?;
+      }
+      let (mod_max, _) = compute_book_row_mod_max_profit(
+         row.stake,
+         row.reserved_profit,
+         false,
+         &legs_scratch[..n_legs],
+      )?;
+      row.modified_win_max_profit = mod_max;
    }
-   let (mod_max, _) = compute_book_row_mod_max_profit(
-      row.stake,
-      row.reserved_profit,
-      &legs_scratch[..n_legs],
-   )?;
-   row.modified_win_max_profit = mod_max;
    if was_dead {
       cur.live_rows += 1;
    }
@@ -191,7 +201,7 @@ fn decode_delta_legs_into(
       let lw = unsafe {
          DeltaAddNewLegWire::view_unchecked(&legs_bytes[l_off..l_off + DELTA_ADD_NEW_LEG_WIRE_LEN])
       };
-      let odds_scaled = if kind == TICKET_KIND_SINGLE { 0 } else { lw.odds_scaled() };
+      let odds_scaled = canonical_book_leg_odds(kind, lw.odds_scaled());
       let operator_idx = get_or_add_book_operator(rows_data, lw.operator())?;
       legs_scratch[l] = BookLeg {
          event_id: EventId::own(lw.event_id()),
@@ -219,14 +229,19 @@ fn append_book_row(
    cur: &mut BookDeltaCursor,
    legs_scratch: &[BookLeg; MAX_RFQ_PARLAY_LEGS],
 ) -> ProgramResult {
+   let is_negated = kind == TICKET_KIND_NEGATED_PARLAY;
    let (mod_max, is_multi) = compute_book_row_mod_max_profit(
       stake,
       reserved_profit,
+      is_negated,
       &legs_scratch[..num_legs],
    )?;
    let mut flags = 0u8;
-   if kind == TICKET_KIND_PARLAY {
+   if kind == TICKET_KIND_PARLAY || kind == TICKET_KIND_NEGATED_PARLAY {
       flags |= BOOK_ROW_FLAG_IS_PARLAY;
+   }
+   if is_negated {
+      flags |= BOOK_ROW_FLAG_IS_NEGATED;
    }
    if is_multi {
       flags |= BOOK_ROW_FLAG_IS_MULTI_EVENT;
@@ -247,11 +262,164 @@ fn append_book_row(
       leg_start,
       num_legs: num_legs as u8,
       flags,
-      _pad: [0u8; 2],
+      island_id: NO_ISLAND_ID,
    };
    write_book_row(rows_data, cur.num_rows, &row)?;
    cur.num_rows += 1;
    cur.live_rows += 1;
+   Ok(())
+}
+
+/// Apply one pre-verified staged `DeltaOp` from `DeltaStagePda` without re-hashing `tth` or `log_hash`.
+/// `staged_tth_table` holds the 32-byte `tth` for each new row starting at `base_num_rows`.
+pub(crate) fn apply_staged_delta_op(
+   data: &[u8],
+   off: &mut usize,
+   rows_data: &mut [u8],
+   legs_data: &mut [u8],
+   staged_tth_table: &[u8],
+   base_num_rows: usize,
+   cur: &mut BookDeltaCursor,
+   legs_scratch: &mut [BookLeg; MAX_RFQ_PARLAY_LEGS],
+) -> ProgramResult {
+   match parse_next_delta_op(data, off)? {
+      ParsedDeltaOp::AddExisting {
+         row_idx,
+         stake: add_stake,
+         reserved_profit: add_profit,
+      } => {
+         if unlikely(row_idx >= cur.num_rows) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         let mut row = read_book_row(rows_data, row_idx)?;
+         mark_cached_island_dirty(rows_data, row.island_id);
+         row.island_id = NO_ISLAND_ID;
+         increment_book_row(&mut row, add_stake, add_profit, legs_data, cur, legs_scratch)?;
+         write_book_row(rows_data, row_idx, &row)?;
+      }
+      ParsedDeltaOp::AddNew {
+         kind,
+         stake,
+         reserved_profit,
+         num_legs,
+         legs_bytes,
+      } => {
+         if unlikely(cur.num_rows >= MAX_BOOK_ROWS) {
+            return Err(ProgramError::AccountDataTooSmall);
+         }
+         let tth_idx = cur
+            .num_rows
+            .checked_sub(base_num_rows)
+            .ok_or(ProgramError::InvalidAccountData)?;
+         let tth_off = tth_idx * 32;
+         if unlikely(tth_off + 32 > staged_tth_table.len()) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let mut tth = [0u8; 32];
+         tth.copy_from_slice(&staged_tth_table[tth_off..tth_off + 32]);
+         decode_delta_legs_into(kind, num_legs, legs_bytes, rows_data, legs_scratch)?;
+         append_book_row(
+            kind,
+            tth,
+            stake,
+            reserved_profit,
+            num_legs,
+            rows_data,
+            legs_data,
+            cur,
+            legs_scratch,
+         )?;
+      }
+      ParsedDeltaOp::Remove {
+         row_idx,
+         stake: rem_stake,
+         reserved_profit: rem_profit,
+      } => {
+         if unlikely(row_idx >= cur.num_rows) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         let mut row = read_book_row(rows_data, row_idx)?;
+         mark_cached_island_dirty(rows_data, row.island_id);
+         row.island_id = NO_ISLAND_ID;
+         decrement_book_row(&mut row, rem_stake, rem_profit, legs_data, cur, legs_scratch)?;
+         write_book_row(rows_data, row_idx, &row)?;
+      }
+      ParsedDeltaOp::RollbackExisting {
+         from_row_idx: old_row_idx,
+         to_row_idx: new_row_idx,
+         stake,
+         reserved_profit,
+      } => {
+         if unlikely(old_row_idx >= cur.num_rows || new_row_idx >= cur.num_rows) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         let mut old_row = read_book_row(rows_data, old_row_idx)?;
+         let mut new_row = read_book_row(rows_data, new_row_idx)?;
+         if unlikely(old_row.ticket_type_hash == new_row.ticket_type_hash) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         mark_cached_island_dirty(rows_data, old_row.island_id);
+         mark_cached_island_dirty(rows_data, new_row.island_id);
+         old_row.island_id = NO_ISLAND_ID;
+         new_row.island_id = NO_ISLAND_ID;
+         decrement_book_row(&mut old_row, stake, reserved_profit, legs_data, cur, legs_scratch)?;
+         increment_book_row(&mut new_row, stake, reserved_profit, legs_data, cur, legs_scratch)?;
+         write_book_row(rows_data, old_row_idx, &old_row)?;
+         write_book_row(rows_data, new_row_idx, &new_row)?;
+      }
+      ParsedDeltaOp::RollbackNew {
+         from_row_idx: old_row_idx,
+         kind,
+         stake,
+         reserved_profit,
+         num_legs,
+         legs_bytes,
+      } => {
+         if unlikely(old_row_idx >= cur.num_rows) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         if unlikely(cur.num_rows >= MAX_BOOK_ROWS) {
+            return Err(ProgramError::AccountDataTooSmall);
+         }
+         let mut old_row = read_book_row(rows_data, old_row_idx)?;
+         if unlikely(old_row.reserved_profit < reserved_profit || old_row.stake < stake) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let tth_idx = cur
+            .num_rows
+            .checked_sub(base_num_rows)
+            .ok_or(ProgramError::InvalidAccountData)?;
+         let tth_off = tth_idx * 32;
+         if unlikely(tth_off + 32 > staged_tth_table.len()) {
+            return Err(ProgramError::InvalidAccountData);
+         }
+         let mut new_tth = [0u8; 32];
+         new_tth.copy_from_slice(&staged_tth_table[tth_off..tth_off + 32]);
+         if unlikely(new_tth == old_row.ticket_type_hash) {
+            return Err(ProgramError::InvalidInstructionData);
+         }
+         decode_delta_legs_into(kind, num_legs, legs_bytes, rows_data, legs_scratch)?;
+         mark_cached_island_dirty(rows_data, old_row.island_id);
+         old_row.island_id = NO_ISLAND_ID;
+         decrement_book_row(&mut old_row, stake, reserved_profit, legs_data, cur, legs_scratch)?;
+         write_book_row(rows_data, old_row_idx, &old_row)?;
+         append_book_row(
+            kind,
+            new_tth,
+            stake,
+            reserved_profit,
+            num_legs,
+            rows_data,
+            legs_data,
+            cur,
+            legs_scratch,
+         )?;
+      }
+   }
+   cur.synced_seq = cur
+      .synced_seq
+      .checked_add(1)
+      .ok_or(ProgramError::ArithmeticOverflow)?;
    Ok(())
 }
 
@@ -274,6 +442,8 @@ pub(crate) fn apply_single_delta_op(
             return Err(ProgramError::InvalidInstructionData);
          }
          let mut row = read_book_row(rows_data, row_idx)?;
+         mark_cached_island_dirty(rows_data, row.island_id);
+         row.island_id = NO_ISLAND_ID;
          increment_book_row(&mut row, add_stake, add_profit, legs_data, cur, legs_scratch)?;
          write_book_row(rows_data, row_idx, &row)?;
          cur.synced_hash = fold_log_hash(
@@ -323,6 +493,8 @@ pub(crate) fn apply_single_delta_op(
             return Err(ProgramError::InvalidInstructionData);
          }
          let mut row = read_book_row(rows_data, row_idx)?;
+         mark_cached_island_dirty(rows_data, row.island_id);
+         row.island_id = NO_ISLAND_ID;
          decrement_book_row(&mut row, rem_stake, rem_profit, legs_data, cur, legs_scratch)?;
          write_book_row(rows_data, row_idx, &row)?;
          cur.synced_hash = fold_log_hash(
@@ -347,6 +519,10 @@ pub(crate) fn apply_single_delta_op(
          if unlikely(old_row.ticket_type_hash == new_row.ticket_type_hash) {
             return Err(ProgramError::InvalidInstructionData);
          }
+         mark_cached_island_dirty(rows_data, old_row.island_id);
+         mark_cached_island_dirty(rows_data, new_row.island_id);
+         old_row.island_id = NO_ISLAND_ID;
+         new_row.island_id = NO_ISLAND_ID;
          decrement_book_row(&mut old_row, stake, reserved_profit, legs_data, cur, legs_scratch)?;
          increment_book_row(&mut new_row, stake, reserved_profit, legs_data, cur, legs_scratch)?;
          write_book_row(rows_data, old_row_idx, &old_row)?;
@@ -386,6 +562,8 @@ pub(crate) fn apply_single_delta_op(
          if unlikely(new_tth == old_row.ticket_type_hash) {
             return Err(ProgramError::InvalidInstructionData);
          }
+         mark_cached_island_dirty(rows_data, old_row.island_id);
+         old_row.island_id = NO_ISLAND_ID;
          append_book_row(
             kind,
             new_tth,
@@ -461,7 +639,7 @@ pub fn process_apply_delta(accounts: &mut [AccountView], data: &[u8]) -> Program
       mint,
       clock_sysvar,
    )?;
-   if unlikely(get_portfolio_mode(mm_encumbrance_pda)? != PORTFOLIO_MODE_STREAMING) {
+   if unlikely(!is_mode1_enabled(get_portfolio_mode(mm_encumbrance_pda)?)) {
       return Err(SpammError::PortfolioModeMismatch.into());
    }
    verify_active_book_rows_pda(active_book_rows_pda, mm_program, mint.address())?;

@@ -8,39 +8,42 @@ import {
    SYSVAR_RENT_ID,
    SYSTEM_PROGRAM_ID,
    CLOCK_ID,
-} from '../constants.js';
-import { getAggregatorProgramId } from '../network.js';
+} from '../constants';
+import { resolveAggregatorProgramId, type NetworkOrProgramId } from '../network';
 import {
    getAta,
    getBoostPda,
    getFreebetIssuerPda,
    getFreebetPda,
-} from '../helpers/index.js';
+} from '../helpers/index';
 import {
    type IssueBoostIxData,
    type IssueFreebetIxData,
-} from '../types.js';
+} from '../types';
 import {
    validateIssueBoostIxData,
    validateIssueFreebetIxData,
    validatePositiveU64,
    validateU32Number,
-} from '../validate.js';
+} from '../validate';
 
 import {
    encodeAggregatorInstructionData,
    ro,
+   rs,
    rw,
    ws,
-} from './shared.js';
+} from './shared';
 
 
 export async function getInitFreebetIssuerIx(
    auth: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   const [issuerPda] = await getFreebetIssuerPda(auth);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [issuerPda] = await getFreebetIssuerPda(auth, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(auth),
          rw(issuerPda),
@@ -59,10 +62,12 @@ export async function getInitFreebetIssuerIx(
  */
 export async function getRemoveFreebetIssuerIx(
    auth: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   const [issuerPda] = await getFreebetIssuerPda(auth);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [issuerPda] = await getFreebetIssuerPda(auth, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [ws(auth), rw(issuerPda), ro(SYSTEM_PROGRAM_ID)],
       data: encodeAggregatorInstructionData({ kind: 'removeFreebetIssuer' }),
    };
@@ -76,11 +81,13 @@ export async function getRemoveFreebetIssuerIx(
 export async function getCreatePromoIssuerAtaIx(
    auth: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   const [issuerPda] = await getFreebetIssuerPda(auth);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [issuerPda] = await getFreebetIssuerPda(auth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(auth),
          ro(issuerPda),
@@ -103,12 +110,14 @@ export async function getCreatePromoIssuerAtaIx(
 export async function getClosePromoIssuerAtaIx(
    auth: Address,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
-   const [issuerPda] = await getFreebetIssuerPda(auth);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [issuerPda] = await getFreebetIssuerPda(auth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const destAta = await getAta(auth, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(auth),
          ro(issuerPda),
@@ -128,15 +137,17 @@ export async function getWithdrawFreebetFundsIx(
    auth: Address,
    mint: Address,
    amount: bigint,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validatePositiveU64(amount, 'amount');
-   const [issuerPda] = await getFreebetIssuerPda(auth);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [issuerPda] = await getFreebetIssuerPda(auth, programAddress);
    const issuerAta = await getAta(issuerPda, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    const destAta = await getAta(auth, mint, SPL_TOKEN_PROGRAM_ID, SPL_ASSOCIATED_TOKEN_PROGRAM_ID);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
-         ws(auth),
+         rs(auth),
          ro(issuerPda),
          rw(issuerAta),
          rw(destAta),
@@ -155,12 +166,14 @@ export async function getIssueFreebetIx(
    user: Address,
    data: IssueFreebetIxData,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateIssueFreebetIxData(data);
-   const [issuerPda] = await getFreebetIssuerPda(auth);
-   const [freebetPda] = await getFreebetPda(auth, mint, data.freebetId);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [issuerPda] = await getFreebetIssuerPda(auth, programAddress);
+   const [freebetPda] = await getFreebetPda(auth, mint, data.freebetId, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(auth),
          rw(issuerPda),
@@ -182,15 +195,17 @@ export async function getRevokeFreebetIx(
    auth: Address,
    mint: Address,
    freebetId: number,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateU32Number(freebetId, 'freebetId');
    if (freebetId === 0) {
       throw new RangeError('freebetId 0 is reserved');
    }
-   const [issuerPda] = await getFreebetIssuerPda(auth);
-   const [freebetPda] = await getFreebetPda(auth, mint, freebetId);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [issuerPda] = await getFreebetIssuerPda(auth, programAddress);
+   const [freebetPda] = await getFreebetPda(auth, mint, freebetId, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [ws(auth), rw(issuerPda), rw(freebetPda)],
       data: encodeAggregatorInstructionData({ kind: 'revokeFreebet', freebetId }),
    };
@@ -204,12 +219,14 @@ export async function getIssueBoostIx(
    user: Address,
    data: IssueBoostIxData,
    mint: Address,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateIssueBoostIxData(data);
-   const [issuerPda] = await getFreebetIssuerPda(auth);
-   const [boostPda] = await getBoostPda(auth, mint, data.boostId);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [issuerPda] = await getFreebetIssuerPda(auth, programAddress);
+   const [boostPda] = await getBoostPda(auth, mint, data.boostId, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
+      programAddress,
       accounts: [
          ws(auth),
          rw(issuerPda),
@@ -231,16 +248,18 @@ export async function getRevokeBoostIx(
    auth: Address,
    mint: Address,
    boostId: number,
+   networkOrProgramId?: NetworkOrProgramId,
 ): Promise<Instruction> {
    validateU32Number(boostId, 'boostId');
    if (boostId === 0) {
       throw new RangeError('boostId 0 is reserved');
    }
-   const [issuerPda] = await getFreebetIssuerPda(auth);
-   const [boostPda] = await getBoostPda(auth, mint, boostId);
+   const programAddress = resolveAggregatorProgramId(networkOrProgramId);
+   const [issuerPda] = await getFreebetIssuerPda(auth, programAddress);
+   const [boostPda] = await getBoostPda(auth, mint, boostId, programAddress);
    return {
-      programAddress: getAggregatorProgramId(),
-      accounts: [ws(auth), rw(issuerPda), rw(boostPda)],
+      programAddress,
+      accounts: [ws(auth), rw(issuerPda), rw(boostPda), ro(mint)],
       data: encodeAggregatorInstructionData({ kind: 'revokeBoost', boostId }),
    };
 }

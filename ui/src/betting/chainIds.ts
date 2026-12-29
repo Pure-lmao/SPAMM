@@ -29,7 +29,6 @@ export function buildMarketId(
       eventId: { event: BigInt(eventId), league: leagueId, sport },
       mkt: mktWireId,
       period,
-      isPregame: true,
       player,
       operator,
       mint,

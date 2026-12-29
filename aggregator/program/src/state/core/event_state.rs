@@ -3,7 +3,10 @@
 use pinocchio::{error::ProgramError, hint::unlikely};
 use zeropod::{Layout, ZeroPod};
 
-use crate::{assert_wire_fields, state::ids::EventId};
+use crate::{
+   assert_wire_fields,
+   state::ids::{EventId, MARKET_ID_LEN, MarketId},
+};
 
 pub const EVENT_STATE_SEED: &[u8] = b"event_state";
 pub const EVENT_STATE_DISCRIMINATOR: u8 = 104;
@@ -110,7 +113,16 @@ pub const EVENT_STATE_HEADER_LEN: usize = match EventStateData::SIZE {
    None => panic!("EventStateData must be fixed-size"),
 };
 
+pub const EVENT_STATE_EVENT_ID_OFFSET: usize = 2;
+
 impl EventStateData {
+   #[inline(always)]
+   pub fn event_id_matches(data: &[u8], expected_wire: &[u8; EventId::WIRE_SIZE]) -> bool {
+      data.len() >= EVENT_STATE_HEADER_LEN
+         && data[EVENT_STATE_EVENT_ID_OFFSET..EVENT_STATE_EVENT_ID_OFFSET + EventId::WIRE_SIZE]
+            == *expected_wire
+   }
+
    #[inline(always)]
    pub fn read_bump(data: &[u8]) -> Result<u8, ProgramError> {
       if unlikely(data.len() < EVENT_STATE_HEADER_LEN) {
@@ -144,17 +156,20 @@ impl EventStateData {
 
 pub const MM_MARKET_DATA_PDA_SEED: &[u8] = b"market_data";
 pub const MM_MARKET_DATA_PDA_DISCRIMINATOR: u8 = 100;
+pub const MM_MARKET_DATA_MARKET_ID_OFFSET: usize = 2;
 
 #[derive(Copy, Clone, ZeroPod)]
 #[repr(C)]
 pub struct MmMarketDataPdaData {
    pub discriminator: u8,
    pub bump: u8,
+   pub market_id: MarketId,
 }
 
 assert_wire_fields!(MmMarketDataPdaData;
    discriminator: 1,
    bump: 1,
+   market_id: MARKET_ID_LEN,
 );
 
 pub const MM_MARKET_DATA_PDA_MIN_LEN: usize = match MmMarketDataPdaData::SIZE {
@@ -171,5 +186,11 @@ impl MmMarketDataPdaData {
       // SAFETY: length checked.
       let market_data_view = unsafe { Self::view_unchecked(&data[..MM_MARKET_DATA_PDA_MIN_LEN]) };
       Ok(market_data_view.bump())
+   }
+
+   #[inline(always)]
+   pub fn market_id_matches(data: &[u8], expected_wire: &[u8; MARKET_ID_LEN]) -> bool {
+      data.len() >= MM_MARKET_DATA_PDA_MIN_LEN
+         && data[MM_MARKET_DATA_MARKET_ID_OFFSET..MM_MARKET_DATA_PDA_MIN_LEN] == *expected_wire
    }
 }

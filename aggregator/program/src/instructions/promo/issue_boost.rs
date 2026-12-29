@@ -10,7 +10,7 @@
 //! 6. `system_program` (readonly)
 //! 7. `clock_sysvar` (readonly)
 //!
-//! Data: `boost_id u32`, `expiry u32`, `max_stake u64`, `min_odds_scaled u32`, `max_odds_scaled u32`,
+//! Data: `boost_id u32`, `expiry u64`, `max_stake u64`, `min_odds_scaled u32`, `max_odds_scaled u32`,
 //! `boost_bps u32`, `min_legs u8`, `num_mms u8`, `num_operators u8`, then `Address × num_mms`,
 //! then `Address × num_operators`.
 

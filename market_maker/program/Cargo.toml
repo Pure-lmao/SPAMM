@@ -2,7 +2,7 @@
 name = "spamm_market_maker"
 version = "0.0.1"
 edition = "2021"
-license = "CC-BY-NC-4.0"
+license-file = "../../LICENSE"
 description = "SPAMM market maker program"
 autotests = false
 
@@ -10,8 +10,10 @@ autotests = false
 crate-type = ["cdylib", "lib"]
 
 [features]
-default = ["bpf-entrypoint"]
-staging = ["spamm_aggregator/staging"]
+default = ["bpf-entrypoint", "devnet"]
+devnet = []
+mainnet = ["spamm_aggregator/mainnet"]
+staging = ["devnet", "spamm_aggregator/staging"]
 bpf-entrypoint = []
 
 [dependencies]
@@ -28,4 +30,12 @@ zeropod = { version = "0.4.0", default-features = false, features = ["solana-add
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
    'cfg(target_os, values("solana"))',
+   'cfg(target_arch, values("bpf", "sbf"))',
+   'cfg(feature, values("devnet", "mainnet", "staging", "bpf-entrypoint"))',
 ] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+overflow-checks = true

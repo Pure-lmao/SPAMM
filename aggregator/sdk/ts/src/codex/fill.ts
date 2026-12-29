@@ -66,30 +66,32 @@ import {
    getQuoteParlayIxWireLen,
    rfqCashoutParlayMessageLen,
    rfqParlayMessageLen,
-} from '../types.js';
+} from '../types';
 
 import {
    validateFillParlayIxData,
    validateFillRfqBetIxData,
    validateFillRfqParlayIxData,
    validateGetQuoteParlayIxData,
-} from '../validate.js';
+} from '../validate';
 
 import {
    MM_FILL_QUOTE_PARLAY_IX_DISCRIMINATOR,
    MM_GET_QUOTE_PARLAY_IX_DISCRIMINATOR,
-} from '../constants.js';
+} from '../constants';
 
 import {
    getBetResultU8Decoder,
    getBetResultU8Encoder,
+   getBoolU8Decoder,
+   getBoolU8Encoder,
    getEventGameStateDecoder,
    getEventGameStateEncoder,
    getMarketIdDecoder,
    getMarketIdEncoder,
    getU32BigintDecoder,
    getU32BigintEncoder,
-} from './shared.js';
+} from './shared';
 
 export const getFillBetIxDataEncoder = (): Encoder<FillBetIxData> =>
    getStructEncoder([
@@ -260,6 +262,7 @@ export const getFillParlayIxDataEncoder = (): Encoder<FillParlayIxData> =>
       ['betId', getU64Encoder()],
       ['amount', getU64Encoder()],
       ['minOddsScaled', getU32BigintEncoder('minOddsScaled')],
+      ['isNegated', getBoolU8Encoder()],
       ['numLegs', getU8Encoder()],
       ['legs', getArrayEncoder(getParlayLegSelEncoder(), { size: 'remainder' })],
    ]);
@@ -269,6 +272,7 @@ export const getFillParlayIxDataDecoder = (): Decoder<FillParlayIxData> =>
       ['betId', getU64Decoder()],
       ['amount', getU64Decoder()],
       ['minOddsScaled', getU32BigintDecoder()],
+      ['isNegated', getBoolU8Decoder()],
       ['numLegs', getU8Decoder()],
       ['legs', getArrayDecoder(getParlayLegSelDecoder(), { size: 'remainder' })],
    ]);
@@ -300,6 +304,7 @@ export const getGetQuoteParlayIxDataEncoder = (): Encoder<GetQuoteParlayIxData> 
       ['instructionDiscriminator', getU8Encoder()],
       ['amount', getU64Encoder()],
       ['oddsScaled', getU32BigintEncoder('oddsScaled')],
+      ['isNegated', getBoolU8Encoder()],
       ['numLegs', getU8Encoder()],
       ['legs', getArrayEncoder(getParlayLegSelEncoder(), { size: 'remainder' })],
    ]);
@@ -309,6 +314,7 @@ export const getGetQuoteParlayIxDataDecoder = (): Decoder<GetQuoteParlayIxData> 
       ['instructionDiscriminator', getU8Decoder()],
       ['amount', getU64Decoder()],
       ['oddsScaled', getU32BigintDecoder()],
+      ['isNegated', getBoolU8Decoder()],
       ['numLegs', getU8Decoder()],
       ['legs', getArrayDecoder(getParlayLegSelDecoder(), { size: 'remainder' })],
    ]);
@@ -320,7 +326,13 @@ export function encodeGetQuoteParlayIxData(ix: GetQuoteParlayIxData): Uint8Array
       );
    }
    validateGetQuoteParlayIxData(
-      { amount: ix.amount, oddsScaled: ix.oddsScaled, numLegs: ix.numLegs, legs: ix.legs },
+      {
+         amount: ix.amount,
+         oddsScaled: ix.oddsScaled,
+         isNegated: ix.isNegated,
+         numLegs: ix.numLegs,
+         legs: ix.legs,
+      },
       'getQuoteParlay',
    );
    const out = getGetQuoteParlayIxDataEncoder().encode(ix);
@@ -409,6 +421,7 @@ const getFillRfqParlayIxBodyEncoder = (): Encoder<FillRfqParlayIxBody> =>
       ['maxStake', getU64Encoder()],
       ['offerExpiry', getU64Encoder()],
       ['makerSalt', getU64Encoder()],
+      ['isNegated', getBoolU8Encoder()],
       ['numLegs', getU8Encoder()],
       ['legs', getArrayEncoder(getParlayLegQuotedEncoder(), { size: 'remainder' })],
    ]);
@@ -421,6 +434,7 @@ const getFillRfqParlayIxBodyDecoder = (): Decoder<FillRfqParlayIxBody> =>
       ['maxStake', getU64Decoder()],
       ['offerExpiry', getU64Decoder()],
       ['makerSalt', getU64Decoder()],
+      ['isNegated', getBoolU8Decoder()],
       ['numLegs', getU8Decoder()],
       ['legs', getArrayDecoder(getParlayLegQuotedDecoder(), { size: 'remainder' })],
    ]);
@@ -490,6 +504,7 @@ export const getRfqParlayMessageEncoder = (): Encoder<RfqParlayMessageInput> =>
          ['offerExpiry', getU64Encoder()],
          ['makerSalt', getU64Encoder()],
          ['mmProgramId', getAddressEncoder()],
+         ['isNegated', getBoolU8Encoder()],
          ['numLegs', getU8Encoder()],
          ['legs', getArrayEncoder(getParlayLegQuotedEncoder(), { size: 'remainder' })],
       ]),
@@ -578,6 +593,7 @@ export const getRfqCashoutParlayMessageEncoder = (): Encoder<RfqCashoutParlayMes
          ['origPayout', getU64Encoder()],
          ['origTimestamp', getU64Encoder()],
          ['mmProgramId', getAddressEncoder()],
+         ['isNegated', getBoolU8Encoder()],
          ['numLegs', getU8Encoder()],
          ['legs', getArrayEncoder(getParlayLegQuotedEncoder(), { size: 'remainder' })],
       ]),
@@ -646,6 +662,7 @@ export const getFillRfqParlayIxDataEncoder = (): Encoder<FillRfqParlayIxData> =>
       ['maxStake', getU64Encoder()],
       ['offerExpiry', getU64Encoder()],
       ['makerSalt', getU64Encoder()],
+      ['isNegated', getBoolU8Encoder()],
       ['numLegs', getU8Encoder()],
       ['legs', getArrayEncoder(getParlayLegQuotedEncoder(), { size: 'remainder' })],
       ['signature', fixEncoderSize(getBytesEncoder(), RFQ_SIGNATURE_LEN)],

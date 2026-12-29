@@ -192,11 +192,11 @@ impl Env {
              MM (after sync from {:?}):\n  {:?}\n\
              Adversarial MM:\n  {:?}\n\
              From repo root, run:\n\
-               cargo build-sbf --arch v3 --manifest-path aggregator/program/Cargo.toml --features devnet,log\n\
+               cargo build-sbf --arch v3 --manifest-path aggregator/program/Cargo.toml --features devnet\n\
                cargo build-sbf --arch v3 --manifest-path market_maker/program/Cargo.toml\n\
                cargo build-sbf --arch v3 --manifest-path aggregator/program/tests/adversarial_mm/Cargo.toml\n\
              Then: cd aggregator/program && cargo test -p spamm_aggregator --features test-sbf --test spamm_mollusk -- --test-threads=1\n\
-             See .cursor/rules/mollusk-tests.mdc",
+             See .agents/rules/mollusk-tests.md",
             agg_so, mm_src, mm_deploy, adv_deploy
          );
       }
@@ -301,6 +301,27 @@ impl Env {
       self.mollusk.logger = None;
       let logs = collector.borrow().get_recorded_content().to_vec();
       (res, logs)
+   }
+
+   /// Run an instruction and extract all CPI inner instructions as `(program_id, data)` events.
+   pub fn run_ix_with_inner_instructions(
+      &mut self,
+      ix: Instruction,
+   ) -> (InstructionResult, Vec<portfolio_prover::InnerInstructionEvent>) {
+      let res = self.run_ix(ix);
+      let mut out = Vec::new();
+      if let Some(msg) = &res.message {
+         let keys = msg.account_keys();
+         for inner in &res.inner_instructions {
+            if let Some(pk) = keys.get(inner.instruction.program_id_index as usize) {
+               out.push(portfolio_prover::InnerInstructionEvent {
+                  program_id: pinocchio::Address::new_from_array(pk.to_bytes()),
+                  data: inner.instruction.data.clone(),
+               });
+            }
+         }
+      }
+      (res, out)
    }
 
    /// Run a multi-instruction transaction atomically via Mollusk's `process_instruction_chain`.
@@ -613,6 +634,24 @@ impl Env {
       self.run_ix(ix)
    }
 
+   /// MM admin sets `allow_rfq_without_pdas` via `set_allow_rfq_without_pdas` (disc 103).
+   pub fn set_allow_rfq_without_pdas_execute(
+      &mut self,
+      enabled: bool,
+   ) -> InstructionResult {
+      let sys_pk = keyed_account_for_system_program().0;
+      let ix = self.mm_ix(
+         103,
+         vec![u8::from(enabled)],
+         vec![
+            AccountMeta::new(mm_admin(), true),
+            AccountMeta::new(mm_config_pda(), false),
+            AccountMeta::new_readonly(sys_pk, false),
+         ],
+      );
+      self.run_ix(ix)
+   }
+
    pub fn init_mm_mint_vault(&mut self) -> InstructionResult {
       let sys_pk = keyed_account_for_system_program().0;
       self.upsert(encumbrance_pda(), system_owned_empty());
@@ -783,15 +822,16 @@ impl Env {
       }
    }
 
-   /// Rewrite market-data oracle odds starting at byte 6 (`init_market` layout).
+   /// Rewrite market-data oracle odds starting after `[disc, bump, market_id, seq]` (offset 93).
    pub fn patch_market_odds(&mut self, keys: &MmKeys, mid: &MarketId, body: &[u8]) {
+      const ORACLE_BODY_OFFSET: usize = spamm_aggregator::state::MM_MARKET_DATA_PDA_MIN_LEN + 4;
       let pk = keys.market_data(mid);
       let mut acct = self
          .get_account(&pk)
          .unwrap_or_else(|| panic!("patch_market_odds missing {pk}"))
          .clone();
-      assert!(acct.data.len() >= 6 + body.len(), "market data too short");
-      acct.data[6..6 + body.len()].copy_from_slice(body);
+      assert!(acct.data.len() >= ORACLE_BODY_OFFSET + body.len(), "market data too short");
+      acct.data[ORACLE_BODY_OFFSET..ORACLE_BODY_OFFSET + body.len()].copy_from_slice(body);
       self.upsert(pk, acct);
    }
 
@@ -947,8 +987,10 @@ impl Env {
          // SAFETY: cloned from a valid market-data account.
          let market_data_view = unsafe { MmMarketDataPdaData::view_unchecked_mut(&mut md) };
          market_data_view.set_bump(md_bump).expect("set market bump");
-         if md.len() >= 6 + oracle_body.len() {
-            md[6..6 + oracle_body.len()].copy_from_slice(oracle_body);
+         const ORACLE_BODY_OFFSET: usize = spamm_aggregator::state::MM_MARKET_DATA_PDA_MIN_LEN + 4;
+         if md.len() >= ORACLE_BODY_OFFSET + oracle_body.len() {
+            md[ORACLE_BODY_OFFSET..ORACLE_BODY_OFFSET + oracle_body.len()]
+               .copy_from_slice(oracle_body);
          }
          self.upsert(
             md_pk,

@@ -228,7 +228,7 @@ export function withSlipEligibility(
 
 export function freebetPickerLabel(v: SlipFreebet): string {
    const amt = formatUsdcBaseUnitsForUi(v.data.amount);
-   const exp = new Date(v.data.expiry * 1000).toLocaleDateString();
+   const exp = new Date(Number(v.data.expiry) * 1000).toLocaleDateString();
    const legs = v.data.minLegs > 1 ? ` · ${v.data.minLegs}+ legs` : "";
    return `${amt} USDC${legs} · exp ${exp}`;
 }

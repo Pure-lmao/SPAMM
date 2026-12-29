@@ -12,6 +12,7 @@ pub mod set_live_rollback_bucket_secs;
 pub mod set_mm_blacklist;
 pub mod set_netting_operator_approved;
 pub mod set_vault_portfolio_mode;
+pub mod transfer_authority;
 pub mod withdraw_from_liability_account;
 #[cfg(all(feature = "devnet", not(feature = "mainnet")))]
 pub mod write_arbitrary_data;
@@ -28,4 +29,5 @@ pub use set_live_rollback_bucket_secs::SET_LIVE_ROLLBACK_BUCKET_SECS_IX_DISCRIMI
 pub use set_mm_blacklist::SET_MM_BLACKLIST_IX_DISCRIMINATOR;
 pub use set_netting_operator_approved::SET_NETTING_OPERATOR_APPROVED_IX_DISCRIMINATOR;
 pub use set_vault_portfolio_mode::SET_VAULT_PORTFOLIO_MODE_IX_DISCRIMINATOR;
+pub use transfer_authority::TRANSFER_AUTHORITY_IX_DISCRIMINATOR;
 pub use withdraw_from_liability_account::WITHDRAW_FROM_LIABILITY_ACCOUNT_IX_DISCRIMINATOR;
