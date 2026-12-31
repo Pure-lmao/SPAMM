@@ -107,8 +107,8 @@ export type BetRecord = {
    bet_id: bigint;
    type: BetRecordType;
    user_address: string;
-   /** Frontend signal signer, or the system program when none signed. */
-   signal_signer: string;
+   /** Frontend attribution account (system program if none provided). */
+   frontend: string;
    selections: Selection[];
    amount_requested: number;
    amount_filled: number;
@@ -406,7 +406,7 @@ function createBetAccountsTable(database: ReturnType<typeof getDb>): void {
       bet_id TEXT NOT NULL,
       type TEXT NOT NULL,
       user_address TEXT NOT NULL,
-      signal_signer TEXT NOT NULL,
+      frontend TEXT NOT NULL,
       selections TEXT NOT NULL,
       amount_requested INTEGER NOT NULL,
       amount_filled INTEGER NOT NULL,
@@ -502,7 +502,7 @@ type UpdateMeta = {
 function addBetAccount(
    betAddress: string,
    userAddress: Address,
-   signalSigner: Address,
+   frontend: Address,
    type: BetRecordType,
    betId: bigint,
    selections: Selection[],
@@ -527,7 +527,7 @@ function addBetAccount(
          bet_id = excluded.bet_id,
          type = excluded.type,
          user_address = excluded.user_address,
-         signal_signer = excluded.signal_signer,
+         frontend = excluded.frontend,
          selections = excluded.selections,
          amount_requested = excluded.amount_requested,
          amount_filled = excluded.amount_filled,
@@ -542,7 +542,7 @@ function addBetAccount(
             AND excluded.last_update_slot >= bet_accounts.last_update_slot`
       : ` ON CONFLICT(id) DO NOTHING`;
    database.run(`INSERT INTO bet_accounts
-      (id, bet_id, type, user_address, signal_signer, selections, amount_requested, amount_filled, min_odds_requested, payout,
+      (id, bet_id, type, user_address, frontend, selections, amount_requested, amount_filled, min_odds_requested, payout,
       timestamp, result, created_at, created_sig, last_update_slot, status, freebet_id, promo_type, fillers)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${conflictClause}`,
       [
@@ -550,7 +550,7 @@ function addBetAccount(
          betId.toString(), 
          type,
          userAddress,
-         signalSigner,
+         frontend,
          safeJSONStringify(selections),
          Number(amountRequested), 
          Number(amountFilled), 
@@ -1081,7 +1081,7 @@ async function indexAggregatorInstruction(
             discriminator: 1,
             bump: 0,
             owner: userAddress,
-            signalSigner: ix.accounts[1]!,
+            frontend: ix.accounts[1]!,
             feepayer: ix.accounts[0]!,
             marketId: data.marketId,
             amount: data.amount,
@@ -1102,7 +1102,7 @@ async function indexAggregatorInstruction(
       addBetAccount(
          betPda,
          userAddress,
-         betAccount.signalSigner,
+         betAccount.frontend,
          "single",
          betAccount.betId,
          [selectionFromMarketId(betAccount.marketId, betAccount.side, betAccount.eventStateSequence, betAccount.eventGameState, filledOdds > 0n ? filledOdds : null)],
@@ -1138,7 +1138,7 @@ async function indexAggregatorInstruction(
             discriminator: 2,
             bump: 0,
             owner: userAddress,
-            signalSigner: ix.accounts[1]!,
+            frontend: ix.accounts[1]!,
             feepayer: ix.accounts[0]!,
             amount: decodedTransaction.data.amount,
             payout: decodedTransaction.data.amount * oddsScaled / ODDS_SCALE,
@@ -1163,7 +1163,7 @@ async function indexAggregatorInstruction(
       addBetAccount(
          betPda,
          userAddress,
-         parlayAccount.signalSigner,
+         parlayAccount.frontend,
          "parlay",
          parlayAccount.betId,
          activeLegs.map(selectionFromParlayLeg),

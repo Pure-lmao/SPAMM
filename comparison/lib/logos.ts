@@ -4,6 +4,7 @@ const WIKI_API = "https://en.wikipedia.org/w/api.php";
 const WIKI_USER_AGENT = "SPAMM-ComparisonGenerator/1.0 (https://yano.markets)";
 const LOGO_FILENAME_RE = /(logo|crest|badge|emblem|shield|insignia).*\.(svg|png)$/i;
 const SKIP_FILENAME_RE = /(kit_|jersey|flag_of|commons-logo|wiki|ambox|padlock|edit-clear|question_book|stub|map|stadium|ground)/i;
+const YEAR_RANGE_RE = /(18|19|20)\d{2}\s*[-–—]\s*\d{2,4}/;
 
 type WikiSearchResponse = {
    query?: {
@@ -107,6 +108,18 @@ async function fetchFileThumbUrl(fileTitle: string): Promise<string | null> {
    return info?.thumburl ?? info?.url ?? null;
 }
 
+function logoCandidateScore(fileTitle: string): number {
+   const name = fileTitle.replace(/^File:/i, "");
+   let score = 0;
+   if (!YEAR_RANGE_RE.test(name)) {
+      score += 2;
+   }
+   if (/\.svg$/i.test(name)) {
+      score += 1;
+   }
+   return score;
+}
+
 export async function fetchTeamLogoFromWikiTitle(title: string): Promise<string> {
    try {
       const data = await wikiFetchJson<WikiPageImagesResponse>({
@@ -114,7 +127,7 @@ export async function fetchTeamLogoFromWikiTitle(title: string): Promise<string>
          titles: title,
          prop: "pageimages|images",
          pithumbsize: "256",
-         imlimit: "30",
+         imlimit: "500",
       });
       const pages = data?.query?.pages;
       if (!pages) {
@@ -123,10 +136,12 @@ export async function fetchTeamLogoFromWikiTitle(title: string): Promise<string>
       const page = Object.values(pages)[0];
       const images = page?.images ?? [];
 
-      const logoFile = images.find((img) => {
-         const name = img.title.replace(/^File:/i, "");
-         return LOGO_FILENAME_RE.test(name) && !SKIP_FILENAME_RE.test(name);
-      });
+      const logoFile = images
+         .filter((img) => {
+            const name = img.title.replace(/^File:/i, "");
+            return LOGO_FILENAME_RE.test(name) && !SKIP_FILENAME_RE.test(name);
+         })
+         .sort((a, b) => logoCandidateScore(b.title) - logoCandidateScore(a.title))[0];
 
       const imageUrl = logoFile
          ? await fetchFileThumbUrl(logoFile.title)

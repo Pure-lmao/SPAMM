@@ -4,7 +4,7 @@
 //!
 //! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
 //! 3. `user` (readonly signer)
 //! 4. `user_ata` (writable)
@@ -49,7 +49,7 @@ use crate::{
       require_exact_token_increase, reject_duplicate_mm_programs, safe_close_ata, verify_bet_pda,
       verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_info_pda,
       verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer,
-      verify_token_account,
+      verify_token_account, frontend_cpi_account,
       cashout_helpers::{
          accept_cashout_payment, cashout_payment_dest, cashout_requires_delay, finish_cashout_single,
          CashoutFillPreamble, FinishCashoutSingle, maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow,
@@ -88,7 +88,7 @@ struct CashoutQuote<'a> {
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
-      signal_signer,
+      frontend,
       ticket_feepayer,
       user,
       user_ata,
@@ -119,7 +119,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer,
-      signal_signer,
+      frontend,
       user,
       user_ata,
       cashout_pda,
@@ -132,6 +132,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       clock_sysvar,
       label: "fill_cashout",
    })?;
+   let frontend = frontend_cpi_account(frontend, system_program);
 
    let parsed = FillCashoutIxData::decode(data)?;
    let mut orig_fillers_buf = [const { MaybeUninit::<BetFiller>::uninit() }; MAX_NUMBER_OF_MMS];
@@ -251,7 +252,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
       let metas = [
          InstructionAccount::new(user.address(), false, false),
-         InstructionAccount::new(signal_signer.address(), false, false),
+         InstructionAccount::new(frontend.address(), false, false),
          InstructionAccount::new(clock_sysvar.address(), false, false),
          InstructionAccount::new(mm_market_data_pda.address(), false, false),
          InstructionAccount::new(mm_event_state_pda.address(), false, false),
@@ -267,7 +268,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          &view,
          &[
             user.as_ref(),
-            signal_signer.as_ref(),
+            frontend.as_ref(),
             clock_sysvar.as_ref(),
             mm_market_data_pda.as_ref(),
             mm_event_state_pda.as_ref(),

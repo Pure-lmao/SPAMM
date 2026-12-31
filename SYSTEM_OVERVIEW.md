@@ -24,7 +24,7 @@ SPAMMs are Solana programs that **quote sports bets**. The **aggregator** routes
 | **Auction** | Re-`get_quote` on-chain; fill best odds first (singles ≤5 MMs; parlays **1** MM) | Quote **buffer** written on quote, checked on fill |
 | **RFQ** | Off-chain signed firm quote; one MM | **ed25519** vs on-chain `rfq_signer` + per-offer **`maker_salt`** consumed into `mm_info` |
 
-Also: **cashout** (novate a stake slice to a filling MM), **freebets** (issuer ATA funds stake; profit to user / stake back to issuer on win), **boosts** (user pays stake; issuer ATA pays extra profit on a win). Outer fill/quote txs may pass a **`signal_signer`** (system program = none; else a tx signer) for platform identity — authenticated on the outer ix, CPI’d to the SPAMM **without** the signer bit.
+Also: **cashout** (novate a stake slice to a filling MM), **freebets** (issuer ATA funds stake; profit to user / stake back to issuer on win), **boosts** (user pays stake; issuer ATA pays extra profit on a win). Outer fill/quote txs pass a **`frontend`** account (any account, signer or non-signer) for attribution — fills store the raw address on the ticket; MM CPIs receive `frontend` if it signed the outer tx or the system program placeholder otherwise, always **without** the signer bit.
 
 ---
 

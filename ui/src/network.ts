@@ -25,6 +25,8 @@ const DEVNET_USDC_MINT = address("Gh9ZwEmdLJ8DscKNTkTqPbNwLNNBjuSzaG9Vp2KGtKJr")
 const USDC_MINT = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 export const MINT = IS_DEVNET ? DEVNET_USDC_MINT : USDC_MINT;
 
+export const FRONTEND_ADDRESS = address("AutomaticSportsMarkets111111111111111111111");
+
 
 
 /**

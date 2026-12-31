@@ -25,6 +25,7 @@ import {
    type RfqCashoutHttpResponseJson,
    type RfqCashoutQuoteJson,
 } from "spamm-aggregator-sdk";
+import { FRONTEND_ADDRESS } from "../network";
 import { getMmListCached } from "./mmCache";
 import { nextBetId } from "./nextBetId";
 import { resolveUserTxFeePayer, signUserInstructions, simulateInstructionReturnData } from "./txPipeline";
@@ -113,6 +114,7 @@ export async function quoteAuctionCashout(params: {
          params.user,
          bet.marketId,
          mmPrograms,
+         FRONTEND_ADDRESS,
       );
       const feePayer = await resolveUserTxFeePayer(params.rpc, params.user);
       const ret = await simulateInstructionReturnData(params.rpc, ix, feePayer);
@@ -151,6 +153,7 @@ export async function quoteAuctionCashout(params: {
       params.user,
       parlay.legs.map((leg) => ({ marketId: leg.marketId })),
       mmPrograms,
+      FRONTEND_ADDRESS,
    );
    const feePayer = await resolveUserTxFeePayer(params.rpc, params.user);
    const ret = await simulateInstructionReturnData(params.rpc, ix, feePayer);
@@ -193,6 +196,7 @@ export async function buildSignAuctionCashoutTx(params: {
          bet.marketId,
          params.fillingMm,
          [...params.mmPrograms],
+         FRONTEND_ADDRESS,
       );
       return signUserInstructions(params.rpc, {
          walletSigner: params.walletSigner,
@@ -221,6 +225,7 @@ export async function buildSignAuctionCashoutTx(params: {
       parlay,
       parlay.legs.map((leg) => leg.marketId),
       params.fillingMm,
+      FRONTEND_ADDRESS,
    );
    return signUserInstructions(params.rpc, {
       walletSigner: params.walletSigner,
@@ -326,6 +331,7 @@ export async function quoteAndSignRfqParlayCashout(params: {
       minPayout,
       maxPayment,
       offerExpiry: quote.offerExpiry,
+      makerSalt: BigInt(quote.makerSalt),
       numLegs: params.parlay.numLegs,
       snapshots,
       signature: decodeRfqSignatureBase64(quote.signature),
@@ -336,6 +342,7 @@ export async function quoteAndSignRfqParlayCashout(params: {
       params.parlay,
       params.parlay.legs.map((leg) => leg.marketId),
       quote.mmProgramId as Address,
+      FRONTEND_ADDRESS,
    );
    const signed = await signUserInstructions(params.rpc, {
       walletSigner: params.walletSigner,
@@ -364,9 +371,10 @@ export async function loadEscrowForOrigBet(
    rpc: Rpc<SolanaRpcApi>,
    user: Address,
    origBetId: bigint,
+   isParlay: boolean,
 ): Promise<CashoutEscrowAccountData | null> {
    try {
-      return await getCashoutEscrowData(rpc, { user, origBetId });
+      return await getCashoutEscrowData(rpc, { user, origBetId, isParlay });
    } catch {
       return null;
    }

@@ -49,21 +49,18 @@ pub fn verify_signer(signer: &AccountView) -> ProgramResult {
    Ok(())
 }
 
-/// System program is the placeholder. Any other address must have signed the transaction.
+/// CPI view for the frontend slot: the real account if it signed the outer tx, else the
+/// system program placeholder.
 #[inline(always)]
-pub fn verify_signal_signer(signal_signer: &AccountView) -> ProgramResult {
-   if address_eq(signal_signer.address(), &SYSTEM_ID) {
-      return Ok(());
+pub fn frontend_cpi_account<'a>(
+   frontend: &'a AccountView,
+   system_program: &'a AccountView,
+) -> &'a AccountView {
+   if frontend.is_signer() {
+      frontend
+   } else {
+      system_program
    }
-   verify_signer(signal_signer)
-}
-
-/// True when the signal account is not the system-program placeholder.
-/// Outer ix still uses [`verify_signal_signer`]; MM CPIs never set the signer bit.
-#[inline(always)]
-#[allow(dead_code)]
-pub fn signal_signer_is_real(signal_signer: &AccountView) -> bool {
-   !address_eq(signal_signer.address(), &SYSTEM_ID)
 }
 
 /// Unused means empty data and owned by the system program (lamports may be non-zero).

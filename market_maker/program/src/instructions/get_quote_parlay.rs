@@ -4,7 +4,7 @@
 //!
 //! Accounts **(5 + 2×L)** — must match aggregator CPI order:
 //! 0. `user`
-//! 1. `signal_signer` (readonly)
+//! 1. `frontend` (readonly)
 //! 2. `clock_sysvar`
 //! 3. `mm_config_pda`
 //! 4. `mm_parlay_quote_buffer` — PDA [`crate::constants::MM_PARLAY_QUOTE_BUFFER_SEED`]
@@ -40,7 +40,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
       user,
-      _signal_signer,
+      _frontend,
       _clock_sysvar,
       mm_config_pda,
       mm_parlay_quote_buffer,

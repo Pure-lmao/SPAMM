@@ -4,8 +4,9 @@
 //!
 //! **Fixed (3)**
 //! 0. `user` (readonly)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `clock_sysvar` (readonly)
+//! 3. `system_program` (readonly; CPI placeholder when `frontend` is not a signer)
 //!
 //! **Per MM (3 + 2 × L)**
 //! 0. `mm_program` (readonly)
@@ -29,7 +30,8 @@ use crate::{
    constants::{MAX_NUMBER_OF_MMS_PROXY, MAX_PARLAY_LEGS},
    errors::SpammError,
    helpers::{
-      set_proxy_parlay_return_data, verify_clock_sysvar, verify_mm_config_pda, verify_signal_signer,
+      set_proxy_parlay_return_data, verify_clock_sysvar, verify_mm_config_pda,
+      frontend_cpi_account, verify_system_program,
       verify_mm_program_executable, verify_parlay_quote_buffer,
       fill_helpers::{invoke_mm_get_quote_parlay, parse_parlay_quote_return_for_mm},
       reject_duplicate_mm_programs,
@@ -56,7 +58,7 @@ fn invoke_get_quote_parlay_proxy(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
@@ -69,7 +71,7 @@ fn invoke_get_quote_parlay_proxy(
       min_odds_scaled,
       leg_bytes,
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_program_account,
       mm_config_pda,
@@ -86,7 +88,7 @@ fn cpi_get_quote_parlay_for_proxy(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
@@ -115,7 +117,7 @@ fn cpi_get_quote_parlay_for_proxy(
       min_odds_scaled,
       leg_bytes,
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_program_account,
       mm_config_pda,
@@ -159,7 +161,7 @@ fn collect_and_set_parlay_proxy_quotes(
    num_legs: usize,
    leg_bytes: &[u8],
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_accounts: &[AccountView],
 ) -> ProgramResult {
@@ -193,7 +195,7 @@ fn collect_and_set_parlay_proxy_quotes(
          min_odds_scaled,
          leg_bytes,
          user,
-         signal_signer,
+         frontend,
          clock_sysvar,
          mm_program_account,
          mm_config_pda,
@@ -231,15 +233,17 @@ fn collect_and_set_parlay_proxy_quotes(
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
+      system_program,
       mm_accounts @ ..,
    ] = accounts else {
       log!("get_parlay_quote_proxy: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
-   verify_signal_signer(signal_signer)?;
+   verify_system_program(system_program)?;
+   let frontend = frontend_cpi_account(frontend, system_program);
    verify_clock_sysvar(clock_sysvar)?;
 
    let FillParlayView {
@@ -262,7 +266,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       num_legs,
       leg_bytes,
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_accounts,
    )

@@ -1,12 +1,13 @@
 //! Soft-fail quote auction for cashout of a single open ticket (simulate only).
 //!
-//! Accounts: **4 + 5 × N** (`N` ≤ MAX_NUMBER_OF_MMS_PROXY).
+//! Accounts: **5 + 5 × N** (`N` ≤ MAX_NUMBER_OF_MMS_PROXY).
 //!
-//! **Fixed (4)**
+//! **Fixed (5)**
 //! 0. `user` (readonly)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `clock_sysvar` (readonly)
-//! 3. `original_bet_pda` (readonly)
+//! 3. `system_program` (readonly; CPI placeholder when `frontend` is not a signer)
+//! 4. `original_bet_pda` (readonly)
 //!
 //! **Per MM (5)** — same as `get_quote_proxy`
 //! 0. `mm_program` 1. `mm_config_pda` 2. `mm_event_state_pda`
@@ -28,7 +29,8 @@ use crate::{
    errors::SpammError,
    helpers::{
       set_proxy_cashout_return_data, verify_clock_sysvar, verify_event_state, verify_mm_config_pda,
-      verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer, verify_signal_signer,
+      verify_mm_market_data_pda, verify_mm_program_executable, verify_quote_buffer,
+      frontend_cpi_account, verify_system_program,
       cashout_helpers::{
          accept_cashout_payment, parse_cashout_quote_return_for_mm, require_cashout_sequence_at_least,
          split_fillers, validate_cashout_size,
@@ -50,12 +52,13 @@ pub const GET_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR: u8 = 203;
 
 #[inline(never)]
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-   let [user, signal_signer, clock_sysvar, original_bet_pda, mm_accounts @ ..] = accounts else {
+   let [user, frontend, clock_sysvar, system_program, original_bet_pda, mm_accounts @ ..] = accounts else {
       log!("get_cashout_quote_proxy: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
-   verify_signal_signer(signal_signer)?;
+   verify_system_program(system_program)?;
+   let frontend = frontend_cpi_account(frontend, system_program);
    verify_clock_sysvar(clock_sysvar)?;
    if mm_accounts.len() < MM_ACCOUNTS_PER_MM || mm_accounts.len() % MM_ACCOUNTS_PER_MM != 0 {
       return Err(ProgramError::NotEnoughAccountKeys);
@@ -158,7 +161,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
       let metas = [
          InstructionAccount::new(user.address(), false, false),
-         InstructionAccount::new(signal_signer.address(), false, false),
+         InstructionAccount::new(frontend.address(), false, false),
          InstructionAccount::new(clock_sysvar.address(), false, false),
          InstructionAccount::new(mm_market.address(), false, false),
          InstructionAccount::new(mm_event.address(), false, false),
@@ -173,7 +176,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          },
          &[
             user.as_ref(),
-            signal_signer.as_ref(),
+            frontend.as_ref(),
             clock_sysvar.as_ref(),
             mm_market.as_ref(),
             mm_event.as_ref(),

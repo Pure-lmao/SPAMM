@@ -28,7 +28,7 @@ use crate::{
       get_token_account_balance, invoke_parlay_quote_cpi, require_positive_reserved_profit,
       safe_close_ata, verify_associated_token_program, verify_clock_sysvar, verify_config_pda,
       verify_event_state, verify_mint, verify_mm_encumbrance_pda, verify_mm_market_data_pda,
-      verify_rent_sysvar, verify_signal_signer, verify_signer, verify_system_program,
+      verify_rent_sysvar, verify_signer, verify_system_program,
       verify_token_account, verify_token_program,
    },
    state::{
@@ -246,7 +246,7 @@ pub fn split_fillers(
 /// pointer instead of spilling every argument onto the caller's SBF stack frame.
 pub struct CashoutFillPreamble<'a> {
    pub feepayer: &'a AccountView,
-   pub signal_signer: &'a AccountView,
+   pub frontend: &'a AccountView,
    pub user: &'a AccountView,
    pub user_ata: &'a AccountView,
    pub cashout_pda: &'a AccountView,
@@ -263,7 +263,6 @@ pub struct CashoutFillPreamble<'a> {
 /// Shared account checks for the four cashout-fill instructions.
 pub fn verify_cashout_fill_preamble(args: &CashoutFillPreamble<'_>) -> ProgramResult {
    verify_signer(args.feepayer)?;
-   verify_signal_signer(args.signal_signer)?;
    verify_signer(args.user)?;
    verify_token_program(args.token_program)?;
    verify_associated_token_program(args.associated_token_program)?;
@@ -1181,7 +1180,7 @@ pub fn cpi_get_cashout_quote_parlay(
    num_legs: usize,
    data: &[u8],
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_program: &AccountView,
    mm_config: &AccountView,
@@ -1195,11 +1194,7 @@ pub fn cpi_get_cashout_quote_parlay(
    let mut metas = [const { MaybeUninit::<InstructionAccount>::uninit() };
       MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    metas[0].write(InstructionAccount::new(user.address(), false, false));
-   metas[1].write(InstructionAccount::new(
-      signal_signer.address(),
-      false,
-      false,
-   ));
+   metas[1].write(InstructionAccount::new(frontend.address(), false, false));
    metas[2].write(InstructionAccount::new(
       clock_sysvar.address(),
       false,
@@ -1230,7 +1225,7 @@ pub fn cpi_get_cashout_quote_parlay(
       num_legs,
       &ix,
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_config,
       mm_buf,

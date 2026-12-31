@@ -55,8 +55,8 @@ export type BetRecord = {
    bet_id: bigint;
    type: BetRecordType;
    user_address: string;
-   /** Frontend signal signer, or the system program when none signed. */
-   signal_signer: string;
+   /** Frontend attribution account (system program if none provided). */
+   frontend: string;
    /** Market operator from `MarketId`. Parlays use the first leg. */
    operator: string;
    /** Mint from `MarketId`. Parlays use the first leg. */
@@ -280,7 +280,7 @@ function rowToBetRecord(row: DbBetRow): BetRecord {
       bet_id: BigInt(row.bet_id),
       type: row.type,
       user_address: row.user_address,
-      signal_signer: row.signal_signer,
+      frontend: row.frontend,
       operator: row.operator,
       mint: row.mint,
       selections: parseSelectionsJson(row.selections),
@@ -407,7 +407,7 @@ export function setIndexerWatermark(sig: string, slot: number): void {
 export function addBetAccount(
    betAddress: string,
    userAddress: Address,
-   signalSigner: Address,
+   frontend: Address,
    type: BetRecordType,
    betId: bigint,
    selections: Selection[],
@@ -430,7 +430,7 @@ export function addBetAccount(
          bet_id = excluded.bet_id,
          type = excluded.type,
          user_address = excluded.user_address,
-         signal_signer = excluded.signal_signer,
+         frontend = excluded.frontend,
          operator = excluded.operator,
          mint = excluded.mint,
          selections = excluded.selections,
@@ -450,7 +450,7 @@ export function addBetAccount(
       : ` ON CONFLICT(id) DO NOTHING`;
    database.run(
       `INSERT INTO bet_accounts
-      (id, bet_id, type, user_address, signal_signer, operator, mint, selections, amount_requested, amount_filled, min_odds_requested, payout,
+      (id, bet_id, type, user_address, frontend, operator, mint, selections, amount_requested, amount_filled, min_odds_requested, payout,
       timestamp, result, created_at, created_sig, last_update_slot, status, freebet_id, promo_type, fillers, unresolved, resolve_attempts)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${conflictClause}`,
       [
@@ -458,7 +458,7 @@ export function addBetAccount(
          betId.toString(),
          type,
          userAddress,
-         signalSigner,
+         frontend,
          operator,
          mint,
          safeJSONStringify(selections),
@@ -486,7 +486,7 @@ export function refreshBetFromChain(
    type: BetRecordType,
    betId: bigint,
    userAddress: string,
-   signalSigner: string,
+   frontend: string,
    selections: Selection[],
    amountFilled: bigint,
    minOddsRequested: bigint,
@@ -506,7 +506,7 @@ export function refreshBetFromChain(
          bet_id = ?,
          type = ?,
          user_address = ?,
-         signal_signer = ?,
+         frontend = ?,
          operator = ?,
          mint = ?,
          selections = ?,
@@ -523,7 +523,7 @@ export function refreshBetFromChain(
          betId.toString(),
          type,
          userAddress,
-         signalSigner,
+         frontend,
          operator,
          mint,
          safeJSONStringify(nextSelections),

@@ -5,7 +5,7 @@
 //!
 //! **Fixed (16)**
 //! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable) — stake source
 //! 4. `issuer_pda` (readonly)
@@ -54,7 +54,7 @@ pub const BOOSTED_FILL_BET_IX_DISCRIMINATOR: u8 = 30;
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
-      signal_signer,
+      frontend,
       user,
       user_ata,
       issuer_pda,
@@ -97,7 +97,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    )?;
    run_fill_bet(
       feepayer,
-      signal_signer,
+      frontend,
       user,
       bet_pda,
       bet_ata,

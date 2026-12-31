@@ -24,6 +24,7 @@ import {
    type ProxyQuoteData,
    type RfqFillIxFromQuote,
 } from "spamm-aggregator-sdk";
+import { FRONTEND_ADDRESS } from "../network";
 import { DEFAULT_EVENT_STATE_SEQUENCE, EVENT_GAME_STATE_PG } from "./chainIds";
 import { getMmListCached } from "./mmCache";
 import { resolveUserTxFeePayer, signUserInstructions, simulateInstructionReturnData } from "./txPipeline";
@@ -115,6 +116,7 @@ export async function runMmQuoteFlow(params: {
          },
          params.userAddress,
          mmPrograms,
+         FRONTEND_ADDRESS,
       );
       const feePayer = await resolveUserTxFeePayer(params.rpc, params.userAddress);
       const returnData = await simulateInstructionReturnData(params.rpc, quoteIx, feePayer);
@@ -174,6 +176,7 @@ export async function buildAndSignFillBetTx(params: {
               params.freebet.freebetId,
               mmPrograms,
               params.hasActiveNetting ?? false,
+              FRONTEND_ADDRESS,
            )
          : params.boost != null
            ? await getBoostedFillBetIx(
@@ -184,6 +187,7 @@ export async function buildAndSignFillBetTx(params: {
                 params.boost.boostId,
                 mmPrograms,
                 params.hasActiveNetting ?? false,
+                FRONTEND_ADDRESS,
              )
            : await getFillBetIx(
                 fillBody,
@@ -191,6 +195,7 @@ export async function buildAndSignFillBetTx(params: {
                 params.userAddress,
                 mmPrograms,
                 params.hasActiveNetting ?? false,
+                FRONTEND_ADDRESS,
              );
    return signUserInstructions(params.rpc, {
       walletSigner: params.walletSigner,
@@ -228,6 +233,7 @@ export async function runMmParlayQuoteFlow(params: {
          },
          params.userAddress,
          mmPrograms,
+         FRONTEND_ADDRESS,
       );
       const feePayer = await resolveUserTxFeePayer(params.rpc, params.userAddress);
       const returnData = await simulateInstructionReturnData(params.rpc, quoteIx, feePayer);
@@ -273,6 +279,7 @@ export async function buildAndSignFillParlayTx(params: {
               params.freebet.issuerAuth,
               params.freebet.freebetId,
               params.mmProgram,
+              FRONTEND_ADDRESS,
            )
          : params.boost != null
            ? await getBoostedFillParlayIx(
@@ -282,8 +289,9 @@ export async function buildAndSignFillParlayTx(params: {
                 params.boost.issuerAuth,
                 params.boost.boostId,
                 params.mmProgram,
+                FRONTEND_ADDRESS,
              )
-           : await getFillParlayIx(params.fill, feePayer, params.userAddress, params.mmProgram);
+           : await getFillParlayIx(params.fill, feePayer, params.userAddress, params.mmProgram, FRONTEND_ADDRESS);
    return signUserInstructions(params.rpc, {
       walletSigner: params.walletSigner,
       feePayer,
@@ -311,6 +319,7 @@ export async function buildAndSignFillRfqTx(params: {
          params.freebet.freebetId,
          params.fill.mmProgram,
          false,
+         FRONTEND_ADDRESS,
       );
    } else if (params.freebet != null && params.fill.kind === "fillRfqParlay") {
       ix = await getFreebetFillRfqParlayIx(
@@ -320,6 +329,7 @@ export async function buildAndSignFillRfqTx(params: {
          params.freebet.issuerAuth,
          params.freebet.freebetId,
          params.fill.mmProgram,
+         FRONTEND_ADDRESS,
       );
    } else if (params.boost != null && params.fill.kind === "fillRfqBet") {
       ix = await getBoostedFillRfqBetIx(
@@ -330,6 +340,7 @@ export async function buildAndSignFillRfqTx(params: {
          params.boost.boostId,
          params.fill.mmProgram,
          false,
+         FRONTEND_ADDRESS,
       );
    } else if (params.boost != null && params.fill.kind === "fillRfqParlay") {
       ix = await getBoostedFillRfqParlayIx(
@@ -339,9 +350,10 @@ export async function buildAndSignFillRfqTx(params: {
          params.boost.issuerAuth,
          params.boost.boostId,
          params.fill.mmProgram,
+         FRONTEND_ADDRESS,
       );
    } else {
-      ix = await getFillRfqIxFromData(params.fill, feePayer, params.userAddress, false);
+      ix = await getFillRfqIxFromData(params.fill, feePayer, params.userAddress, false, FRONTEND_ADDRESS);
    }
    return signUserInstructions(params.rpc, {
       walletSigner: params.walletSigner,

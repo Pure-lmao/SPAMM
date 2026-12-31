@@ -4,7 +4,7 @@
 //!
 //! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
 //! 3. `user` (readonly signer)
 //! 4. `user_ata` (writable)
@@ -45,6 +45,7 @@ use crate::{
    helpers::{
       clock_unix_timestamp_u32, get_token_account_balance, verify_mm_config_pda, verify_mm_info_pda,
       verify_mm_program_executable, verify_parlay_quote_buffer, verify_token_account,
+      frontend_cpi_account,
       cashout_helpers::{
          accept_cashout_payment, cashout_payment_dest, cpi_get_cashout_quote_parlay, finish_cashout_parlay,
          maybe_open_live_cashout_escrow, OpenLiveCashoutEscrow, parse_cashout_quote_return_for_mm, pay_cashout_from_free_liability,
@@ -80,7 +81,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    }
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer: &accounts[0],
-      signal_signer: &accounts[1],
+      frontend: &accounts[1],
       user: &accounts[3],
       user_ata: &accounts[4],
       cashout_pda: &accounts[7],
@@ -202,7 +203,7 @@ fn finish_fill_parlay_cashout_after_ticket(
    // Exact fixed layout (18). `config_pda` / `associated_token_program` already checked in preamble.
    let [
       feepayer,
-      signal_signer,
+      frontend,
       ticket_feepayer,
       user,
       user_ata,
@@ -234,9 +235,10 @@ fn finish_fill_parlay_cashout_after_ticket(
    let mm_info_pda = &mm_accounts[6];
    let leg_accounts = &mm_accounts[mm_fixed..];
 
+   let frontend = frontend_cpi_account(frontend, system_program);
    let max_payment = quote_parlay_cashout_mm(
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_program,
       mm_config,
@@ -334,7 +336,7 @@ fn finish_fill_parlay_cashout_after_ticket(
 #[inline(never)]
 fn quote_parlay_cashout_mm(
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_program: &AccountView,
    mm_config: &AccountView,
@@ -366,7 +368,7 @@ fn quote_parlay_cashout_mm(
       num_legs,
       &qbuf[..wire_len],
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_program,
       mm_config,

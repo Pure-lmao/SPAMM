@@ -98,7 +98,7 @@ The function **MUST** take the following accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing; not required to sign when invoked via CPI |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | Clock sysvar | readonly | |
 | 3 | MM Market Data PDA | readonly | Quote CPIs MUST NOT write this account |
 | 4 | MM Event State PDA | readonly | Quote CPIs MUST NOT write this account |
@@ -213,7 +213,7 @@ The function **MUST** take the following accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing; not required to sign when invoked via CPI |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | Clock sysvar | readonly | |
 | 3 | MM Config PDA | readonly | |
 | 4 | MM Parlay Quote Buffer | writable | |
@@ -323,7 +323,7 @@ Accounts **(10)**:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]` |
 | 3 | MM Market Data PDA | writable | reserved for MM market updates |
 | 4 | MM Event State PDA | writable | reserved for MM event updates |
@@ -355,7 +355,7 @@ Accounts **(8)** — omits **both** `mm_market_data_pda` and `mm_event_state_pda
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]` |
 | 3 | MM Config PDA | writable | |
 | 4 | MM Token Account | writable | |
@@ -389,7 +389,7 @@ The function **MUST** take the following accounts (same six-account layout as `g
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing; not required to sign when invoked via CPI |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | Clock sysvar | readonly | |
 | 3 | MM Market Data PDA | readonly | Quote CPIs MUST NOT write this account |
 | 4 | MM Event State PDA | readonly | Quote CPIs MUST NOT write this account |
@@ -487,7 +487,7 @@ Accounts **(10)**:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]` |
 | 3 | MM Market Data PDA | writable | reserved for MM market updates |
 | 4 | MM Event State PDA | writable | Unverified; MM may write the account tail on fill |
@@ -523,7 +523,7 @@ Accounts **(5 + 2×L)** where `L` is `num_legs` (2..=20):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | Pass-through for pricing |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | Clock sysvar | readonly | |
 | 3 | MM Config PDA | readonly | |
 | 4 | MM Parlay Quote Buffer | writable | Written by this quote |
@@ -581,7 +581,7 @@ Accounts **(8)**:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | User | readonly | |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | MM Info PDA | readonly, signer | Aggregator-owned `["mm_info", mm_program]` |
 | 3 | MM Config PDA | writable | |
 | 4 | MM Token Account | writable | |
@@ -589,19 +589,18 @@ Accounts **(8)**:
 | 6 | Mint | readonly | |
 | 7 | Token Program | readonly | |
 
-## Signal signer
+## Frontend
 
-Account index 1 on quote / RFQ fill CPIs is `signal_signer`. On the **outer** aggregator instruction it is either:
+Account index 1 on quote / RFQ fill CPIs is `frontend`. On the **outer** aggregator instruction it may be **any account** (signer or non-signer):
 
-- the Solana system program (`11111111111111111111111111111111`) — meaning “no signal”, or
-- a real account that **signed** that outer transaction.
-
-The aggregator verifies the account actually signed the outer transaction before CPI. On the **CPI into the SPAMM**, `signal_signer` is always passed **without** the signer bit set. The SPAMM therefore **MUST NOT** require `is_signer` on this account.
+- On fills, the aggregator records the raw `frontend` address on the bet / parlay account for tracking/attribution.
+- On the **CPI into the SPAMM**, the aggregator forwards `frontend` only if it **signed** the outer transaction; otherwise it substitutes the Solana system program (`11111111111111111111111111111111`).
+- `frontend` is always passed into the SPAMM CPI **without** the signer bit set. The SPAMM therefore **MUST NOT** require `is_signer` on this account.
 
 How a SPAMM should use it:
 
-1. If `signal_signer` is the system program → treat as no signal (anonymous / default pricing).
-2. If it is some other pubkey → treat it as a signal identity the aggregator already authenticated on the outer tx. Compare it to allowlists / profiles in your Config (or other) PDA if you offer signal-specific odds. This could be used by frontends or apps to signal the bet originated on their platform.
+1. If `frontend` is the system program → treat as unverified / no signed frontend (anonymous / default pricing).
+2. If it is some other pubkey → treat it as a frontend identity the aggregator already verified signed the outer tx. Compare it to allowlists / profiles in your Config (or other) PDA if you offer frontend-specific odds.
 
 ## Config PDA
 
@@ -1541,7 +1540,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for bet PDA / ATA and extra netting-line rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | user | readonly, signer | Must match user ATA owner |
 | 3 | user ata | writable | |
 | 4 | bet pda | writable | Must be uninitialized |
@@ -1595,7 +1594,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for parlay bet PDA / ATA |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | user | readonly, signer | Must match user ATA owner |
 | 3 | user ata | writable | Stake source |
 | 4 | bet pda | writable | Must be uninitialized |
@@ -1663,7 +1662,7 @@ Accounts (**13** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for bet PDA / ATA and extra netting-line rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | user | readonly, signer | Must match user ATA owner |
 | 3 | user ata | writable | |
 | 4 | bet pda | writable | Must be uninitialized |
@@ -1723,7 +1722,7 @@ Accounts (**13** fixed — no quote buffer, netting, or per-leg PDAs):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for parlay bet PDA / ATA |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | user | readonly, signer | Must match user ATA owner |
 | 3 | user ata | writable | Stake source |
 | 4 | bet pda | writable | Must be uninitialized |
@@ -1775,7 +1774,7 @@ Accounts (**18** fixed, then **9 × N** MM blocks; `N` ≤ `MAX_NUMBER_OF_MMS` *
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
 | 3 | user | readonly, signer | Ticket owner |
 | 4 | user ata | writable | Receives payment pregame |
@@ -1836,7 +1835,7 @@ Accounts (**18** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
 | 3 | user | readonly, signer | Ticket owner |
 | 4 | user ata | writable | Receives payment pregame |
@@ -1907,7 +1906,7 @@ Accounts (**18** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
 | 3 | user | readonly, signer | Ticket owner |
 | 4 | user ata | writable | Receives payment pregame |
@@ -1972,7 +1971,7 @@ Accounts (**18** fixed):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays rent for cashout (+ escrow if live) |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | ticket feepayer | writable | Original ticket `feepayer`; rent dest on full pregame close |
 | 3 | user | readonly, signer | Ticket owner |
 | 4 | user ata | writable | Receives payment pregame |
@@ -2085,7 +2084,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | Passed to each MM `get_quote` CPI |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | Clock sysvar | readonly | Passed to each MM `get_quote` CPI |
 
 Then for each MM:
@@ -2135,7 +2134,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | Passed to each MM `get_quote` CPI |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | Clock sysvar | readonly | Passed to each MM `get_quote` CPI |
 
 Then for each MM:
@@ -2184,7 +2183,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | Clock sysvar | readonly | |
 
 Then for each MM:
@@ -2238,7 +2237,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | Clock sysvar | readonly | |
 | 3 | original bet pda | readonly | |
 
@@ -2285,7 +2284,7 @@ Accounts:
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | user | readonly | |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | Clock sysvar | readonly | |
 | 3 | original parlay pda | readonly | |
 
@@ -2598,7 +2597,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | user | readonly, signer | |
 | 3 | issuer pda | readonly | PDA signer for the stake transfer |
 | 4 | issuer ata | writable | Stake source |
@@ -2652,7 +2651,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | user | readonly, signer | |
 | 3 | issuer pda | readonly | PDA signer for the stake transfer |
 | 4 | issuer ata | writable | Stake source |
@@ -2716,7 +2715,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | user | readonly, signer | |
 | 3 | issuer pda | readonly | PDA signer for the stake transfer |
 | 4 | issuer ata | writable | Stake source |
@@ -2773,7 +2772,7 @@ Accounts (**15** fixed — replaces `user_ata` with issuer + freebet accounts):
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | user | readonly, signer | |
 | 3 | issuer pda | readonly | PDA signer for the stake transfer |
 | 4 | issuer ata | writable | Stake source |
@@ -2825,7 +2824,7 @@ Accounts (**15** fixed — `fill_bet`'s 12 with issuer + boost accounts after `u
 | Index | Account | Role | Notes |
 | --- | --- | --- | --- |
 | 0 | feepayer | writable, signer | Pays netting PDA rent if a fill inserts a new line |
-| 1 | signal_signer | readonly | [Signal signer](#signal-signer) |
+| 1 | frontend | readonly | [Frontend](#frontend) |
 | 2 | user | readonly, signer | |
 | 3 | user ata | writable | Stake source |
 | 4 | issuer pda | readonly | |

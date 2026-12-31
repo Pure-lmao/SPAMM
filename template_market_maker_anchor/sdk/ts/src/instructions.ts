@@ -77,7 +77,7 @@ const rs = (address: Address) => ({ address, role: AccountRole.READONLY_SIGNER }
 const rw = (address: Address) => ({ address, role: AccountRole.WRITABLE });
 const ws = (address: Address) => ({ address, role: AccountRole.WRITABLE_SIGNER });
 /** Account index 1 on quote/RFQ CPIs. System program = no signal. Never require is_signer. */
-const signalRo = (signalSigner: Address = SYSTEM_PROGRAM_ID) => ro(signalSigner);
+const frontendRo = (frontend: Address = SYSTEM_PROGRAM_ID) => ro(frontend);
 
 function ix(accounts: Instruction['accounts'], data: Uint8Array): Instruction {
    return { programAddress: PROGRAM, accounts, data };
@@ -214,11 +214,11 @@ async function singleQuoteAccounts(user: Address, marketId: MarketId, writableMa
 }
 
 export async function getGetQuoteIx(user: Address, data: Omit<GetQuoteIxData, 'instructionDiscriminator'>,
-   signalSigner: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
+   frontend: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
    assertMarketId(data.marketId);
    const { marketMeta, eventMeta } = await singleQuoteAccounts(user, data.marketId, false);
    return ix(
-      [ro(user), signalRo(signalSigner), ro(CLOCK_ID), marketMeta, eventMeta, ro(CONFIG), rw(QUOTE_BUFFER)],
+      [ro(user), frontendRo(frontend), ro(CLOCK_ID), marketMeta, eventMeta, ro(CONFIG), rw(QUOTE_BUFFER)],
       encodeGetQuoteIxData({ ...data, instructionDiscriminator: MM_GET_QUOTE_IX_DISCRIMINATOR }),
    );
 }
@@ -249,7 +249,7 @@ export async function getFillBetQuoteIx(
 export async function getGetQuoteParlayIx(
    user: Address,
    data: Omit<GetQuoteParlayIxData, 'instructionDiscriminator'>,
-   signalSigner: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
+   frontend: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
    const legs = [];
    for (const leg of data.legs) {
       assertMarketId(leg.marketId);
@@ -258,7 +258,7 @@ export async function getGetQuoteParlayIx(
       legs.push(ro(market), ro(eventState));
    }
    return ix(
-      [ro(user), signalRo(signalSigner), ro(CLOCK_ID), ro(CONFIG), rw(PARLAY_BUFFER), ...legs],
+      [ro(user), frontendRo(frontend), ro(CLOCK_ID), ro(CONFIG), rw(PARLAY_BUFFER), ...legs],
       encodeGetQuoteParlayIxData({ ...data, instructionDiscriminator: MM_GET_QUOTE_PARLAY_IX_DISCRIMINATOR }),
    );
 }
@@ -285,11 +285,11 @@ export async function getFillParlayQuoteIx(
 export async function getGetCashoutQuoteIx(
    user: Address,
    data: Omit<GetCashoutQuoteIxData, 'instructionDiscriminator'>,
-   signalSigner: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
+   frontend: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
    assertMarketId(data.marketId);
    const { marketMeta, eventMeta } = await singleQuoteAccounts(user, data.marketId, false);
    return ix(
-      [ro(user), signalRo(signalSigner), ro(CLOCK_ID), marketMeta, eventMeta, ro(CONFIG), rw(QUOTE_BUFFER)],
+      [ro(user), frontendRo(frontend), ro(CLOCK_ID), marketMeta, eventMeta, ro(CONFIG), rw(QUOTE_BUFFER)],
       encodeGetCashoutQuoteIxData({ ...data, instructionDiscriminator: MM_GET_CASHOUT_QUOTE_IX_DISCRIMINATOR }),
    );
 }
@@ -321,7 +321,7 @@ export async function getFillCashoutQuoteIx(
 export async function getGetCashoutQuoteParlayIx(
    user: Address,
    data: Omit<GetCashoutQuoteParlayIxData, 'instructionDiscriminator'>,
-   signalSigner: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
+   frontend: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
    const legs = [];
    for (const leg of data.legs) {
       assertMarketId(leg.marketId);
@@ -330,7 +330,7 @@ export async function getGetCashoutQuoteParlayIx(
       legs.push(ro(market), ro(eventState));
    }
    return ix(
-      [ro(user), signalRo(signalSigner), ro(CLOCK_ID), ro(CONFIG), rw(PARLAY_BUFFER), ...legs],
+      [ro(user), frontendRo(frontend), ro(CLOCK_ID), ro(CONFIG), rw(PARLAY_BUFFER), ...legs],
       encodeGetCashoutQuoteParlayIxData({
          ...data,
          instructionDiscriminator: MM_GET_CASHOUT_QUOTE_PARLAY_IX_DISCRIMINATOR,
@@ -369,13 +369,13 @@ async function rfqSingleAccounts(marketId: MarketId) {
 }
 
 export async function getFillBetRfqIx(user: Address, marketId: MarketId, amountToSend: bigint,
-   signalSigner: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
+   frontend: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
    assertMarketId(marketId);
    assertU64(amountToSend, 'amountToSend');
    const [market, eventState] = await rfqSingleAccounts(marketId);
    return ix(
       [
-         ro(user), signalRo(signalSigner),
+         ro(user), frontendRo(frontend),
          rs((await getMmInfoPda(PROGRAM))[0]),
          market,
          eventState,
@@ -390,11 +390,11 @@ export async function getFillBetRfqIx(user: Address, marketId: MarketId, amountT
 }
 
 export async function getFillParlayRfqIx(user: Address, mint: Address, amountToSend: bigint,
-   signalSigner: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
+   frontend: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
    assertU64(amountToSend, 'amountToSend');
    return ix(
       [
-         ro(user), signalRo(signalSigner),
+         ro(user), frontendRo(frontend),
          rs((await getMmInfoPda(PROGRAM))[0]),
          rw(CONFIG),
          rw(await collateralAta(mint)),
@@ -411,13 +411,13 @@ export async function getFillCashoutRfqIx(
    marketId: MarketId,
    paymentDest: Address,
    amountToSend: bigint,
-   signalSigner: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
+   frontend: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
    assertMarketId(marketId);
    assertU64(amountToSend, 'amountToSend');
    const [market, eventState] = await rfqSingleAccounts(marketId);
    return ix(
       [
-         ro(user), signalRo(signalSigner),
+         ro(user), frontendRo(frontend),
          rs((await getMmInfoPda(PROGRAM))[0]),
          market,
          eventState,
@@ -436,11 +436,11 @@ export async function getFillCashoutParlayRfqIx(
    paymentDest: Address,
    mint: Address,
    amountToSend: bigint,
-   signalSigner: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
+   frontend: Address = SYSTEM_PROGRAM_ID): Promise<Instruction> {
    assertU64(amountToSend, 'amountToSend');
    return ix(
       [
-         ro(user), signalRo(signalSigner),
+         ro(user), frontendRo(frontend),
          rs((await getMmInfoPda(PROGRAM))[0]),
          rw(CONFIG),
          rw(await collateralAta(mint)),

@@ -25,7 +25,7 @@ pub fn process(
 ) -> QuoteResult {
    let [
       user,              // copied into the parlay quote buffer
-      _signal_signer, // system program = no signal; else identity (CPI: never is_signer)
+      _frontend, // system program when unsigned or absent; else signed frontend identity (CPI: never is_signer)
       clock,             // `verify_clock_sysvar`
       config,            // `config_ok`
       parlay_buffer,     // `parlay_buffer_ok`

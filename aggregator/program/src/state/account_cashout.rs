@@ -80,7 +80,7 @@ impl CashoutAccountHeader {
          discriminator: BET_ACCOUNT_DISCRIMINATOR,
          bump: self.bump,
          owner: self.mm,
-         signal_signer: Address::default(),
+         frontend: Address::default(),
          feepayer: self.feepayer,
          bet_id: self.cashout_id,
          market_id: self.market_id,

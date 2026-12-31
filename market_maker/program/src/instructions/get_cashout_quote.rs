@@ -2,7 +2,7 @@
 //!
 //! Accounts (7) — match aggregator CPI:
 //! 0. `user`
-//! 1. `signal_signer` (readonly)
+//! 1. `frontend` (readonly)
 //! 2. `clock_sysvar`
 //! 3. `mm_market_data_pda`
 //! 4. `event_state_pda`
@@ -31,7 +31,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
       user,
-      _signal_signer,
+      _frontend,
       _clock,
       mm_market_data_pda,
       event_state_pda,

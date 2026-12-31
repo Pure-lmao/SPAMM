@@ -4,7 +4,7 @@
 //!
 //! Accounts **(7)** — must match aggregator CPI account order:
 //! 0. `user`
-//! 1. `signal_signer` (readonly)
+//! 1. `frontend` (readonly)
 //! 2. `clock_sysvar`
 //! 3. `mm_market_data_pda` — [`crate::mm_helpers::mm_market_data_pda_ok`]; layout `[disc u8][bump u8][u32 seq LE][u32 odds…]` (`init_market`)
 //! 4. `event_state_pda` — [`crate::mm_helpers::verify_event_state`]
@@ -37,7 +37,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> QuoteResult {
    let [
       user,
-      _signal_signer,
+      _frontend,
       _clock_sysvar,
       mm_market_data_pda,
       event_state_pda,

@@ -192,7 +192,7 @@ pub struct GetQuote<'info> {
    /// CHECK: copied into the quote buffer
    pub user: UncheckedAccount<'info>,
    /// CHECK: system program = no signal; else identity. Aggregator CPI never sets is_signer — do not use Signer<>.
-   pub signal_signer: UncheckedAccount<'info>,
+   pub frontend: UncheckedAccount<'info>,
    pub clock: Sysvar<'info, Clock>,
    /// CHECK: `market_ok` in handler (zero quote if bad)
    pub market: UncheckedAccount<'info>,
@@ -210,7 +210,7 @@ pub struct GetQuoteParlay<'info> {
    /// CHECK: copied into the parlay quote buffer
    pub user: UncheckedAccount<'info>,
    /// CHECK: system program = no signal; else identity. Aggregator CPI never sets is_signer — do not use Signer<>.
-   pub signal_signer: UncheckedAccount<'info>,
+   pub frontend: UncheckedAccount<'info>,
    pub clock: Sysvar<'info, Clock>,
    /// CHECK: `config_ok` in handler
    pub config: UncheckedAccount<'info>,
@@ -224,7 +224,7 @@ pub struct GetCashoutQuote<'info> {
    /// CHECK: copied into the quote buffer
    pub user: UncheckedAccount<'info>,
    /// CHECK: system program = no signal; else identity. Aggregator CPI never sets is_signer — do not use Signer<>.
-   pub signal_signer: UncheckedAccount<'info>,
+   pub frontend: UncheckedAccount<'info>,
    pub clock: Sysvar<'info, Clock>,
    /// CHECK: `market_ok` in handler
    pub market: UncheckedAccount<'info>,
@@ -242,7 +242,7 @@ pub struct GetCashoutQuoteParlay<'info> {
    /// CHECK: copied into the parlay quote buffer
    pub user: UncheckedAccount<'info>,
    /// CHECK: system program = no signal; else identity. Aggregator CPI never sets is_signer — do not use Signer<>.
-   pub signal_signer: UncheckedAccount<'info>,
+   pub frontend: UncheckedAccount<'info>,
    pub clock: Sysvar<'info, Clock>,
    /// CHECK: `config_ok` in handler
    pub config: UncheckedAccount<'info>,
@@ -282,7 +282,7 @@ pub struct FillBetRfq<'info> {
    /// CHECK: aggregator passes the bet user
    pub user: UncheckedAccount<'info>,
    /// CHECK: system program = no signal; else identity. Aggregator CPI never sets is_signer — do not use Signer<>.
-   pub signal_signer: UncheckedAccount<'info>,
+   pub frontend: UncheckedAccount<'info>,
    /// CHECK: aggregator config PDA signer
    pub agg_config: UncheckedAccount<'info>,
    /// CHECK: aggregator `verify_mm_market_data_pda`
@@ -331,7 +331,7 @@ pub struct FillParlayRfq<'info> {
    /// CHECK: aggregator passes the bet user
    pub user: UncheckedAccount<'info>,
    /// CHECK: system program = no signal; else identity. Aggregator CPI never sets is_signer — do not use Signer<>.
-   pub signal_signer: UncheckedAccount<'info>,
+   pub frontend: UncheckedAccount<'info>,
    /// CHECK: aggregator config PDA signer
    pub agg_config: UncheckedAccount<'info>,
    #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]
@@ -375,7 +375,7 @@ pub struct FillCashoutRfq<'info> {
    /// CHECK: aggregator passes the ticket user
    pub user: UncheckedAccount<'info>,
    /// CHECK: system program = no signal; else identity. Aggregator CPI never sets is_signer — do not use Signer<>.
-   pub signal_signer: UncheckedAccount<'info>,
+   pub frontend: UncheckedAccount<'info>,
    /// CHECK: aggregator config PDA signer
    pub agg_config: UncheckedAccount<'info>,
    /// CHECK: aggregator `verify_mm_market_data_pda`
@@ -416,7 +416,7 @@ pub struct FillCashoutParlayRfq<'info> {
    /// CHECK: aggregator passes the ticket user
    pub user: UncheckedAccount<'info>,
    /// CHECK: system program = no signal; else identity. Aggregator CPI never sets is_signer — do not use Signer<>.
-   pub signal_signer: UncheckedAccount<'info>,
+   pub frontend: UncheckedAccount<'info>,
    /// CHECK: aggregator config PDA signer
    pub agg_config: UncheckedAccount<'info>,
    #[account(seeds = [MM_ACCOUNT_CONFIG_SEED], bump = config.bump)]

@@ -4,7 +4,7 @@
 //!
 //! **Fixed (16)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable) — stake source
 //! 4. `issuer_pda` (readonly)
@@ -57,7 +57,7 @@ pub const BOOSTED_FILL_RFQ_PARLAY_IX_DISCRIMINATOR: u8 = 33;
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
-      signal_signer,
+      frontend,
       user,
       user_ata,
       issuer_pda,
@@ -108,7 +108,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    )?;
    decode_and_run_fill_rfq_parlay(
       feepayer,
-      signal_signer,
+      frontend,
       user,
       bet_pda,
       bet_ata,

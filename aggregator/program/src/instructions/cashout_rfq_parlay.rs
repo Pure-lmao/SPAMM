@@ -4,7 +4,7 @@
 //!
 //! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
 //! 3. `user` (readonly signer)
 //! 4. `user_ata` (writable)
@@ -48,7 +48,7 @@ use crate::{
          pay_cashout_from_free_liability, validate_parlay_cashout_orig_ticket,
          verify_cashout_fill_preamble, verify_cashout_mm_encumbrance, verify_ticket_feepayer,
       },
-      clock_unix_timestamp_u32, get_token_account_balance, verify_mm_config_pda, verify_mm_info_pda,
+      clock_unix_timestamp_u32, frontend_cpi_account, get_token_account_balance, verify_mm_config_pda, verify_mm_info_pda,
       verify_mm_program_executable, verify_token_account,
    },
    rfq_verify::verify_rfq_ed25519_signature_parts,
@@ -80,7 +80,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    }
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer: &accounts[0],
-      signal_signer: &accounts[1],
+      frontend: &accounts[1],
       user: &accounts[3],
       user_ata: &accounts[4],
       cashout_pda: &accounts[7],
@@ -226,7 +226,7 @@ fn finish_rfq_parlay_cashout_after_ticket(
    #[allow(unused_variables)]
    let [
       feepayer,
-      signal_signer,
+      frontend,
       ticket_feepayer,
       user,
       user_ata,
@@ -285,9 +285,10 @@ fn finish_rfq_parlay_cashout_after_ticket(
       payment_dest,
       meta.max_payment,
    )?;
+   let frontend = frontend_cpi_account(frontend, system_program);
    invoke_fill_rfq_parlay_cashout_mm(
       user,
-      signal_signer,
+      frontend,
       mm_program,
       mm_config,
       mm_token_account,
@@ -335,7 +336,7 @@ fn finish_rfq_parlay_cashout_after_ticket(
 #[inline(never)]
 fn invoke_fill_rfq_parlay_cashout_mm(
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    mm_program: &AccountView,
    mm_config: &AccountView,
    mm_token_account: &AccountView,
@@ -354,7 +355,7 @@ fn invoke_fill_rfq_parlay_cashout_mm(
    cpi.write_wire(&mut cpi_buf)?;
    let metas = [
       InstructionAccount::new(user.address(), false, false),
-      InstructionAccount::new(signal_signer.address(), false, false),
+      InstructionAccount::new(frontend.address(), false, false),
       InstructionAccount::new(mm_info_pda.address(), false, true),
       InstructionAccount::new(mm_config.address(), false, false),
       InstructionAccount::new(mm_token_account.address(), true, false),
@@ -376,7 +377,7 @@ fn invoke_fill_rfq_parlay_cashout_mm(
       },
       &[
          user.as_ref(),
-         signal_signer.as_ref(),
+         frontend.as_ref(),
          mm_info_pda.as_ref(),
          mm_config.as_ref(),
          mm_token_account.as_ref(),

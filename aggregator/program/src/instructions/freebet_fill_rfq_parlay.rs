@@ -4,7 +4,7 @@
 //!
 //! **Fixed (15)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
 //! 3. `issuer_pda` (readonly) — PDA signer for the stake transfer
 //! 4. `issuer_ata` (writable) — stake source
@@ -47,7 +47,7 @@ pub const FREEBET_FILL_RFQ_PARLAY_IX_DISCRIMINATOR: u8 = 23;
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
-      signal_signer,
+      frontend,
       user,
       issuer_pda,
       issuer_ata,
@@ -72,7 +72,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let auth = fb.issuer_auth;
    decode_and_run_fill_rfq_parlay(
       feepayer,
-      signal_signer,
+      frontend,
       user,
       bet_pda,
       bet_ata,

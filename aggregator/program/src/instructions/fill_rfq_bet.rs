@@ -4,7 +4,7 @@
 //!
 //! **Fixed (13)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable)
 //! 4. `bet_pda` (writable)
@@ -50,7 +50,7 @@ use crate::{
       verify_clock_sysvar, verify_config_pda, verify_event_state, verify_mint, verify_mm_config_pda,
       verify_mm_encumbrance_pda, verify_mm_info_pda, verify_mm_market_data_pda,
       verify_mm_program_executable, verify_netting_pda_or_placeholder, verify_rent_sysvar,
-      verify_signal_signer, verify_signer, verify_system_program, verify_token_account,
+      frontend_cpi_account, verify_signer, verify_system_program, verify_token_account,
       verify_token_program,
    }, instructions::fill_bet::FillBetStake, rfq_verify::verify_rfq_ed25519_signature, state::{
       BET_ACCOUNT_DISCRIMINATOR, BetAccountHeader, BetFiller, FILL_BET_RFQ_IX_DISCRIMINATOR,
@@ -96,7 +96,7 @@ fn verify_rfq_bet_ed25519(
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
-      signal_signer,
+      frontend,
       user,
       user_ata,
       bet_pda,
@@ -116,7 +116,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let (parsed, signature) = FillRfqBetIxData::decode_with_signature(data)?;
    run_fill_rfq_bet(
       feepayer,
-      signal_signer,
+      frontend,
       user,
       bet_pda,
       bet_ata,
@@ -144,7 +144,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 #[inline(never)]
 pub(crate) fn run_fill_rfq_bet(
    feepayer: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    user: &AccountView,
    bet_pda: &mut AccountView,
    bet_ata: &AccountView,
@@ -177,11 +177,11 @@ pub(crate) fn run_fill_rfq_bet(
 
    verify_signer(&feepayer)?;
    verify_signer(&user)?;
-   verify_signal_signer(signal_signer)?;
    verify_token_program(token_program)?;
    verify_associated_token_program(associated_token_program)?;
    verify_rent_sysvar(rent_sysvar)?;
    verify_system_program(system_program)?;
+   let frontend_cpi = frontend_cpi_account(frontend, system_program);
    verify_clock_sysvar(clock_sysvar)?;
    verify_token_account(true, stake.token_account, stake.authority, mint, token_program, stake.issuer_sign.is_some())?;
    verify_config_pda(config_pda, true)?;
@@ -341,7 +341,7 @@ pub(crate) fn run_fill_rfq_bet(
 
    let fill_rfq_ix_account_metas = [
       InstructionAccount::new(user.address(), false, false),
-      InstructionAccount::new(signal_signer.address(), false, false),
+      InstructionAccount::new(frontend_cpi.address(), false, false),
       InstructionAccount::new(mm_info_pda.address(), false, true),
       InstructionAccount::new(mm_market_data_pda.address(), true, false),
       InstructionAccount::new(mm_event_state_pda.address(), true, false),
@@ -353,7 +353,7 @@ pub(crate) fn run_fill_rfq_bet(
    ];
    let fill_rfq_invoke_accounts = [
       user.as_ref(),
-      signal_signer.as_ref(),
+      frontend_cpi.as_ref(),
       mm_info_pda.as_ref(),
       mm_market_data_pda.as_ref(),
       mm_event_state_pda.as_ref(),
@@ -407,7 +407,7 @@ pub(crate) fn run_fill_rfq_bet(
       discriminator: BET_ACCOUNT_DISCRIMINATOR,
       bump: 0,
       owner: *user.address(),
-      signal_signer: *signal_signer.address(),
+      frontend: *frontend.address(),
       feepayer: *feepayer.address(),
       bet_id,
       market_id,

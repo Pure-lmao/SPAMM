@@ -16,6 +16,7 @@ import {
    EVENT_GAME_STATE_PG,
    SIM_FEE_PAYER_ADDRESS,
 } from "./chainIds";
+import { FRONTEND_ADDRESS } from "../network";
 import { getMmListCached } from "./mmCache";
 import { runPacedRpc, simulateInstructionReturnData } from "./txPipeline";
 
@@ -87,6 +88,7 @@ async function fetchLiveOddsForMarket(
          },
          SIM_FEE_PAYER_ADDRESS,
          mmProgramsForMarket,
+         FRONTEND_ADDRESS,
       );
       const returnData = await simulateInstructionReturnData(rpc, quoteIx, SIM_FEE_PAYER_ADDRESS, lifetime);
       if (!returnData || returnData.length === 0) {

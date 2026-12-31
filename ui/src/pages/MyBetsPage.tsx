@@ -743,7 +743,7 @@ function CardActions({
       let cancelled = false;
       const tick = async () => {
          const [escrow, liveCashoutDelay] = await Promise.all([
-            loadEscrowForOrigBet(rpc, address(account), origBetIdOfRow(row)),
+            loadEscrowForOrigBet(rpc, address(account), origBetIdOfRow(row), row.kind === "parlay"),
             getLiveCashoutDelay(rpc),
          ]);
          if (cancelled) {
@@ -786,7 +786,7 @@ function CardActions({
       setBusy(true);
       setErr(null);
       try {
-         const escrow = await loadEscrowForOrigBet(rpc, address(account), origBetIdOfRow(row));
+         const escrow = await loadEscrowForOrigBet(rpc, address(account), origBetIdOfRow(row), row.kind === "parlay");
          if (escrow == null) {
             throw new Error("Cashout escrow not found");
          }

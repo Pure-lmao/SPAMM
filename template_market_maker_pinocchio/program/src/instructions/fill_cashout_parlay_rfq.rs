@@ -10,7 +10,7 @@ use spamm_aggregator::{
 pub fn process(program_id: &Address, accounts: &mut [AccountView], full_data: &[u8]) -> ProgramResult {
    let [
       _user,          // aggregator passes the ticket user
-      _signal_signer, // system program = no signal; else identity (CPI: never is_signer)
+      _frontend, // system program when unsigned or absent; else signed frontend identity (CPI: never is_signer)
       agg_config,     // aggregator config PDA signer
       config,         // aggregator `verify_mm_config_pda`; `transfer_from_config`
       source,         // aggregator `verify_token_account` (owner = config)

@@ -4,7 +4,7 @@
 //!
 //! **Fixed (18)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `ticket_feepayer` (writable) — original ticket `feepayer`; rent dest on full pregame close
 //! 3. `user` (readonly signer)
 //! 4. `user_ata` (writable)
@@ -46,7 +46,7 @@ use crate::{
    constants::MAX_NUMBER_OF_MMS, errors::SpammError, helpers::{
       cashout_helpers::{
          CashoutFillPreamble, FinishCashoutSingle, OpenLiveCashoutEscrow, accept_cashout_payment, cashout_payment_dest, cashout_requires_delay, finish_cashout_single, maybe_open_live_cashout_escrow, pay_cashout_from_free_liability, require_cashout_sequence_at_least, split_fillers, validate_cashout_size, verify_cashout_fill_preamble, verify_cashout_mm_encumbrance, verify_ticket_feepayer,
-      }, clock_unix_timestamp_u32, freebet_helpers::require_not_promo, get_token_account_balance, verify_bet_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_info_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_token_account,
+      }, clock_unix_timestamp_u32, freebet_helpers::require_not_promo, frontend_cpi_account, get_token_account_balance, verify_bet_pda, verify_event_state, verify_mint, verify_mm_config_pda, verify_mm_info_pda, verify_mm_market_data_pda, verify_mm_program_executable, verify_token_account,
    }, rfq_verify::verify_rfq_ed25519_signature, state::{
       BetAccountData, BetAccountHeader, FILL_CASHOUT_RFQ_IX_DISCRIMINATOR, FillRfqCashoutIxData, FillRfqIxData, MM_INFO_SEED, MmAccountConfig, RFQ_CASHOUT_MESSAGE_LEN, account_bet::{BetFiller, BetResult}, account_mm_info::consume_rfq_maker_salt, build_rfq_cashout_message,
    },
@@ -58,7 +58,7 @@ pub const FILL_RFQ_CASHOUT_IX_DISCRIMINATOR: u8 = 92;
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
-      signal_signer,
+      frontend,
       ticket_feepayer,
       user,
       user_ata,
@@ -90,7 +90,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    verify_cashout_fill_preamble(&CashoutFillPreamble {
       feepayer,
-      signal_signer,
+      frontend,
       user,
       user_ata,
       cashout_pda,
@@ -103,6 +103,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       clock_sysvar,
       label: "fill_rfq_cashout",
    })?;
+   let frontend = frontend_cpi_account(frontend, system_program);
 
    let (parsed, sig) = FillRfqCashoutIxData::decode_with_signature(data)?;
    let mut orig_fillers_buf = [const { MaybeUninit::<BetFiller>::uninit() }; MAX_NUMBER_OF_MMS];
@@ -236,7 +237,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
       cpi.write_wire(&mut cpi_buf)?;
       let metas = [
          InstructionAccount::new(user.address(), false, false),
-         InstructionAccount::new(signal_signer.address(), false, false),
+         InstructionAccount::new(frontend.address(), false, false),
          InstructionAccount::new(mm_info_pda.address(), false, true),
          InstructionAccount::new(mm_market.address(), true, false),
          InstructionAccount::new(mm_event.address(), true, false),
@@ -260,7 +261,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
          },
          &[
             user.as_ref(),
-            signal_signer.as_ref(),
+            frontend.as_ref(),
             mm_info_pda.as_ref(),
             mm_market.as_ref(),
             mm_event.as_ref(),

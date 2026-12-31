@@ -428,11 +428,12 @@ export async function getFillRfqIxFromData(
    feepayer: Address,
    user: Address,
    hasActiveNetting: boolean,
+   frontend?: Address,
 ): Promise<Instruction> {
    if (fill.kind === 'fillRfqBet') {
-      return getFillRfqBetIx(fill.data, feepayer, user, fill.mmProgram, hasActiveNetting);
+      return getFillRfqBetIx(fill.data, feepayer, user, fill.mmProgram, hasActiveNetting, frontend);
    }
-   return getFillRfqParlayIx(fill.data, feepayer, user, fill.mmProgram);
+   return getFillRfqParlayIx(fill.data, feepayer, user, fill.mmProgram, frontend);
 }
 
 /**

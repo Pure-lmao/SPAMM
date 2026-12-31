@@ -4,7 +4,7 @@
 //!
 //! **Fixed (13)**
 //! 0. `feepayer` (writable signer)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
 //! 3. `user_ata` (writable)
 //! 4. `bet_pda` (writable)
@@ -46,7 +46,7 @@ use crate::{
       verify_associated_token_program, verify_clock_sysvar, verify_config_pda, verify_mint,
       verify_mm_config_pda, verify_mm_encumbrance_pda, verify_mm_info_pda,
       verify_mm_program_executable,
-      verify_parlay_quote_buffer, verify_rent_sysvar, verify_signal_signer, verify_signer,
+      verify_parlay_quote_buffer, verify_rent_sysvar, frontend_cpi_account, verify_signer,
       verify_system_program, verify_token_account, verify_token_program,
       fill_helpers::{
          compute_liability_shortfall, create_parlay_bet_account, require_exact_token_increase,
@@ -71,7 +71,7 @@ fn invoke_get_quote_parlay(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
@@ -84,7 +84,7 @@ fn invoke_get_quote_parlay(
       min_odds_scaled,
       leg_bytes,
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_program_account,
       mm_config_pda,
@@ -106,7 +106,7 @@ fn cpi_get_quote_parlay(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mint: &AccountView,
    token_program: &AccountView,
@@ -159,7 +159,7 @@ fn cpi_get_quote_parlay(
       min_odds_scaled,
       leg_bytes,
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_program_account,
       mm_config_pda,
@@ -324,7 +324,7 @@ fn cpi_fill_parlay_quote_apply(
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
-      signal_signer,
+      frontend,
       user,
       user_ata,
       bet_pda,
@@ -344,7 +344,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    };
    decode_and_run_fill_parlay(
       feepayer,
-      signal_signer,
+      frontend,
       user,
       bet_pda,
       bet_ata,
@@ -373,7 +373,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 #[inline(never)]
 pub(crate) fn decode_and_run_fill_parlay(
    feepayer: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    user: &AccountView,
    bet_pda: &mut AccountView,
    bet_ata: &AccountView,
@@ -391,7 +391,7 @@ pub(crate) fn decode_and_run_fill_parlay(
    let parsed = FillParlayView::decode(data)?;
    run_fill_parlay(
       feepayer,
-      signal_signer,
+      frontend,
       user,
       bet_pda,
       bet_ata,
@@ -411,7 +411,7 @@ pub(crate) fn decode_and_run_fill_parlay(
 #[inline(never)]
 pub(crate) fn run_fill_parlay(
    feepayer: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    user: &AccountView,
    bet_pda: &mut AccountView,
    bet_ata: &AccountView,
@@ -443,11 +443,11 @@ pub(crate) fn run_fill_parlay(
 
    verify_signer(feepayer)?;
    verify_signer(user)?;
-   verify_signal_signer(signal_signer)?;
    verify_token_program(token_program)?;
    verify_associated_token_program(associated_token_program)?;
    verify_rent_sysvar(rent_sysvar)?;
    verify_system_program(system_program)?;
+   let frontend_cpi = frontend_cpi_account(frontend, system_program);
    verify_clock_sysvar(clock_sysvar)?;
    verify_token_account(true, stake.token_account, stake.authority, mint, token_program, stake.issuer_sign.is_some())?;
    verify_config_pda(config_pda, true)?;
@@ -499,7 +499,7 @@ pub(crate) fn run_fill_parlay(
       min_odds_scaled,
       leg_bytes,
       user,
-      signal_signer,
+      frontend_cpi,
       clock_sysvar,
       mint,
       token_program,
@@ -548,7 +548,7 @@ pub(crate) fn run_fill_parlay(
 
    create_parlay_bet_account(
       feepayer,
-      signal_signer,
+      frontend,
       user,
       stake.token_account,
       stake.authority,

@@ -1,12 +1,13 @@
 //! Soft-fail quote auction for cashout of an open parlay ticket (simulate only).
 //!
-//! Accounts: **4 + (3 + 2 × L) × N**
+//! Accounts: **5 + (3 + 2 × L) × N**
 //!
-//! **Fixed (4)**
+//! **Fixed (5)**
 //! 0. `user` (readonly)
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `clock_sysvar` (readonly)
-//! 3. `original_parlay_pda` (readonly)
+//! 3. `system_program` (readonly; CPI placeholder when `frontend` is not a signer)
+//! 4. `original_parlay_pda` (readonly)
 //!
 //! **Per MM:** program, config, parlay quote buffer, then market (readonly)+event per leg.
 //!
@@ -26,7 +27,8 @@ use crate::{
    errors::SpammError,
    helpers::{
       set_proxy_cashout_return_data, verify_clock_sysvar, verify_event_state, verify_mm_config_pda,
-      verify_mm_market_data_pda, verify_mm_program_executable, verify_parlay_quote_buffer, verify_signal_signer,
+      verify_mm_market_data_pda, verify_mm_program_executable, verify_parlay_quote_buffer,
+      frontend_cpi_account, verify_system_program,
       cashout_helpers::{
          accept_cashout_payment, cpi_get_cashout_quote_parlay, parse_cashout_quote_return_for_mm,
          proportional_payout, require_cashout_sequence_at_least, validate_cashout_size,
@@ -51,12 +53,13 @@ pub const GET_PARLAY_CASHOUT_QUOTE_PROXY_IX_DISCRIMINATOR: u8 = 204;
 
 #[inline(never)]
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-   let [user, signal_signer, clock_sysvar, original_parlay_pda, mm_accounts @ ..] = accounts else {
+   let [user, frontend, clock_sysvar, system_program, original_parlay_pda, mm_accounts @ ..] = accounts else {
       log!("get_parlay_cashout_quote_proxy: accounts mismatch");
       return Err(ProgramError::NotEnoughAccountKeys);
    };
 
-   verify_signal_signer(signal_signer)?;
+   verify_system_program(system_program)?;
+   let frontend = frontend_cpi_account(frontend, system_program);
    verify_clock_sysvar(clock_sysvar)?;
    let parsed = FillParlayCashoutIxData::decode(data)?;
    let num_legs = parsed.num_legs as usize;
@@ -96,7 +99,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
 
    collect_parlay_cashout_proxy_quotes(
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       original_parlay_pda,
       mm_accounts,
@@ -168,7 +171,7 @@ fn decode_parlay_cashout_ticket(
 #[inline(never)]
 fn collect_parlay_cashout_proxy_quotes(
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    original_parlay_pda: &AccountView,
    mm_accounts: &[AccountView],
@@ -208,7 +211,7 @@ fn collect_parlay_cashout_proxy_quotes(
          num_legs,
          qbuf,
          user,
-         signal_signer,
+         frontend,
          clock_sysvar,
          mm_program,
          mm_config,

@@ -169,9 +169,8 @@ const ro = (address: Address) => ({ address, role: AccountRole.READONLY });
 const rw = (address: Address) => ({ address, role: AccountRole.WRITABLE });
 const rs = (address: Address) => ({ address, role: AccountRole.READONLY_SIGNER });
 const ws = (address: Address) => ({ address, role: AccountRole.WRITABLE_SIGNER });
-/** Outer `signal_signer`: system program = no signal (readonly); otherwise must be a tx signer. */
-const signalRo = (signalSigner: Address) =>
-   signalSigner === SYSTEM_PROGRAM_ID ? ro(signalSigner) : rs(signalSigner);
+/** Outer `frontend`: any account (readonly; if it signs the outer tx, aggregator forwards it to MM CPIs, else system program). */
+const frontendRo = (frontend: Address) => ro(frontend);
 
 async function settleFillerAccountRow(
    filler: BetFiller,
@@ -1266,7 +1265,7 @@ export async function getFillBetIx(
    user: Address,
    mmPrograms: readonly Address[],
    hasActiveNetting: boolean,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillBetIxData(fill, 'fill');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS) {
@@ -1280,7 +1279,7 @@ export async function getFillBetIx(
    const accounts: { address: Address; role: AccountRole }[] = [];
    const baseAccounts = [
       ws(feepayer),
-      signalRo(signalSigner),
+      frontendRo(frontend),
       rs(user),
       rw(userAta),
       rw(betPda),
@@ -1350,7 +1349,7 @@ export async function getFillRfqBetIx(
    user: Address,
    mmProgram: Address,
    hasActiveNetting: boolean,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillRfqBetIxData(fill, 'fill');
    const mint = fill.marketId.mint;
@@ -1377,7 +1376,7 @@ export async function getFillRfqBetIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          rs(user),
          rw(userAta),
          rw(betPda),
@@ -1415,7 +1414,7 @@ export async function getFillRfqParlayIx(
    feepayer: Address,
    user: Address,
    mmProgram: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillRfqParlayIxData(fill, 'fill');
    const mint = fill.legs[0]!.marketId.mint;
@@ -1437,7 +1436,7 @@ export async function getFillRfqParlayIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          rs(user),
          rw(userAta),
          rw(betPda),
@@ -1485,7 +1484,7 @@ export async function getFreebetFillBetIx(
    freebetId: number,
    mmPrograms: readonly Address[],
    hasActiveNetting: boolean,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillBetIxData(fill, 'fill');
@@ -1501,7 +1500,7 @@ export async function getFreebetFillBetIx(
    const [configPda] = await getConfigPda();
    const accounts: { address: Address; role: AccountRole }[] = [
       ws(feepayer),
-      signalRo(signalSigner),
+      frontendRo(frontend),
       rs(user),
       ro(issuerPda),
       rw(issuerAta),
@@ -1567,7 +1566,7 @@ export async function getFreebetFillParlayIx(
    issuerAuth: Address,
    freebetId: number,
    mmProgram: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillParlayIxData(fill, 'fill');
@@ -1591,7 +1590,7 @@ export async function getFreebetFillParlayIx(
    const [mmInfoPda] = await getMmInfoPda(mmProgram);
    const accounts = [
       ws(feepayer),
-      signalRo(signalSigner),
+      frontendRo(frontend),
       rs(user),
       ro(issuerPda),
       rw(issuerAta),
@@ -1641,7 +1640,7 @@ export async function getFreebetFillRfqBetIx(
    freebetId: number,
    mmProgram: Address,
    hasActiveNetting: boolean,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillRfqBetIxData(fill, 'fill');
@@ -1671,7 +1670,7 @@ export async function getFreebetFillRfqBetIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          rs(user),
          ro(issuerPda),
          rw(issuerAta),
@@ -1713,7 +1712,7 @@ export async function getFreebetFillRfqParlayIx(
    issuerAuth: Address,
    freebetId: number,
    mmProgram: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(freebetId);
    validateFillRfqParlayIxData(fill, 'fill');
@@ -1738,7 +1737,7 @@ export async function getFreebetFillRfqParlayIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          rs(user),
          ro(issuerPda),
          rw(issuerAta),
@@ -1775,7 +1774,7 @@ export async function getBoostedFillBetIx(
    boostId: number,
    mmPrograms: readonly Address[],
    hasActiveNetting: boolean,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillBetIxData(fill, 'fill');
@@ -1792,7 +1791,7 @@ export async function getBoostedFillBetIx(
    const [configPda] = await getConfigPda();
    const accounts: { address: Address; role: AccountRole }[] = [
       ws(feepayer),
-      signalRo(signalSigner),
+      frontendRo(frontend),
       rs(user),
       rw(userAta),
       ro(issuerPda),
@@ -1850,7 +1849,7 @@ export async function getBoostedFillParlayIx(
    issuerAuth: Address,
    boostId: number,
    mmProgram: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillParlayIxData(fill, 'fill');
@@ -1870,7 +1869,7 @@ export async function getBoostedFillParlayIx(
    const [mmInfoPda] = await getMmInfoPda(mmProgram);
    const accounts = [
       ws(feepayer),
-      signalRo(signalSigner),
+      frontendRo(frontend),
       rs(user),
       rw(userAta),
       ro(issuerPda),
@@ -1917,7 +1916,7 @@ export async function getBoostedFillRfqBetIx(
    boostId: number,
    mmProgram: Address,
    hasActiveNetting: boolean,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillRfqBetIxData(fill, 'fill');
@@ -1943,7 +1942,7 @@ export async function getBoostedFillRfqBetIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          rs(user),
          rw(userAta),
          ro(issuerPda),
@@ -1982,7 +1981,7 @@ export async function getBoostedFillRfqParlayIx(
    issuerAuth: Address,
    boostId: number,
    mmProgram: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    requireFreebetId(boostId);
    validateFillRfqParlayIxData(fill, 'fill');
@@ -2003,7 +2002,7 @@ export async function getBoostedFillRfqParlayIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          rs(user),
          rw(userAta),
          ro(issuerPda),
@@ -2046,7 +2045,7 @@ export async function getFillCashoutIx(
    marketId: MarketId,
    fillingMm: Address,
    mmPrograms: readonly Address[],
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillCashoutIxData(fill, 'fill', {
       isPregame: marketId.isPregame,
@@ -2087,7 +2086,7 @@ export async function getFillCashoutIx(
    const [configPda] = await getConfigPda();
    const accounts = [
       ws(feepayer),
-      signalRo(signalSigner),
+      frontendRo(frontend),
       rw(bet.feepayer),
       rs(user),
       rw(userAta),
@@ -2146,7 +2145,7 @@ export async function getFillParlayCashoutIx(
    parlay: ParlayBetAccountData,
    marketIds: MarketId[],
    fillingMm: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    if (parlay.legs.length !== fill.numLegs) {
       throw new RangeError('parlay.legs.length must equal fill.numLegs');
@@ -2195,7 +2194,7 @@ export async function getFillParlayCashoutIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          rw(parlay.feepayer),
          rs(user),
          rw(userAta),
@@ -2237,7 +2236,7 @@ export async function getFillRfqCashoutIx(
    bet: BetAccountData,
    marketId: MarketId,
    mmProgram: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillRfqCashoutIxData(fill, 'fill', undefined, {
       isPregame: marketId.isPregame,
@@ -2281,7 +2280,7 @@ export async function getFillRfqCashoutIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          rw(bet.feepayer),
          rs(user),
          rw(userAta),
@@ -2328,7 +2327,7 @@ export async function getFillRfqParlayCashoutIx(
    parlay: ParlayBetAccountData,
    marketIds: MarketId[],
    fillingMm: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    if (parlay.legs.length !== fill.numLegs) {
       throw new RangeError('parlay.legs.length must equal fill.numLegs');
@@ -2370,7 +2369,7 @@ export async function getFillRfqParlayCashoutIx(
       programAddress: AGGREGATOR_PROGRAM_ID,
       accounts: [
          ws(feepayer),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          rw(parlay.feepayer),
          rs(user),
          rw(userAta),
@@ -2508,7 +2507,7 @@ export async function getGetCashoutQuoteProxyIx(
    user: Address,
    marketId: MarketId,
    mmPrograms: readonly Address[],
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillCashoutIxData(quote, 'quote', { isPregame: marketId.isPregame });
    validateMarketId(marketId, 'marketId');
@@ -2532,7 +2531,7 @@ export async function getGetCashoutQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID), ro(originalBetPda), ...perMarketMakerAccounts],
+      accounts: [ro(user), frontendRo(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID), ro(originalBetPda), ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({ kind: 'getCashoutQuoteProxy', data: quote }),
    };
 }
@@ -2545,7 +2544,7 @@ export async function getGetParlayCashoutQuoteProxyIx(
    user: Address,
    origLegs: readonly { marketId: MarketId }[],
    mmPrograms: readonly Address[],
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillParlayCashoutIxData(quote, 'quote');
    if (origLegs.length !== quote.numLegs) {
@@ -2568,7 +2567,7 @@ export async function getGetParlayCashoutQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID), ro(originalParlayPda), ...perMarketMakerAccounts],
+      accounts: [ro(user), frontendRo(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID), ro(originalParlayPda), ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({ kind: 'getParlayCashoutQuoteProxy', data: quote }),
    };
 }
@@ -2687,7 +2686,7 @@ export async function getGetQuoteProxyIx(
    quote: FillBetIxData,
    user: Address,
    mmPrograms: readonly Address[],
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillBetIxData(quote, 'quote');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS_PROXY) {
@@ -2709,7 +2708,7 @@ export async function getGetQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID),
+      accounts: [ro(user), frontendRo(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
          kind: 'getQuoteProxy',
@@ -2731,7 +2730,7 @@ export async function getGetMarketQuotesProxyIx(
    quote: FillBetIxData,
    user: Address,
    mmPrograms: readonly Address[],
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillBetIxData(quote, 'quote');
    const numSides = numSidesForMkt(quote.marketId.mkt);
@@ -2760,7 +2759,7 @@ export async function getGetMarketQuotesProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID),
+      accounts: [ro(user), frontendRo(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
          kind: 'getMarketQuotesProxy',
@@ -2782,7 +2781,7 @@ export async function getGetParlayQuoteProxyIx(
    quote: FillParlayIxData,
    user: Address,
    mmPrograms: readonly Address[],
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillParlayIxData(quote, 'quote');
    if (mmPrograms.length === 0 || mmPrograms.length > MAX_NUMBER_OF_MMS_PROXY) {
@@ -2805,7 +2804,7 @@ export async function getGetParlayQuoteProxyIx(
    }
    return {
       programAddress: AGGREGATOR_PROGRAM_ID,
-      accounts: [ro(user), signalRo(signalSigner), ro(CLOCK_ID),
+      accounts: [ro(user), frontendRo(frontend), ro(CLOCK_ID), ro(SYSTEM_PROGRAM_ID),
          ...perMarketMakerAccounts],
       data: encodeAggregatorInstructionData({
          kind: 'getParlayQuoteProxy',
@@ -2829,7 +2828,7 @@ export async function getFillParlayIx(
    feepayer: Address,
    user: Address,
    mmProgram: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateFillParlayIxData(fill, 'fill');
    const mint = fill.legs[0]!.marketId.mint;
@@ -2850,7 +2849,7 @@ export async function getFillParlayIx(
    const [mmInfoPda] = await getMmInfoPda(mmProgram);
    const accounts = [
       ws(feepayer),
-      signalRo(signalSigner),
+      frontendRo(frontend),
       rs(user),
       rw(userAta),
       rw(betPda),
@@ -2896,7 +2895,7 @@ export async function getMmGetQuoteParlayIx(
    quote: MmGetQuoteParlay,
    mmProgram: Address,
    user: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const numLegs = quote.legs.length;
    validateGetQuoteParlayIxData(
@@ -2919,7 +2918,7 @@ export async function getMmGetQuoteParlayIx(
    const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
-      signalRo(signalSigner),
+      frontendRo(frontend),
       ro(CLOCK_ID),
       ro(mmConfigPda),
       rw(mmParlayQuoteBufferPda),
@@ -2953,7 +2952,7 @@ export async function getMmGetQuoteIx(
    quote: MmGetQuote,
    mmProgram: Address,
    user: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateMmGetQuote(quote);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -2973,7 +2972,7 @@ export async function getMmGetQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          ro(CLOCK_ID),
          ro(marketDataPda),
          ro(eventStatePda),
@@ -2999,7 +2998,7 @@ export async function getMmGetCashoutQuoteIx(
    quote: MmGetCashoutQuote,
    mmProgram: Address,
    user: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    validateMmGetCashoutQuote(quote);
    const [mmConfigPda] = await getMmConfigPda(mmProgram);
@@ -3020,7 +3019,7 @@ export async function getMmGetCashoutQuoteIx(
       programAddress: mmProgram,
       accounts: [
          ro(user),
-         signalRo(signalSigner),
+         frontendRo(frontend),
          ro(CLOCK_ID),
          ro(marketDataPda),
          ro(eventStatePda),
@@ -3089,7 +3088,7 @@ export async function getMmGetCashoutQuoteParlayIx(
    quote: MmGetCashoutQuoteParlay,
    mmProgram: Address,
    user: Address,
-   signalSigner: Address = SYSTEM_PROGRAM_ID,
+   frontend: Address = SYSTEM_PROGRAM_ID,
 ): Promise<Instruction> {
    const numLegs = quote.legs.length;
    validateGetCashoutQuoteParlayIxData(
@@ -3114,7 +3113,7 @@ export async function getMmGetCashoutQuoteParlayIx(
    const [mmParlayQuoteBufferPda] = await getMmParlayQuoteBufferPda(mmProgram);
    const accounts: { address: Address; role: AccountRole }[] = [
       ro(user),
-      signalRo(signalSigner),
+      frontendRo(frontend),
       ro(CLOCK_ID),
       ro(mmConfigPda),
       rw(mmParlayQuoteBufferPda),
@@ -3853,7 +3852,7 @@ export type AggregatorInstructionInput =
         user: Address;
         mmPrograms: readonly Address[];
         hasActiveNetting: boolean;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillParlay';
@@ -3861,7 +3860,7 @@ export type AggregatorInstructionInput =
         feepayer: Address;
         user: Address;
         mmProgram: Address;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillRfqBet';
@@ -3870,7 +3869,7 @@ export type AggregatorInstructionInput =
         user: Address;
         mmProgram: Address;
         hasActiveNetting: boolean;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillRfqParlay';
@@ -3878,7 +3877,7 @@ export type AggregatorInstructionInput =
         feepayer: Address;
         user: Address;
         mmProgram: Address;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'freebetFillBet';
@@ -3889,7 +3888,7 @@ export type AggregatorInstructionInput =
         freebetId: number;
         mmPrograms: readonly Address[];
         hasActiveNetting: boolean;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'freebetFillParlay';
@@ -3899,7 +3898,7 @@ export type AggregatorInstructionInput =
         issuerAuth: Address;
         freebetId: number;
         mmProgram: Address;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'freebetFillRfqBet';
@@ -3910,7 +3909,7 @@ export type AggregatorInstructionInput =
         freebetId: number;
         mmProgram: Address;
         hasActiveNetting: boolean;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'freebetFillRfqParlay';
@@ -3920,7 +3919,7 @@ export type AggregatorInstructionInput =
         issuerAuth: Address;
         freebetId: number;
         mmProgram: Address;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'boostedFillBet';
@@ -3931,7 +3930,7 @@ export type AggregatorInstructionInput =
         boostId: number;
         mmPrograms: readonly Address[];
         hasActiveNetting: boolean;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'boostedFillParlay';
@@ -3941,7 +3940,7 @@ export type AggregatorInstructionInput =
         issuerAuth: Address;
         boostId: number;
         mmProgram: Address;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'boostedFillRfqBet';
@@ -3952,7 +3951,7 @@ export type AggregatorInstructionInput =
         boostId: number;
         mmProgram: Address;
         hasActiveNetting: boolean;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'boostedFillRfqParlay';
@@ -3962,7 +3961,7 @@ export type AggregatorInstructionInput =
         issuerAuth: Address;
         boostId: number;
         mmProgram: Address;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillCashout';
@@ -3972,7 +3971,7 @@ export type AggregatorInstructionInput =
         marketId: MarketId;
         fillingMm: Address;
         mmPrograms: readonly Address[];
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillParlayCashout';
@@ -3981,7 +3980,7 @@ export type AggregatorInstructionInput =
         parlay: ParlayBetAccountData;
         marketIds: MarketId[];
         fillingMm: Address;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillRfqCashout';
@@ -3990,7 +3989,7 @@ export type AggregatorInstructionInput =
         bet: BetAccountData;
         marketId: MarketId;
         mmProgram: Address;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'fillRfqParlayCashout';
@@ -3999,7 +3998,7 @@ export type AggregatorInstructionInput =
         parlay: ParlayBetAccountData;
         marketIds: MarketId[];
         fillingMm: Address;
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'claimCashoutEscrow';
@@ -4014,21 +4013,21 @@ export type AggregatorInstructionInput =
         quote: FillBetIxData;
         user: Address;
         mmPrograms: readonly Address[];
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'getQuoteProxy';
         quote: FillBetIxData;
         user: Address;
         mmPrograms: readonly Address[];
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'getParlayQuoteProxy';
         quote: FillParlayIxData;
         user: Address;
         mmPrograms: readonly Address[];
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'getCashoutQuoteProxy';
@@ -4036,7 +4035,7 @@ export type AggregatorInstructionInput =
         user: Address;
         marketId: MarketId;
         mmPrograms: readonly Address[];
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'getParlayCashoutQuoteProxy';
@@ -4044,7 +4043,7 @@ export type AggregatorInstructionInput =
         user: Address;
         origLegs: { marketId: MarketId }[];
         mmPrograms: readonly Address[];
-        signalSigner?: Address;
+        frontend?: Address;
      }
    | {
         kind: 'gradeBets';
@@ -4189,10 +4188,10 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.user,
             input.mmPrograms,
             input.hasActiveNetting,
-            input.signalSigner,
+            input.frontend,
          );
       case 'fillParlay':
-         return getFillParlayIx(input.fill, input.feepayer, input.user, input.mmProgram, input.signalSigner);
+         return getFillParlayIx(input.fill, input.feepayer, input.user, input.mmProgram, input.frontend);
       case 'fillRfqBet':
          return getFillRfqBetIx(
             input.fill,
@@ -4200,10 +4199,10 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.user,
             input.mmProgram,
             input.hasActiveNetting,
-            input.signalSigner,
+            input.frontend,
          );
       case 'fillRfqParlay':
-         return getFillRfqParlayIx(input.fill, input.feepayer, input.user, input.mmProgram, input.signalSigner);
+         return getFillRfqParlayIx(input.fill, input.feepayer, input.user, input.mmProgram, input.frontend);
       case 'freebetFillBet':
          return getFreebetFillBetIx(
             input.fill,
@@ -4213,7 +4212,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.freebetId,
             input.mmPrograms,
             input.hasActiveNetting,
-            input.signalSigner,
+            input.frontend,
          );
       case 'freebetFillParlay':
          return getFreebetFillParlayIx(
@@ -4223,7 +4222,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.issuerAuth,
             input.freebetId,
             input.mmProgram,
-            input.signalSigner,
+            input.frontend,
          );
       case 'freebetFillRfqBet':
          return getFreebetFillRfqBetIx(
@@ -4234,7 +4233,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.freebetId,
             input.mmProgram,
             input.hasActiveNetting,
-            input.signalSigner,
+            input.frontend,
          );
       case 'freebetFillRfqParlay':
          return getFreebetFillRfqParlayIx(
@@ -4244,7 +4243,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.issuerAuth,
             input.freebetId,
             input.mmProgram,
-            input.signalSigner,
+            input.frontend,
          );
       case 'boostedFillBet':
          return getBoostedFillBetIx(
@@ -4255,7 +4254,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.boostId,
             input.mmPrograms,
             input.hasActiveNetting,
-            input.signalSigner,
+            input.frontend,
          );
       case 'boostedFillParlay':
          return getBoostedFillParlayIx(
@@ -4265,7 +4264,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.issuerAuth,
             input.boostId,
             input.mmProgram,
-            input.signalSigner,
+            input.frontend,
          );
       case 'boostedFillRfqBet':
          return getBoostedFillRfqBetIx(
@@ -4276,7 +4275,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.boostId,
             input.mmProgram,
             input.hasActiveNetting,
-            input.signalSigner,
+            input.frontend,
          );
       case 'boostedFillRfqParlay':
          return getBoostedFillRfqParlayIx(
@@ -4286,7 +4285,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.issuerAuth,
             input.boostId,
             input.mmProgram,
-            input.signalSigner,
+            input.frontend,
          );
       case 'fillCashout':
          return getFillCashoutIx(
@@ -4296,7 +4295,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.marketId,
             input.fillingMm,
             input.mmPrograms,
-            input.signalSigner,
+            input.frontend,
          );
       case 'fillParlayCashout':
          return getFillParlayCashoutIx(
@@ -4305,7 +4304,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.parlay,
             input.marketIds,
             input.fillingMm,
-            input.signalSigner,
+            input.frontend,
          );
       case 'fillRfqCashout':
          return getFillRfqCashoutIx(
@@ -4314,7 +4313,7 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.bet,
             input.marketId,
             input.mmProgram,
-            input.signalSigner,
+            input.frontend,
          );
       case 'fillRfqParlayCashout':
          return getFillRfqParlayCashoutIx(
@@ -4323,27 +4322,27 @@ export async function getInstructionIx(input: AggregatorInstructionInput): Promi
             input.parlay,
             input.marketIds,
             input.fillingMm,
-            input.signalSigner,
+            input.frontend,
          );
       case 'claimCashoutEscrow':
          return getClaimCashoutEscrowIx(input.feepayer, input.escrow, input.ticket, input.mint);
       case 'revertCashout':
          return getRevertCashoutIx(input.feepayer, input.escrow, input.mint);
       case 'getQuoteProxy':
-         return getGetQuoteProxyIx(input.quote, input.user, input.mmPrograms, input.signalSigner);
+         return getGetQuoteProxyIx(input.quote, input.user, input.mmPrograms, input.frontend);
       case 'getParlayQuoteProxy':
-         return getGetParlayQuoteProxyIx(input.quote, input.user, input.mmPrograms, input.signalSigner);
+         return getGetParlayQuoteProxyIx(input.quote, input.user, input.mmPrograms, input.frontend);
       case 'getMarketQuotesProxy':
-         return getGetMarketQuotesProxyIx(input.quote, input.user, input.mmPrograms, input.signalSigner);
+         return getGetMarketQuotesProxyIx(input.quote, input.user, input.mmPrograms, input.frontend);
       case 'getCashoutQuoteProxy':
-         return getGetCashoutQuoteProxyIx(input.quote, input.user, input.marketId, input.mmPrograms, input.signalSigner);
+         return getGetCashoutQuoteProxyIx(input.quote, input.user, input.marketId, input.mmPrograms, input.frontend);
       case 'getParlayCashoutQuoteProxy':
          return getGetParlayCashoutQuoteProxyIx(
             input.quote,
             input.user,
             input.origLegs,
             input.mmPrograms,
-            input.signalSigner,
+            input.frontend,
          );
       case 'gradeBets':
          return getGradeBetsIx(input.admin, input.betResults, input.betAccounts);

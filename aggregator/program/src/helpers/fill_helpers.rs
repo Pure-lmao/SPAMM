@@ -158,7 +158,7 @@ pub fn invoke_parlay_quote_cpi(
    num_legs: usize,
    ix: &InstructionView,
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_config: &AccountView,
    mm_buf: &AccountView,
@@ -176,7 +176,7 @@ pub fn invoke_parlay_quote_cpi(
    let mut accounts =
       [const { MaybeUninit::<&AccountView>::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    accounts[0].write(user);
-   accounts[1].write(signal_signer);
+   accounts[1].write(frontend);
    accounts[2].write(clock_sysvar);
    accounts[3].write(mm_config);
    accounts[4].write(mm_buf);
@@ -198,7 +198,7 @@ pub fn invoke_mm_get_quote_parlay(
    min_odds_scaled: u32,
    leg_bytes: &[u8],
    user: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    clock_sysvar: &AccountView,
    mm_program_account: &AccountView,
    mm_config_pda: &AccountView,
@@ -234,7 +234,7 @@ pub fn invoke_mm_get_quote_parlay(
    let mut maybe_metas: [MaybeUninit<InstructionAccount>; MAX_PARLAY_QUOTE_CPI_ACCOUNTS] =
       [const { MaybeUninit::uninit() }; MAX_PARLAY_QUOTE_CPI_ACCOUNTS];
    maybe_metas[0].write(InstructionAccount::new(user.address(), false, false));
-   maybe_metas[1].write(InstructionAccount::new(signal_signer.address(), false, false));
+   maybe_metas[1].write(InstructionAccount::new(frontend.address(), false, false));
    maybe_metas[2].write(InstructionAccount::new(clock_sysvar.address(), false, false));
    maybe_metas[3].write(InstructionAccount::new(mm_config_pda.address(), false, false));
    maybe_metas[4].write(InstructionAccount::new(mm_parlay_quote_buffer.address(), true, false));
@@ -278,7 +278,7 @@ pub fn invoke_mm_get_quote_parlay(
       num_legs,
       &ix,
       user,
-      signal_signer,
+      frontend,
       clock_sysvar,
       mm_config_pda,
       mm_parlay_quote_buffer,
@@ -322,7 +322,7 @@ pub fn refund_liability_deposit_mismatch(
 #[inline(never)]
 pub fn create_parlay_bet_account<F>(
    feepayer: &AccountView,
-   signal_signer: &AccountView,
+   frontend: &AccountView,
    user: &AccountView,
    stake_from: &AccountView,
    stake_authority: &AccountView,
@@ -371,7 +371,7 @@ where
       discriminator: PARLAY_BET_ACCOUNT_DISCRIMINATOR,
       bump: bet_bump,
       owner: *user.address(),
-      signal_signer: *signal_signer.address(),
+      frontend: *frontend.address(),
       feepayer: *feepayer.address(),
       bet_id,
       amount,

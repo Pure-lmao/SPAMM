@@ -37,7 +37,7 @@ pub const MAX_PARLAY_LEGS: usize = 20;
 /// Max legs for RFQ fill / cashout, signed messages, and RFQ-created bet PDAs.
 pub const MAX_RFQ_PARLAY_LEGS: usize = 40;
 
-/// `user` + `signal_signer` + `clock` + `config` + `quote buffer` + 2 accounts per leg.
+/// `user` + `frontend` + `clock` + `config` + `quote buffer` + 2 accounts per leg.
 pub const MAX_PARLAY_QUOTE_CPI_ACCOUNTS: usize = 5 + 2 * MAX_PARLAY_LEGS;
 
 pub const ODDS_SCALE: u128 = 10000;

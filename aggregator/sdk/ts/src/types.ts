@@ -208,7 +208,7 @@ export type BetAccountData = {
    discriminator: number;
    bump: number;
    owner: Address;
-   signalSigner: Address;
+   frontend: Address;
    feepayer: Address;
    betId: bigint;
    marketId: MarketId;
@@ -230,7 +230,7 @@ export type ParlayBetAccountData = {
    discriminator: number;
    bump: number;
    owner: Address;
-   signalSigner: Address;
+   frontend: Address;
    feepayer: Address;
    betId: bigint;
    amount: bigint;

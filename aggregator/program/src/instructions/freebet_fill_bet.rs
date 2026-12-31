@@ -4,7 +4,7 @@
 //!
 //! **Fixed (15)**
 //! 0. `feepayer` (writable signer) — pays netting PDA rent if a fill inserts a new line
-//! 1. `signal_signer` (readonly; outer signer unless system program)
+//! 1. `frontend` (readonly; any account)
 //! 2. `user` (readonly signer)
 //! 3. `issuer_pda` (readonly) — PDA signer for the stake transfer
 //! 4. `issuer_ata` (writable) — stake source (replaces `user_ata` on `fill_bet`)
@@ -49,7 +49,7 @@ pub const FREEBET_FILL_BET_IX_DISCRIMINATOR: u8 = 20;
 pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let [
       feepayer,
-      signal_signer,
+      frontend,
       user,
       issuer_pda,
       issuer_ata,
@@ -76,7 +76,7 @@ pub fn process(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
    let auth = fb.issuer_auth;
    run_fill_bet(
       feepayer,
-      signal_signer,
+      frontend,
       user,
       bet_pda,
       bet_ata,
